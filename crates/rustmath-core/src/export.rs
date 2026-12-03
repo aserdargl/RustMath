@@ -119,6 +119,7 @@ fn node_to_latex(node: &Node) -> String {
             StyleKind::Cancel => format!("\\cancel{{{}}}", to_latex(body)),
             StyleKind::Phantom => format!("\\phantom{{{}}}", to_latex(body)),
             StyleKind::Color(c) => format!("\\textcolor{{{}}}{{{}}}", c, to_latex(body)),
+            StyleKind::ColorBox(bg) => format!("\\colorbox{{{}}}{{{}}}", bg, to_latex(body)),
             StyleKind::Space(mu) => match *mu {
                 3 => "\\,".to_string(),
                 4 => "\\:".to_string(),
@@ -340,6 +341,7 @@ fn node_to_typst(node: &Node) -> String {
             StyleKind::Cancel => format!("cancel({})", to_typst(body)),
             StyleKind::Phantom => format!("hide({})", to_typst(body)),
             StyleKind::Color(c) => format!("text(fill: {}, ${}$)", c, to_typst(body)),
+            StyleKind::ColorBox(bg) => format!("box(fill: {}, ${}$)", bg, to_typst(body)),
             StyleKind::Space(mu) => if *mu >= 18 { "quad".to_string() } else { "thin".to_string() },
             StyleKind::CustomDelim(l, r) => {
                 let ls = if *l == '.' { String::new() } else { l.to_string() };
@@ -522,6 +524,7 @@ fn node_to_mathml(node: &Node) -> String {
         Node::Styled { style, body } => match style {
             StyleKind::Text => format!("<mtext>{}</mtext>", escape_xml(&to_unicode_plain(body))),
             StyleKind::Color(c) => format!("<mstyle mathcolor=\"{}\">{}</mstyle>", escape_xml(c), list_to_mathml(body)),
+            StyleKind::ColorBox(bg) => format!("<mstyle mathbackground=\"{}\">{}</mstyle>", escape_xml(bg), list_to_mathml(body)),
             StyleKind::Bold => format!("<mstyle mathvariant=\"bold\">{}</mstyle>", list_to_mathml(body)),
             StyleKind::Blackboard => format!("<mstyle mathvariant=\"double-struck\">{}</mstyle>", list_to_mathml(body)),
             StyleKind::Calligraphic => format!("<mstyle mathvariant=\"script\">{}</mstyle>", list_to_mathml(body)),
@@ -1024,6 +1027,7 @@ fn node_to_omml(node: &Node) -> String {
             StyleKind::Bold => omml_run(&to_unicode_plain(body), Some("b"), None),
             StyleKind::Roman => omml_run(&to_unicode_plain(body), Some("p"), None),
             StyleKind::Color(c) => omml_run(&to_unicode_plain(body), None, Some(c)),
+            StyleKind::ColorBox(_) => list_to_omml(body),
             StyleKind::Blackboard
             | StyleKind::Calligraphic
             | StyleKind::Fraktur

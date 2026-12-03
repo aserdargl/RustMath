@@ -1,6 +1,7 @@
 use crate::ast::{MathList, MatrixKind, Node};
 use crate::cas::{mathlist_to_expr, Expr};
 use crate::export::{to_asciimath, to_latex, to_mathml, to_omml, to_typst, to_unicode_plain};
+use crate::lean4::to_lean4;
 
 /// Supported target languages / interchange formats for translating mathematical expressions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +15,7 @@ pub enum TargetLang {
     JavaScript,
     Excel,
     Wolfram,
+    Lean4,
     Latex,
     WordMathMl,
     WordOmml,
@@ -33,6 +35,7 @@ impl TargetLang {
             TargetLang::JavaScript,
             TargetLang::Excel,
             TargetLang::Wolfram,
+            TargetLang::Lean4,
         ]
     }
 
@@ -42,6 +45,7 @@ impl TargetLang {
             TargetLang::WordMathMl,
             TargetLang::WordOmml,
             TargetLang::Latex,
+            TargetLang::Lean4,
             TargetLang::Rust,
             TargetLang::PythonNumpy,
             TargetLang::PythonSympy,
@@ -66,6 +70,7 @@ impl TargetLang {
             TargetLang::JavaScript => "JavaScript / TypeScript",
             TargetLang::Excel => "Excel Formülü",
             TargetLang::Wolfram => "Wolfram / Mathematica",
+            TargetLang::Lean4 => "Lean 4 (Mathlib)",
             TargetLang::Latex => "LaTeX",
             TargetLang::WordMathMl => "Word (MathML)",
             TargetLang::WordOmml => "Word (Native OMML)",
@@ -85,6 +90,7 @@ impl TargetLang {
             TargetLang::JavaScript => "js",
             TargetLang::Excel => "excel",
             TargetLang::Wolfram => "wolfram",
+            TargetLang::Lean4 => "lean4",
             TargetLang::Latex => "latex",
             TargetLang::WordMathMl => "mathml",
             TargetLang::WordOmml => "omml",
@@ -104,6 +110,7 @@ impl TargetLang {
             "js" | "javascript" | "ts" | "typescript" => Some(TargetLang::JavaScript),
             "excel" | "xlsx" => Some(TargetLang::Excel),
             "wolfram" | "mathematica" | "mma" => Some(TargetLang::Wolfram),
+            "lean" | "lean4" | "mathlib" => Some(TargetLang::Lean4),
             "latex" | "tex" => Some(TargetLang::Latex),
             "mathml" | "word" => Some(TargetLang::WordMathMl),
             "omml" | "word-omml" => Some(TargetLang::WordOmml),
@@ -123,6 +130,7 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
         TargetLang::WordOmml => return to_omml(list),
         TargetLang::Typst => return to_typst(list),
         TargetLang::AsciiMath => return to_asciimath(list),
+        TargetLang::Lean4 => return to_lean4(list),
         _ => {}
     }
 
@@ -193,6 +201,7 @@ pub fn try_generate_code(list: &MathList, lang: TargetLang) -> Result<String, St
         TargetLang::WordOmml => return Ok(to_omml(list)),
         TargetLang::Typst => return Ok(to_typst(list)),
         TargetLang::AsciiMath => return Ok(to_asciimath(list)),
+        TargetLang::Lean4 => return Ok(to_lean4(list)),
         _ => {}
     }
     if list.is_empty() {

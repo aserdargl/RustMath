@@ -6,8 +6,18 @@ use crate::symbols::{
 };
 
 /// Fault-tolerant recursive-descent LaTeX parser into the editable `MathList` AST.
+/// Automatically expands `\newcommand`, `\renewcommand`, `\def`, and `\DeclareMathOperator` macros.
 pub fn parse_latex(input: &str) -> MathList {
-    let mut parser = LatexParser::new(input);
+    let expanded = if input.contains("\\newcommand")
+        || input.contains("\\renewcommand")
+        || input.contains("\\def")
+        || input.contains("\\DeclareMathOperator")
+    {
+        expand_latex_macros(input)
+    } else {
+        input.to_string()
+    };
+    let mut parser = LatexParser::new(&expanded);
     parser.parse_list(StopCondition::Eof)
 }
 
@@ -603,6 +613,30 @@ impl<'a> LatexParser<'a> {
                 Some(Node::Styled {
                     style: StyleKind::Color(color),
                     body,
+                })
+            }
+            "colorbox" => {
+                let bg = self.parse_raw_braced_text();
+                let body = self.parse_group();
+                Some(Node::Styled {
+                    style: StyleKind::ColorBox(bg),
+                    body,
+                })
+            }
+            "prescript" => {
+                let sup = self.parse_group();
+                let sub = self.parse_group();
+                let base = self.parse_group();
+                let mut nodes = Vec::new();
+                nodes.push(Node::Script {
+                    base: MathList::new(),
+                    sup: if sup.is_empty() { None } else { Some(sup) },
+                    sub: if sub.is_empty() { None } else { Some(sub) },
+                });
+                nodes.extend(base.nodes);
+                Some(Node::Styled {
+                    style: StyleKind::Roman,
+                    body: MathList::from_nodes(nodes),
                 })
             }
             "text" | "textrm" | "mbox" => {
@@ -1700,4 +1734,157 @@ fn parse_si_unit(raw: &str) -> MathList {
         .replace("\\s", "s")
         .replace("\\kg", "kg");
     parse_latex(&normalized)
+}
+
+/// Expand user-defined LaTeX macros (`\newcommand`, `\renewcommand`, `\def`, `\DeclareMathOperator`)
+/// before parsing into the AST. Bounded to 8 expansion passes to guarantee termination.
+pub fn expand_latex_macros(input: &str) -> String {
+    let mut macros: Vec<(String, usize, String)> = Vec::new();
+    let mut body = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+
+    let read_braced = |chars: &[char], idx: &mut usize| -> String {
+        while *idx < chars.len() && chars[*idx].is_whitespace() {
+            *idx += 1;
+        }
+        if *idx < chars.len() && chars[*idx] == '{' {
+            *idx += 1;
+            let start = *idx;
+            let mut depth = 1usize;
+            while *idx < chars.len() && depth > 0 {
+                if chars[*idx] == '{' {
+                    depth += 1;
+                } else if chars[*idx] == '}' {
+                    depth -= 1;
+                }
+                if depth > 0 {
+                    *idx += 1;
+                }
+            }
+            let s: String = chars[start..*idx].iter().collect();
+            if *idx < chars.len() && chars[*idx] == '}' {
+                *idx += 1;
+            }
+            s
+        } else if *idx < chars.len() && chars[*idx] == '\\' {
+            let start = *idx;
+            *idx += 1;
+            while *idx < chars.len() && chars[*idx].is_ascii_alphabetic() {
+                *idx += 1;
+            }
+            chars[start..*idx].iter().collect()
+        } else if *idx < chars.len() {
+            let c = chars[*idx];
+            *idx += 1;
+            c.to_string()
+        } else {
+            String::new()
+        }
+    };
+
+    while i < chars.len() {
+        let rest: String = chars[i..].iter().collect();
+        if rest.starts_with("\\newcommand") || rest.starts_with("\\renewcommand") {
+            let prefix_len = if rest.starts_with("\\renewcommand") { 13 } else { 11 };
+            i += prefix_len;
+            if i < chars.len() && chars[i] == '*' {
+                i += 1;
+            }
+            let name = read_braced(&chars, &mut i).trim().to_string();
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            let mut argc = 0usize;
+            if i < chars.len() && chars[i] == '[' {
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i] != ']' {
+                    i += 1;
+                }
+                let n_str: String = chars[start..i].iter().collect();
+                argc = n_str.trim().parse::<usize>().unwrap_or(0).min(9);
+                if i < chars.len() && chars[i] == ']' {
+                    i += 1;
+                }
+            }
+            let replacement = read_braced(&chars, &mut i);
+            if name.starts_with('\\') && name.len() > 1 {
+                macros.push((name, argc, replacement));
+            }
+            continue;
+        }
+        if rest.starts_with("\\def")
+            && !rest
+                .chars()
+                .nth(4)
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            i += 4;
+            let name = read_braced(&chars, &mut i).trim().to_string();
+            let replacement = read_braced(&chars, &mut i);
+            if name.starts_with('\\') && name.len() > 1 {
+                macros.push((name, 0, replacement));
+            }
+            continue;
+        }
+        if rest.starts_with("\\DeclareMathOperator") {
+            i += 20;
+            if i < chars.len() && chars[i] == '*' {
+                i += 1;
+            }
+            let name = read_braced(&chars, &mut i).trim().to_string();
+            let op_text = read_braced(&chars, &mut i);
+            if name.starts_with('\\') && name.len() > 1 {
+                macros.push((name, 0, format!("\\operatorname{{{}}}", op_text)));
+            }
+            continue;
+        }
+        body.push(chars[i]);
+        i += 1;
+    }
+
+    if macros.is_empty() {
+        return body;
+    }
+
+    // Sort longest macro names first so `\RR` matches before `\R`
+    macros.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut current = body;
+    for _pass in 0..8 {
+        let mut changed = false;
+        let cvec: Vec<char> = current.chars().collect();
+        let mut out = String::with_capacity(current.len());
+        let mut idx = 0usize;
+
+        while idx < cvec.len() {
+            if cvec[idx] == '\\' {
+                let start = idx;
+                let mut end = idx + 1;
+                while end < cvec.len() && cvec[end].is_ascii_alphabetic() {
+                    end += 1;
+                }
+                let cmd: String = cvec[start..end].iter().collect();
+                if let Some((_, argc, template)) = macros.iter().find(|(n, _, _)| n == &cmd) {
+                    idx = end;
+                    let mut expanded = template.clone();
+                    for a in 1..=*argc {
+                        let arg_val = read_braced(&cvec, &mut idx);
+                        expanded = expanded.replace(&format!("#{}", a), &arg_val);
+                    }
+                    out.push_str(&expanded);
+                    changed = true;
+                    continue;
+                }
+            }
+            out.push(cvec[idx]);
+            idx += 1;
+        }
+        current = out;
+        if !changed {
+            break;
+        }
+    }
+    current
 }

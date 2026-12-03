@@ -1789,6 +1789,28 @@ fn layout_node<M: FontMetrics>(
                     // Reserve exact geometry without emitting any visible draw primitives
                     return LayoutBox::new(inner.width, inner.ascent, inner.descent);
                 }
+                StyleKind::ColorBox(bg) => {
+                    let inner = layout_list(
+                        body,
+                        &parent_path.with_step(node_idx, SlotId::Body),
+                        style,
+                        ctx,
+                    );
+                    let pad = size * 0.14;
+                    let total_w = inner.width + pad * 2.0;
+                    let total_asc = inner.ascent + pad;
+                    let total_desc = inner.descent + pad;
+                    let mut b = LayoutBox::new(total_w, total_asc, total_desc);
+                    b.items.push(DrawItem::Rule {
+                        x: 0.0,
+                        y: -total_asc,
+                        w: total_w,
+                        h: total_asc + total_desc,
+                        color: Some(bg.clone()),
+                    });
+                    b.merge(inner, pad, 0.0);
+                    return b;
+                }
                 StyleKind::Space(mu) => {
                     let w = (*mu as f32 / 18.0) * size;
                     return LayoutBox::new(w, size * 0.72, size * 0.22);
@@ -1963,6 +1985,7 @@ fn layout_node<M: FontMetrics>(
                 StyleKind::Boxed
                 | StyleKind::Cancel
                 | StyleKind::Phantom
+                | StyleKind::ColorBox(_)
                 | StyleKind::Space(_)
                 | StyleKind::CustomDelim(_, _)
                 | StyleKind::SizedDelim(_, _)

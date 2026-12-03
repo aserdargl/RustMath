@@ -196,9 +196,15 @@ impl SvgRenderCache {
             font_family: font_family.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         };
 
-        if let Some(cached) = self.entries.get(&key) {
+        if let Some(cached) = self.entries.get(&key).cloned() {
             self.hits += 1;
-            let mut hit = cached.clone();
+            // True LRU: promote accessed key to most-recently-used position
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                if let Some(k) = self.order.remove(pos) {
+                    self.order.push_back(k);
+                }
+            }
+            let mut hit = cached;
             hit.id = id;
             hit.cache_hit = true;
             return hit;

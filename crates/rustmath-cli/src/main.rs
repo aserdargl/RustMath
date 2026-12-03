@@ -2,14 +2,16 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 
 use rustmath_core::{
-    analyze_mathlist, differentiate, differentiate_steps, eval_complex, eval_quantity,
-    expr_to_latex, generate_code, gradient, gradient_to_latex, parse_auto, simplify,
-    simplify_steps, solve_equation_steps, symbolic_integrate, symbolic_limit, taylor_series,
-    to_clipboard_html_mathml, to_omml, Complex, LimitPoint, MathWorksheet, Matrix, Node, Quantity,
+    analyze_mathlist, diagnose_latex, differentiate, differentiate_steps, eval_complex,
+    eval_quantity, expr_to_latex, generate_code, generate_lean4_theorem, gradient,
+    gradient_to_latex, parse_auto, parse_lean4, simplify, simplify_steps, solve_equation_steps,
+    symbolic_integrate, symbolic_limit, taylor_series, to_clipboard_html_mathml, to_latex, to_omml,
+    to_speech_en, to_speech_tr, Complex, LimitPoint, MathWorksheet, Matrix, Node, Quantity,
     TargetLang,
 };
 use rustmath_layout::{
-    layout_math, render_pdf, render_png, render_svg, DefaultMetrics, OpenTypeMathFont,
+    layout_math, render_pdf, render_png, render_svg, render_svg_with_font, DefaultMetrics,
+    OpenTypeMathFont, SvgRenderOptions,
 };
 
 fn print_usage() {
@@ -432,6 +434,34 @@ fn main() {
                 eprintln!("Hata: İfade ayrıştırılamadı.");
                 std::process::exit(2);
             }
+        }
+        "lean4-theorem" | "lean-thm" => {
+            println!("{}", generate_lean4_theorem(&ast, "rustmath_thm"));
+        }
+        "from-lean4" | "lean4-to-latex" => {
+            let lean_ast = parse_lean4(&input);
+            println!("{}", to_latex(&lean_ast));
+        }
+        "svg-paths" => {
+            let ot = OpenTypeMathFont::from_embedded_or_system();
+            let layout = if let Some(ref f) = ot {
+                layout_math(&ast, f, 36.0, None, false)
+            } else {
+                layout_math(&ast, &DefaultMetrics, 36.0, None, false)
+            };
+            let mut opts = SvgRenderOptions::vector_paths();
+            opts.bg_color = bg_color.clone();
+            println!("{}", render_svg_with_font(&layout, ot.as_ref(), &opts).svg);
+        }
+        "speech-tr" => {
+            println!("{}", to_speech_tr(&ast));
+        }
+        "speech-en" => {
+            println!("{}", to_speech_en(&ast));
+        }
+        "diagnose" => {
+            let diags = diagnose_latex(&input);
+            println!("{}", serde_json::to_string_pretty(&diags).unwrap_or_default());
         }
         other => {
             if let Some(lang) = TargetLang::from_cli_name(other) {

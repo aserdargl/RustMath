@@ -433,4 +433,47 @@ mod tests {
         assert!(w > 20 && h > 20);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
     }
+
+    #[test]
+    fn macros_colorbox_prescript_and_bidirectional_lean4() {
+        use rustmath_core::{
+            generate_code, generate_lean4_theorem, parse_lean4, to_lean4, TargetLang,
+        };
+
+        // 1. LaTeX macro expansion (`\newcommand`, `\def`, `\DeclareMathOperator`) + `\colorbox` + `\prescript`
+        let macro_src = r"\newcommand{\R}{\mathbb{R}} \newcommand{\pdv}[2]{\frac{\partial #1}{\partial #2}} \DeclareMathOperator{\argmin}{argmin} \pdv{f}{x} + \argmin_{x \in \R} \colorbox{yellow}{x^2} + \prescript{14}{6}{\mathrm{C}}";
+        let ast = parse_latex(macro_src);
+        let layout = layout_math(&ast, &DefaultMetrics, 26.0, None, false);
+        assert!(layout.width > 120.0);
+        assert!(layout
+            .items
+            .iter()
+            .any(|it| matches!(it, DrawItem::Rule { color: Some(c), .. } if c == "yellow")));
+
+        // 2. LaTeX -> Lean 4 / Mathlib expression & theorem generation
+        let poly_ast = parse_latex("x^2 + 2x + 1 = (x + 1)^2");
+        let lean_expr = to_lean4(&poly_ast);
+        assert!(lean_expr.contains("x ^ 2"));
+        assert!(lean_expr.contains("2 * x"));
+        assert_eq!(generate_code(&poly_ast, TargetLang::Lean4), lean_expr);
+
+        let thm = generate_lean4_theorem(&poly_ast, "binomial_sq");
+        assert!(thm.contains("import Mathlib"));
+        assert!(thm.contains("theorem binomial_sq (x : ℝ)"));
+        assert!(thm.contains("by\n  ring"));
+
+        let sum_ast = parse_latex(r"\sum_{i=1}^{n} i^2");
+        let sum_lean = to_lean4(&sum_ast);
+        assert!(sum_lean.contains("Finset.Icc (1) (n)"));
+
+        let int_ast = parse_latex(r"\int_{0}^{\pi} \sin(x) \, dx");
+        let int_lean = to_lean4(&int_ast);
+        assert!(int_lean.contains("∫ x in (0)..(Real.pi), Real.sin (x)"));
+
+        // 3. Lean 4 -> RustMath 2D AST -> Layout
+        let from_lean = parse_lean4("∫ x in (0)..(Real.pi), Real.sin (x) + Real.sqrt (x ^ 2 + 1)");
+        let lean_layout = layout_math(&from_lean, &DefaultMetrics, 28.0, None, false);
+        assert!(lean_layout.width > 80.0);
+        assert!(lean_layout.total_height() > 30.0);
+    }
 }

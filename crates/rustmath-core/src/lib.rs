@@ -7,6 +7,7 @@ pub mod cursor;
 pub mod diagnostics;
 pub mod editor;
 pub mod export;
+pub mod lean4;
 pub mod linalg;
 pub mod parser;
 pub mod plot3d;
@@ -39,9 +40,11 @@ pub use export::{
     extract_row_tag, strip_tag_nodes, to_asciimath, to_clipboard_html_mathml, to_latex, to_mathml,
     to_omml, to_typst, to_unicode_plain,
 };
+pub use lean4::{generate_lean4_theorem, parse_lean4, to_lean4};
 pub use linalg::{Matrix, MatrixAnalysis};
 pub use parser::{
-    parse_auto, parse_datenburg_formula, parse_latex, try_parse_datenburg_formula, validate_formula,
+    expand_latex_macros, parse_auto, parse_datenburg_formula, parse_latex,
+    try_parse_datenburg_formula, validate_formula,
 };
 pub use plot3d::{
     ContourLevel, Curve3DData, ImplicitSurface3DSampler, Mesh3DData, ParametricCurve3DSampler,

@@ -342,6 +342,7 @@ pub enum StyleKind {
     Cancel,                        // \cancel{...}
     Phantom,                       // \phantom{...}
     Color(String),                 // \textcolor{...}
+    ColorBox(String),              // \colorbox{bg}{...} highlighted math box
     Space(i16),                    // Explicit math spacing in mu units (\, = 3, \! = -3, \quad = 18)
     CustomDelim(char, char),       // Asymmetric stretchy delimiter pair (\left. ... \right|, \left[ ... \right))
     SizedDelim(u8, char),          // Manual delimiter size (\big=1, \Big=2, \bigg=3, \Bigg=4)

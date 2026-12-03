@@ -1,11 +1,21 @@
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 use crate::metrics::{
     DefaultMetrics, FontFace, FontMetrics, MathConstants, StretchyGlyph, StretchyPart,
 };
+
+#[derive(Debug, Clone, Copy)]
+struct CachedGlyphMetrics {
+    adv_em: f32,
+    asc_em: f32,
+    desc_em: f32,
+    ic_em: f32,
+    top_accent_em: Option<f32>,
+}
 
 /// OpenType `MATH`-table backed math font metrics & vector outline provider.
 /// Supports STIX Two Math, Latin Modern Math, Cambria Math (`.ttc`), and standard OpenType fonts.
@@ -16,6 +26,7 @@ pub struct OpenTypeMathFont {
     constants: MathConstants,
     has_math_table: bool,
     font_name: String,
+    glyph_cache: Arc<RwLock<HashMap<(char, FontFace), Option<CachedGlyphMetrics>>>>,
 }
 
 impl std::fmt::Debug for OpenTypeMathFont {
@@ -78,6 +89,7 @@ impl OpenTypeMathFont {
             constants,
             has_math_table: has_math,
             font_name,
+            glyph_cache: Arc::new(RwLock::new(HashMap::with_capacity(256))),
         })
     }
 
@@ -626,30 +638,59 @@ fn eval_math_kern(kern: &ttf_parser::math::Kern<'_>, correction_height_du: f32) 
     kern.kern(count).map(|k| k.value as f32).unwrap_or(0.0)
 }
 
+impl OpenTypeMathFont {
+    /// Fast cached lookup of per-glyph normalized em-metrics (`advance`, `ascent`, `descent`,
+    /// `italic_correction`, `top_accent_attachment`), avoiding repeated `Face::parse` calls.
+    fn cached_glyph_metrics(&self, ch: char, face_style: FontFace) -> Option<CachedGlyphMetrics> {
+        if let Ok(guard) = self.glyph_cache.read() {
+            if let Some(hit) = guard.get(&(ch, face_style)) {
+                return *hit;
+            }
+        }
+        let computed = (|| {
+            let face = self.face()?;
+            let upem = face.units_per_em().max(1) as f32;
+            let (gid, adv_em) = self.resolve_glyph(&face, ch, face_style)?;
+            let (asc_em, desc_em) = face
+                .glyph_bounding_box(gid)
+                .map(|bb| ((bb.y_max as f32) / upem, (-bb.y_min as f32) / upem))
+                .unwrap_or((0.72, 0.22));
+            let math_gi = face.tables().math.and_then(|m| m.glyph_info);
+            let ic_em = math_gi
+                .and_then(|gi| gi.italic_corrections)
+                .and_then(|tbl| tbl.get(gid))
+                .map(|v| (v.value as f32 / upem).max(0.0))
+                .unwrap_or(0.0);
+            let top_accent_em = math_gi
+                .and_then(|gi| gi.top_accent_attachments)
+                .and_then(|tbl| tbl.get(gid))
+                .map(|v| v.value as f32 / upem);
+            Some(CachedGlyphMetrics {
+                adv_em,
+                asc_em,
+                desc_em,
+                ic_em,
+                top_accent_em,
+            })
+        })();
+        if let Ok(mut guard) = self.glyph_cache.write() {
+            guard.insert((ch, face_style), computed);
+        }
+        computed
+    }
+}
+
 impl FontMetrics for OpenTypeMathFont {
     fn measure_text(&self, text: &str, size: f32, face_style: FontFace) -> (f32, f32, f32) {
-        let Some(face) = self.face() else {
-            return DefaultMetrics.measure_text(text, size, face_style);
-        };
-        let upem = face.units_per_em().max(1) as f32;
-        let scale = size / upem;
         let mut total_w = 0.0_f32;
         let mut max_asc = size * 0.72;
         let mut max_desc = size * 0.22;
 
         for ch in text.chars() {
-            if let Some((gid, adv_em)) = self.resolve_glyph(&face, ch, face_style) {
-                total_w += adv_em * size;
-                if let Some(bb) = face.glyph_bounding_box(gid) {
-                    let a = (bb.y_max as f32) * scale;
-                    let d = (-bb.y_min as f32) * scale;
-                    if a > max_asc {
-                        max_asc = a;
-                    }
-                    if d > max_desc {
-                        max_desc = d;
-                    }
-                }
+            if let Some(gm) = self.cached_glyph_metrics(ch, face_style) {
+                total_w += gm.adv_em * size;
+                max_asc = max_asc.max(gm.asc_em * size);
+                max_desc = max_desc.max(gm.desc_em * size);
             } else {
                 let (fw, fa, fd) = DefaultMetrics.measure_text(&ch.to_string(), size, face_style);
                 total_w += fw;
@@ -669,40 +710,20 @@ impl FontMetrics for OpenTypeMathFont {
         let Some(last_ch) = text.chars().last() else {
             return 0.0;
         };
-        let Some(face) = self.face() else {
-            return 0.0;
-        };
-        let Some(math) = face.tables().math else {
-            return 0.0;
-        };
-        let Some(ic_tbl) = math.glyph_info.and_then(|gi| gi.italic_corrections) else {
-            return 0.0;
-        };
-        let Some((gid, _)) = self.resolve_glyph(&face, last_ch, face_style) else {
-            return 0.0;
-        };
-        let upem = face.units_per_em().max(1) as f32;
-        ic_tbl
-            .get(gid)
-            .map(|v| (v.value as f32 / upem) * size)
+        self.cached_glyph_metrics(last_ch, face_style)
+            .map(|gm| gm.ic_em * size)
             .unwrap_or(0.0)
-            .max(0.0)
     }
 
     fn top_accent_attachment(&self, text: &str, size: f32, face_style: FontFace) -> Option<f32> {
         let mut chars = text.chars();
         let ch = chars.next()?;
         if chars.next().is_some() {
-            // Multi-character base: use geometric center
             return None;
         }
-        let face = self.face()?;
-        let math = face.tables().math?;
-        let acc_tbl = math.glyph_info?.top_accent_attachments?;
-        let (gid, _) = self.resolve_glyph(&face, ch, face_style)?;
-        let val = acc_tbl.get(gid)?;
-        let upem = face.units_per_em().max(1) as f32;
-        Some((val.value as f32 / upem) * size)
+        self.cached_glyph_metrics(ch, face_style)?
+            .top_accent_em
+            .map(|em| em * size)
     }
 
     fn math_kern_right(
