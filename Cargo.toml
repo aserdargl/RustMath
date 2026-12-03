@@ -21,3 +21,19 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 eframe = "0.31"
 egui = "0.31"
+
+[package]
+name = "rustmath"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RustMath Studio root launcher binary"
+
+[[bin]]
+name = "rustmath"
+path = "main.rs"
+
+[dependencies]
+rustmath-app = { path = "crates/rustmath-app" }
+eframe.workspace = true

@@ -2588,6 +2588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustmath"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "rustmath-app",
+]
+
+[[package]]
 name = "rustmath-app"
 version = "0.1.0"
 dependencies = [
