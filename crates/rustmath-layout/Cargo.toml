@@ -1,0 +1,13 @@
+[package]
+name = "rustmath-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TeX-inspired 2D mathematical typesetting layout engine, hit-testing, and SVG renderer."
+
+[dependencies]
+flate2 = "1"
+rustmath-core = { path = "../rustmath-core" }
+serde.workspace = true
+ttf-parser = "0.25"
+tiny-skia = "0.11"

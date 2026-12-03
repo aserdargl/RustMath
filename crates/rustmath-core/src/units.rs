@@ -1,0 +1,677 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cas::Expr;
+
+/// SI base dimension exponents: `[Mass (kg), Length (m), Time (s), Current (A), Temperature (K), Amount (mol), Luminosity (cd)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Dimension {
+    pub mass: i8,
+    pub length: i8,
+    pub time: i8,
+    pub current: i8,
+    pub temperature: i8,
+    pub amount: i8,
+    pub luminosity: i8,
+}
+
+impl Dimension {
+    pub const DIMENSIONLESS: Self = Self {
+        mass: 0,
+        length: 0,
+        time: 0,
+        current: 0,
+        temperature: 0,
+        amount: 0,
+        luminosity: 0,
+    };
+
+    pub const MASS: Self = Self { mass: 1, ..Self::DIMENSIONLESS };
+    pub const LENGTH: Self = Self { length: 1, ..Self::DIMENSIONLESS };
+    pub const TIME: Self = Self { time: 1, ..Self::DIMENSIONLESS };
+    pub const CURRENT: Self = Self { current: 1, ..Self::DIMENSIONLESS };
+    pub const TEMPERATURE: Self = Self { temperature: 1, ..Self::DIMENSIONLESS };
+    pub const AMOUNT: Self = Self { amount: 1, ..Self::DIMENSIONLESS };
+
+    pub fn is_dimensionless(&self) -> bool {
+        *self == Self::DIMENSIONLESS
+    }
+
+    pub fn mul(self, rhs: Self) -> Self {
+        Self {
+            mass: self.mass + rhs.mass,
+            length: self.length + rhs.length,
+            time: self.time + rhs.time,
+            current: self.current + rhs.current,
+            temperature: self.temperature + rhs.temperature,
+            amount: self.amount + rhs.amount,
+            luminosity: self.luminosity + rhs.luminosity,
+        }
+    }
+
+    pub fn div(self, rhs: Self) -> Self {
+        Self {
+            mass: self.mass - rhs.mass,
+            length: self.length - rhs.length,
+            time: self.time - rhs.time,
+            current: self.current - rhs.current,
+            temperature: self.temperature - rhs.temperature,
+            amount: self.amount - rhs.amount,
+            luminosity: self.luminosity - rhs.luminosity,
+        }
+    }
+
+    pub fn pow(self, exp: i8) -> Self {
+        Self {
+            mass: self.mass * exp,
+            length: self.length * exp,
+            time: self.time * exp,
+            current: self.current * exp,
+            temperature: self.temperature * exp,
+            amount: self.amount * exp,
+            luminosity: self.luminosity * exp,
+        }
+    }
+
+    /// Friendly SI derived unit symbol (e.g., `N`, `Pa`, `J`, `W`, `m/s`, `N·m`).
+    pub fn canonical_si_symbol(&self) -> String {
+        if self.is_dimensionless() {
+            return String::new();
+        }
+        // Check well-known named derived SI units first
+        match (self.mass, self.length, self.time, self.current, self.temperature, self.amount, self.luminosity) {
+            (1, 1, -2, 0, 0, 0, 0) => return "N".into(),
+            (1, -1, -2, 0, 0, 0, 0) => return "Pa".into(),
+            (1, 2, -2, 0, 0, 0, 0) => return "J".into(),
+            (1, 2, -3, 0, 0, 0, 0) => return "W".into(),
+            (0, 0, -1, 0, 0, 0, 0) => return "Hz".into(),
+            (1, 2, -3, -1, 0, 0, 0) => return "V".into(),
+            (1, 2, -3, -2, 0, 0, 0) => return "Ω".into(),
+            (0, 0, 1, 1, 0, 0, 0) => return "C".into(),
+            (0, 1, -1, 0, 0, 0, 0) => return "m/s".into(),
+            (0, 1, -2, 0, 0, 0, 0) => return "m/s²".into(),
+            (1, -3, 0, 0, 0, 0, 0) => return "kg/m³".into(),
+            _ => {}
+        }
+
+        let bases = [
+            ("kg", self.mass),
+            ("m", self.length),
+            ("s", self.time),
+            ("A", self.current),
+            ("K", self.temperature),
+            ("mol", self.amount),
+            ("cd", self.luminosity),
+        ];
+        let mut num = Vec::new();
+        let mut den = Vec::new();
+        for (sym, exp) in bases {
+            if exp > 0 {
+                num.push(if exp == 1 { sym.to_string() } else { format!("{}^{}", sym, exp) });
+            } else if exp < 0 {
+                let p = -exp;
+                den.push(if p == 1 { sym.to_string() } else { format!("{}^{}", sym, p) });
+            }
+        }
+        match (num.is_empty(), den.is_empty()) {
+            (false, true) => num.join("·"),
+            (true, false) => format!("1/{}", den.join("·")),
+            (false, false) => format!("{}/{}", num.join("·"), den.join("·")),
+            (true, true) => String::new(),
+        }
+    }
+}
+
+/// Physical unit definition relative to SI base units (`value_si = value * to_si + offset_si`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitDef {
+    pub symbol: String,
+    pub dimension: Dimension,
+    pub to_si: f64,
+    pub offset_si: f64,
+}
+
+/// Physical quantity stored internally in canonical SI value + dimension.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quantity {
+    pub si_value: f64,
+    pub dimension: Dimension,
+    pub display_unit: Option<String>,
+}
+
+impl Quantity {
+    pub fn dimensionless(v: f64) -> Self {
+        Self {
+            si_value: v,
+            dimension: Dimension::DIMENSIONLESS,
+            display_unit: None,
+        }
+    }
+
+    pub fn with_unit(value: f64, unit_str: &str) -> Result<Self, String> {
+        let u = parse_unit(unit_str)?;
+        Ok(Self {
+            si_value: value * u.to_si + u.offset_si,
+            dimension: u.dimension,
+            display_unit: Some(unit_str.trim().to_string()),
+        })
+    }
+
+    /// Convert this quantity to a target engineering unit (e.g. `"MPa"`, `"km/h"`, `"kJ"`).
+    pub fn convert_to(&self, target_unit: &str) -> Result<f64, String> {
+        let u = parse_unit(target_unit)?;
+        if u.dimension != self.dimension {
+            return Err(format!(
+                "Boyut uyumsuzluğu: '{}' birimi '{}' birimine dönüştürülemez",
+                self.dimension.canonical_si_symbol(),
+                target_unit
+            ));
+        }
+        Ok((self.si_value - u.offset_si) / u.to_si)
+    }
+
+    pub fn add(&self, rhs: &Self) -> Result<Self, String> {
+        if self.dimension != rhs.dimension {
+            return Err(format!(
+                "Boyut uyumsuzluğu: '{}' ile '{}' toplanamaz",
+                self.dimension.canonical_si_symbol(),
+                rhs.dimension.canonical_si_symbol()
+            ));
+        }
+        Ok(Self {
+            si_value: self.si_value + rhs.si_value,
+            dimension: self.dimension,
+            display_unit: None,
+        })
+    }
+
+    pub fn sub(&self, rhs: &Self) -> Result<Self, String> {
+        if self.dimension != rhs.dimension {
+            return Err(format!(
+                "Boyut uyumsuzluğu: '{}' ile '{}' çıkarılamaz",
+                self.dimension.canonical_si_symbol(),
+                rhs.dimension.canonical_si_symbol()
+            ));
+        }
+        Ok(Self {
+            si_value: self.si_value - rhs.si_value,
+            dimension: self.dimension,
+            display_unit: None,
+        })
+    }
+
+    pub fn mul(&self, rhs: &Self) -> Self {
+        Self {
+            si_value: self.si_value * rhs.si_value,
+            dimension: self.dimension.mul(rhs.dimension),
+            display_unit: None,
+        }
+    }
+
+    pub fn div(&self, rhs: &Self) -> Result<Self, String> {
+        if rhs.si_value.abs() < 1e-18 {
+            return Err("Sıfıra bölme hatası".into());
+        }
+        Ok(Self {
+            si_value: self.si_value / rhs.si_value,
+            dimension: self.dimension.div(rhs.dimension),
+            display_unit: None,
+        })
+    }
+
+    pub fn pow(&self, exp: &Self) -> Result<Self, String> {
+        if !exp.dimension.is_dimensionless() {
+            return Err("Üs ifadesi boyutsuz olmalıdır".into());
+        }
+        let p = exp.si_value;
+        if self.dimension.is_dimensionless() {
+            return Ok(Self::dimensionless(self.si_value.powf(p)));
+        }
+        if (p - p.round()).abs() > 1e-9 {
+            return Err("Birimli büyüklük yalnızca tam sayı kuvvete yükseltilebilir".into());
+        }
+        let pi = p.round() as i8;
+        Ok(Self {
+            si_value: self.si_value.powi(pi as i32),
+            dimension: self.dimension.pow(pi),
+            display_unit: None,
+        })
+    }
+
+    /// Format nicely in canonical SI (or requested display unit if set).
+    pub fn format_pretty(&self) -> String {
+        if let Some(ref u) = self.display_unit {
+            if let Ok(v) = self.convert_to(u) {
+                return format!("{} {}", fmt_qty(v), u);
+            }
+        }
+        let sym = self.dimension.canonical_si_symbol();
+        if sym.is_empty() {
+            fmt_qty(self.si_value)
+        } else {
+            format!("{} {}", fmt_qty(self.si_value), sym)
+        }
+    }
+}
+
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.format_pretty())
+    }
+}
+
+fn fmt_qty(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{}", v);
+    }
+    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{:.6}", v);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Lookup an atomic engineering unit symbol (e.g. `m`, `mm`, `kg`, `N`, `MPa`, `kJ`, `kW`, `bar`, `psi`, `deg`).
+pub fn lookup_atomic_unit(sym: &str) -> Option<UnitDef> {
+    let force = Dimension { mass: 1, length: 1, time: -2, ..Dimension::DIMENSIONLESS };
+    let pressure = Dimension { mass: 1, length: -1, time: -2, ..Dimension::DIMENSIONLESS };
+    let energy = Dimension { mass: 1, length: 2, time: -2, ..Dimension::DIMENSIONLESS };
+    let power = Dimension { mass: 1, length: 2, time: -3, ..Dimension::DIMENSIONLESS };
+    let freq = Dimension { time: -1, ..Dimension::DIMENSIONLESS };
+    let volt = Dimension { mass: 1, length: 2, time: -3, current: -1, ..Dimension::DIMENSIONLESS };
+    let ohm = Dimension { mass: 1, length: 2, time: -3, current: -2, ..Dimension::DIMENSIONLESS };
+
+    let (dim, scale, offset) = match sym {
+        // Length
+        "m" => (Dimension::LENGTH, 1.0, 0.0),
+        "km" => (Dimension::LENGTH, 1e3, 0.0),
+        "cm" => (Dimension::LENGTH, 1e-2, 0.0),
+        "mm" => (Dimension::LENGTH, 1e-3, 0.0),
+        "um" | "µm" => (Dimension::LENGTH, 1e-6, 0.0),
+        "nm" => (Dimension::LENGTH, 1e-9, 0.0),
+        "in" => (Dimension::LENGTH, 0.0254, 0.0),
+        "ft" => (Dimension::LENGTH, 0.3048, 0.0),
+        "mi" => (Dimension::LENGTH, 1609.344, 0.0),
+        // Mass
+        "kg" => (Dimension::MASS, 1.0, 0.0),
+        "g" => (Dimension::MASS, 1e-3, 0.0),
+        "mg" => (Dimension::MASS, 1e-6, 0.0),
+        "t" | "ton" => (Dimension::MASS, 1e3, 0.0),
+        "lb" | "lbm" => (Dimension::MASS, 0.45359237, 0.0),
+        // Time
+        "s" | "sec" => (Dimension::TIME, 1.0, 0.0),
+        "ms" => (Dimension::TIME, 1e-3, 0.0),
+        "us" | "µs" => (Dimension::TIME, 1e-6, 0.0),
+        "min" => (Dimension::TIME, 60.0, 0.0),
+        "h" | "hr" => (Dimension::TIME, 3600.0, 0.0),
+        "day" => (Dimension::TIME, 86400.0, 0.0),
+        // Force
+        "N" => (force, 1.0, 0.0),
+        "kN" => (force, 1e3, 0.0),
+        "MN" => (force, 1e6, 0.0),
+        "lbf" => (force, 4.4482216152605, 0.0),
+        // Pressure / Stress
+        "Pa" => (pressure, 1.0, 0.0),
+        "kPa" => (pressure, 1e3, 0.0),
+        "MPa" => (pressure, 1e6, 0.0),
+        "GPa" => (pressure, 1e9, 0.0),
+        "bar" => (pressure, 1e5, 0.0),
+        "mbar" => (pressure, 1e2, 0.0),
+        "atm" => (pressure, 101325.0, 0.0),
+        "psi" => (pressure, 6894.757293168, 0.0),
+        // Energy / Work / Torque
+        "J" => (energy, 1.0, 0.0),
+        "kJ" => (energy, 1e3, 0.0),
+        "MJ" => (energy, 1e6, 0.0),
+        "Wh" => (energy, 3600.0, 0.0),
+        "kWh" => (energy, 3.6e6, 0.0),
+        "cal" => (energy, 4.184, 0.0),
+        "kcal" => (energy, 4184.0, 0.0),
+        "eV" => (energy, 1.602176634e-19, 0.0),
+        // Power
+        "W" => (power, 1.0, 0.0),
+        "mW" => (power, 1e-3, 0.0),
+        "kW" => (power, 1e3, 0.0),
+        "MW" => (power, 1e6, 0.0),
+        "hp" => (power, 745.6998715822702, 0.0),
+        // Frequency
+        "Hz" => (freq, 1.0, 0.0),
+        "kHz" => (freq, 1e3, 0.0),
+        "MHz" => (freq, 1e6, 0.0),
+        "GHz" => (freq, 1e9, 0.0),
+        "rpm" => (freq, 1.0 / 60.0, 0.0),
+        // Electrical
+        "A" => (Dimension::CURRENT, 1.0, 0.0),
+        "mA" => (Dimension::CURRENT, 1e-3, 0.0),
+        "V" => (volt, 1.0, 0.0),
+        "mV" => (volt, 1e-3, 0.0),
+        "kV" => (volt, 1e3, 0.0),
+        "Ohm" | "Ω" | "ohm" => (ohm, 1.0, 0.0),
+        "kOhm" | "kΩ" => (ohm, 1e3, 0.0),
+        "MOhm" | "MΩ" => (ohm, 1e6, 0.0),
+        // Temperature
+        "K" => (Dimension::TEMPERATURE, 1.0, 0.0),
+        "C" | "degC" | "°C" => (Dimension::TEMPERATURE, 1.0, 273.15),
+        "F" | "degF" | "°F" => (Dimension::TEMPERATURE, 5.0 / 9.0, 273.15 - 32.0 * 5.0 / 9.0),
+        // Amount / Volume / Angle
+        "mol" => (Dimension::AMOUNT, 1.0, 0.0),
+        "L" | "l" => (Dimension { length: 3, ..Dimension::DIMENSIONLESS }, 1e-3, 0.0),
+        "mL" | "ml" => (Dimension { length: 3, ..Dimension::DIMENSIONLESS }, 1e-6, 0.0),
+        "rad" => (Dimension::DIMENSIONLESS, 1.0, 0.0),
+        "deg" | "°" => (Dimension::DIMENSIONLESS, std::f64::consts::PI / 180.0, 0.0),
+        _ => return None,
+    };
+    Some(UnitDef {
+        symbol: sym.to_string(),
+        dimension: dim,
+        to_si: scale,
+        offset_si: offset,
+    })
+}
+
+/// Parse compound unit strings like `"m/s"`, `"m/s^2"`, `"N*m"`, `"N·m"`, `"km/h"`, `"kg*m/s^2"`, `"MPa"`.
+pub fn parse_unit(spec: &str) -> Result<UnitDef, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Ok(UnitDef {
+            symbol: String::new(),
+            dimension: Dimension::DIMENSIONLESS,
+            to_si: 1.0,
+            offset_si: 0.0,
+        });
+    }
+    if let Some(u) = lookup_atomic_unit(trimmed) {
+        return Ok(u);
+    }
+
+    let normalized = trimmed
+        .replace('·', "*")
+        .replace('²', "^2")
+        .replace('³', "^3")
+        .replace(' ', "");
+
+    let mut dim = Dimension::DIMENSIONLESS;
+    let mut scale = 1.0_f64;
+
+    // Split on '/' -> first part is numerator, subsequent parts are denominators
+    let mut parts = normalized.split('/');
+    let num_part = parts.next().unwrap_or("");
+    apply_unit_factors(num_part, 1, &mut dim, &mut scale)?;
+    for den_part in parts {
+        apply_unit_factors(den_part, -1, &mut dim, &mut scale)?;
+    }
+
+    Ok(UnitDef {
+        symbol: trimmed.to_string(),
+        dimension: dim,
+        to_si: scale,
+        offset_si: 0.0,
+    })
+}
+
+fn apply_unit_factors(
+    chunk: &str,
+    sign: i8,
+    dim: &mut Dimension,
+    scale: &mut f64,
+) -> Result<(), String> {
+    if chunk.is_empty() || chunk == "1" {
+        return Ok(());
+    }
+    for factor in chunk.split('*') {
+        if factor.is_empty() || factor == "1" {
+            continue;
+        }
+        let (sym, exp) = if let Some((s, e)) = factor.split_once('^') {
+            let p: i8 = e
+                .parse()
+                .map_err(|_| format!("Geçersiz birim üssü: '{}'", factor))?;
+            (s, p)
+        } else {
+            (factor, 1i8)
+        };
+        let u = lookup_atomic_unit(sym)
+            .ok_or_else(|| format!("Bilinmeyen mühendislik birimi: '{}'", sym))?;
+        let total_exp = exp * sign;
+        *dim = dim.mul(u.dimension.pow(total_exp));
+        *scale *= u.to_si.powi(total_exp as i32);
+    }
+    Ok(())
+}
+
+/// Evaluate a symbolic `Expr` with physical quantities (`HashMap<String, Quantity>`),
+/// checking dimensional consistency and automatically recognizing unit identifiers.
+pub fn eval_quantity(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
+    match expr {
+        Expr::Num(v) => Ok(Quantity::dimensionless(*v)),
+        Expr::Var(name) => {
+            if let Some(q) = vars.get(name) {
+                return Ok(q.clone());
+            }
+            match name.as_str() {
+                "pi" | "π" => Ok(Quantity::dimensionless(std::f64::consts::PI)),
+                "e" => Ok(Quantity::dimensionless(std::f64::consts::E)),
+                "g_0" => Ok(Quantity {
+                    si_value: 9.80665,
+                    dimension: Dimension { length: 1, time: -2, ..Dimension::DIMENSIONLESS },
+                    display_unit: Some("m/s^2".into()),
+                }),
+                _ => {
+                    if let Some(u) = lookup_atomic_unit(name) {
+                        return Ok(Quantity {
+                            si_value: u.to_si,
+                            dimension: u.dimension,
+                            display_unit: Some(u.symbol),
+                        });
+                    }
+                    Err(format!("Tanımsız değişken veya birim: {}", name))
+                }
+            }
+        }
+        Expr::Neg(a) => {
+            let q = eval_quantity(a, vars)?;
+            Ok(Quantity {
+                si_value: -q.si_value,
+                dimension: q.dimension,
+                display_unit: q.display_unit,
+            })
+        }
+        Expr::Add(a, b) => eval_quantity(a, vars)?.add(&eval_quantity(b, vars)?),
+        Expr::Sub(a, b) => eval_quantity(a, vars)?.sub(&eval_quantity(b, vars)?),
+        Expr::Mul(a, b) => {
+            // Recombine adjacent single/multi-letter symbol chains into compound unit symbols
+            // (e.g., `k * g` -> `kg`, `M * P * a` -> `MPa`, `k * N` -> `kN`),
+            // UNLESS any individual variable in the chain is already defined (e.g., `m * g` != `mg`).
+            if let Some(combined) = flatten_var_chain(expr) {
+                if !vars.contains_key(&combined) && !any_var_defined(expr, vars) {
+                    if let Some(u) = lookup_atomic_unit(&combined) {
+                        return Ok(Quantity {
+                            si_value: u.to_si,
+                            dimension: u.dimension,
+                            display_unit: Some(u.symbol),
+                        });
+                    }
+                }
+            }
+            // Also check `expr * (k * g)` pattern when right-associated or left-associated
+            if !any_var_defined(b, vars) {
+                if let Some(q) = try_eval_mul_with_unit_merge(a, b, vars) {
+                    return q;
+                }
+            }
+            Ok(eval_quantity(a, vars)?.mul(&eval_quantity(b, vars)?))
+        }
+        Expr::Div(a, b) => eval_quantity(a, vars)?.div(&eval_quantity(b, vars)?),
+        Expr::Pow(a, b) => eval_quantity(a, vars)?.pow(&eval_quantity(b, vars)?),
+        Expr::Abs(a) => {
+            let q = eval_quantity(a, vars)?;
+            Ok(Quantity {
+                si_value: q.si_value.abs(),
+                dimension: q.dimension,
+                display_unit: q.display_unit,
+            })
+        }
+        Expr::Call(name, arg) => {
+            let q = eval_quantity(arg, vars)?;
+            if name == "sqrt" {
+                let d = q.dimension;
+                if d.mass % 2 != 0
+                    || d.length % 2 != 0
+                    || d.time % 2 != 0
+                    || d.current % 2 != 0
+                    || d.temperature % 2 != 0
+                    || d.amount % 2 != 0
+                    || d.luminosity % 2 != 0
+                {
+                    return Err("Karekök yalnızca çift boyut üslerine uygulanabilir".into());
+                }
+                return Ok(Quantity {
+                    si_value: q.si_value.sqrt(),
+                    dimension: Dimension {
+                        mass: d.mass / 2,
+                        length: d.length / 2,
+                        time: d.time / 2,
+                        current: d.current / 2,
+                        temperature: d.temperature / 2,
+                        amount: d.amount / 2,
+                        luminosity: d.luminosity / 2,
+                    },
+                    display_unit: None,
+                });
+            }
+            if !q.dimension.is_dimensionless() {
+                return Err(format!("`{}` fonksiyonu boyutsuz argüman gerektirir", name));
+            }
+            let x = q.si_value;
+            let v = match name.as_str() {
+                "sin" => x.sin(),
+                "cos" => x.cos(),
+                "tan" => x.tan(),
+                "exp" => x.exp(),
+                "ln" => x.ln(),
+                "log" => x.log10(),
+                "arcsin" => x.asin(),
+                "arccos" => x.acos(),
+                "arctan" => x.atan(),
+                "sinh" => x.sinh(),
+                "cosh" => x.cosh(),
+                "tanh" => x.tanh(),
+                _ => return Err(format!("Birim motorunda `{}` desteklenmiyor", name)),
+            };
+            Ok(Quantity::dimensionless(v))
+        }
+        Expr::Equation(_, rhs) => eval_quantity(rhs, vars),
+        _ => Err("Bu ifade birim motorunda değerlendirilemedi".into()),
+    }
+}
+
+fn flatten_var_chain(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(s) => Some(s.clone()),
+        Expr::Mul(a, b) => {
+            let mut left = flatten_var_chain(a)?;
+            let right = flatten_var_chain(b)?;
+            left.push_str(&right);
+            Some(left)
+        }
+        _ => None,
+    }
+}
+
+/// Handle left-associated multiplication chains like `((10 * k) * g)` where `k` and `g`
+fn any_var_defined(expr: &Expr, vars: &HashMap<String, Quantity>) -> bool {
+    match expr {
+        Expr::Var(s) => vars.contains_key(s),
+        Expr::Mul(a, b) => any_var_defined(a, vars) || any_var_defined(b, vars),
+        _ => false,
+    }
+}
+
+/// form the unit `kg`, or `((5 * M) * P) * a` -> `5 * MPa`.
+fn try_eval_mul_with_unit_merge(
+    a: &Expr,
+    b: &Expr,
+    vars: &HashMap<String, Quantity>,
+) -> Option<Result<Quantity, String>> {
+    // Flatten multiplication chain into factors
+    let mut factors: Vec<&Expr> = Vec::new();
+    collect_mul_factors(a, &mut factors);
+    collect_mul_factors(b, &mut factors);
+
+    if factors.len() < 2 {
+        return None;
+    }
+
+    // Greedily merge consecutive Var factors that form an atomic unit (not shadowed by user var)
+    let mut merged: Vec<Result<Quantity, String>> = Vec::new();
+    let mut i = 0;
+    let mut did_merge = false;
+    while i < factors.len() {
+        let mut matched_len = 0usize;
+        let mut matched_unit: Option<UnitDef> = None;
+
+        if matches!(factors[i], Expr::Var(_)) {
+            let mut acc = String::new();
+            for j in i..factors.len().min(i + 5) {
+                if let Expr::Var(s) = factors[j] {
+                    if vars.contains_key(s) {
+                        break;
+                    }
+                    acc.push_str(s);
+                    if j > i && !vars.contains_key(&acc) {
+                        if let Some(u) = lookup_atomic_unit(&acc) {
+                            matched_len = j - i + 1;
+                            matched_unit = Some(u);
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if let Some(u) = matched_unit {
+            did_merge = true;
+            merged.push(Ok(Quantity {
+                si_value: u.to_si,
+                dimension: u.dimension,
+                display_unit: Some(u.symbol),
+            }));
+            i += matched_len;
+        } else {
+            merged.push(eval_quantity(factors[i], vars));
+            i += 1;
+        }
+    }
+
+    if !did_merge {
+        return None;
+    }
+
+    let mut iter = merged.into_iter();
+    let first = match iter.next()? {
+        Ok(q) => q,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut acc = first;
+    for item in iter {
+        match item {
+            Ok(q) => acc = acc.mul(&q),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok(acc))
+}
+
+fn collect_mul_factors<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::Mul(l, r) => {
+            collect_mul_factors(l, out);
+            collect_mul_factors(r, out);
+        }
+        other => out.push(other),
+    }
+}

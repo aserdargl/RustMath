@@ -1,0 +1,446 @@
+use std::collections::HashMap;
+use std::io::{self, Read};
+
+use rustmath_core::{
+    analyze_mathlist, differentiate, differentiate_steps, eval_complex, eval_quantity,
+    expr_to_latex, generate_code, gradient, gradient_to_latex, parse_auto, simplify,
+    simplify_steps, solve_equation_steps, symbolic_integrate, symbolic_limit, taylor_series,
+    to_clipboard_html_mathml, to_omml, Complex, LimitPoint, MathWorksheet, Matrix, Node, Quantity,
+    TargetLang,
+};
+use rustmath_layout::{
+    layout_math, render_pdf, render_png, render_svg, DefaultMetrics, OpenTypeMathFont,
+};
+
+fn print_usage() {
+    eprintln!(
+        "RustMath CLI — Matematik ifadelerini bilgisayar dillerine, yayın formatlarına (SVG/PNG/PDF/OMML) ve CAS çözümlerine çevirir.\n\
+         \n\
+         Kullanım:\n\
+           rustmath-cli --to <format> [seçenekler] \"<latex/formül>\"\n\
+           echo \"\\frac{{x^2}}{{2}}\" | rustmath-cli --to rust\n\
+         \n\
+         Desteklenen formatlar (--to):\n\
+           Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
+           Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf | json\n\
+           CAS & Analiz: eval | simplify | diff | integrate | limit | taylor | gradient\n\
+                         steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet\n\
+         \n\
+         Seçenekler:\n\
+           --var k=v        Değişken değeri (birden fazla kez verilebilir)\n\
+           --wrt x          Türev/integral/limit/Taylor değişkeni (varsayılan: x)\n\
+           --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
+           --order 5        Taylor serisi mertebesi (varsayılan: 5)\n\
+           --unit MPa       Hedef birim dönüşümü (--to units için)\n\
+           --dpi 300        PNG çözünürlüğü (varsayılan: 300)\n\
+           --bg #ffffff     Arka plan rengi (PNG/PDF/SVG; belirtilmezse PNG şeffaf)\n\
+           --out dosya.png  PNG/PDF çıktı dosya yolu"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage();
+        return;
+    }
+
+    let mut target = String::from("rust");
+    let mut vars: HashMap<String, f64> = HashMap::new();
+    let mut wrt = String::from("x");
+    let mut point_str = String::from("0");
+    let mut order: usize = 5;
+    let mut target_unit: Option<String> = None;
+    let mut dpi: f32 = 300.0;
+    let mut bg_color: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut input_parts: Vec<String> = Vec::new();
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => {
+                input_parts.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--to" | "-t" => {
+                if let Some(v) = args.get(i + 1) {
+                    target = v.to_lowercase();
+                    i += 2;
+                    continue;
+                }
+            }
+            "--var" | "-v" => {
+                if let Some(pair) = args.get(i + 1) {
+                    if let Some((k, val)) = pair.split_once('=') {
+                        if let Ok(num) = val.trim().parse::<f64>() {
+                            vars.insert(k.trim().to_string(), num);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            "--wrt" => {
+                if let Some(v) = args.get(i + 1) {
+                    wrt = v.clone();
+                    i += 2;
+                    continue;
+                }
+            }
+            "--point" => {
+                if let Some(v) = args.get(i + 1) {
+                    point_str = v.clone();
+                    i += 2;
+                    continue;
+                }
+            }
+            "--order" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(n) = v.parse::<usize>() {
+                        order = n.min(12);
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            "--unit" => {
+                if let Some(v) = args.get(i + 1) {
+                    target_unit = Some(v.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "--dpi" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(d) = v.parse::<f32>() {
+                        dpi = d;
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            "--bg" => {
+                if let Some(v) = args.get(i + 1) {
+                    bg_color = if v.eq_ignore_ascii_case("transparent") || v.eq_ignore_ascii_case("none") {
+                        None
+                    } else {
+                        Some(v.clone())
+                    };
+                    i += 2;
+                    continue;
+                }
+            }
+            "--out" | "-o" => {
+                if let Some(v) = args.get(i + 1) {
+                    out_path = Some(v.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            other => {
+                input_parts.push(other.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let input = if !input_parts.is_empty() {
+        input_parts.join(" ")
+    } else {
+        let mut buf = String::new();
+        let _ = io::stdin().read_to_string(&mut buf);
+        buf.trim().to_string()
+    };
+
+    if input.is_empty() {
+        eprintln!("Hata: Girdi ifadesi boş.");
+        std::process::exit(1);
+    }
+
+    if target == "worksheet" {
+        let mut ws = MathWorksheet::new("CLI Worksheet");
+        for line in input.split(|c| c == '\n' || c == ';') {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                ws.add_row("", trimmed, None);
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&ws.rows).unwrap_or_default());
+        return;
+    }
+
+    let ast = parse_auto(&input);
+
+    match target.as_str() {
+        "omml" => {
+            println!("{}", to_omml(&ast));
+        }
+        "html-mathml" => {
+            println!("{}", to_clipboard_html_mathml(&ast));
+        }
+        "svg" => {
+            let ot = OpenTypeMathFont::load_system_math_font();
+            let layout = if let Some(ref f) = ot {
+                layout_math(&ast, f, 36.0, None, false)
+            } else {
+                layout_math(&ast, &DefaultMetrics, 36.0, None, false)
+            };
+            println!(
+                "{}",
+                render_svg(&layout, "#111827", bg_color.as_deref().or(Some("#ffffff")), 16.0)
+            );
+        }
+        "png" => {
+            let ot = OpenTypeMathFont::load_system_math_font();
+            let layout = if let Some(ref f) = ot {
+                layout_math(&ast, f, 40.0, None, false)
+            } else {
+                layout_math(&ast, &DefaultMetrics, 40.0, None, false)
+            };
+            match render_png(&layout, ot.as_ref(), "#111827", bg_color.as_deref(), 16.0, dpi) {
+                Ok(bytes) => {
+                    let path = out_path.unwrap_or_else(|| "formula.png".into());
+                    if let Err(e) = std::fs::write(&path, &bytes) {
+                        eprintln!("PNG yazılamadı ({}): {}", path, e);
+                        std::process::exit(2);
+                    }
+                    println!("PNG kaydedildi: {} ({} bayt, {:.0} DPI)", path, bytes.len(), dpi);
+                }
+                Err(e) => {
+                    eprintln!("PNG hatası: {}", e);
+                    std::process::exit(2);
+                }
+            }
+        }
+        "pdf" => {
+            let ot = OpenTypeMathFont::load_system_math_font();
+            let layout = if let Some(ref f) = ot {
+                layout_math(&ast, f, 40.0, None, false)
+            } else {
+                layout_math(&ast, &DefaultMetrics, 40.0, None, false)
+            };
+            match render_pdf(&layout, ot.as_ref(), "#111827", bg_color.as_deref(), 16.0) {
+                Ok(bytes) => {
+                    let path = out_path.unwrap_or_else(|| "formula.pdf".into());
+                    if let Err(e) = std::fs::write(&path, &bytes) {
+                        eprintln!("PDF yazılamadı ({}): {}", path, e);
+                        std::process::exit(2);
+                    }
+                    println!("PDF kaydedildi: {} ({} bayt)", path, bytes.len());
+                }
+                Err(e) => {
+                    eprintln!("PDF hatası: {}", e);
+                    std::process::exit(2);
+                }
+            }
+        }
+        "json" | "ast" => {
+            println!("{}", serde_json::to_string_pretty(&ast).unwrap_or_default());
+        }
+        "eval" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(det) = rep.matrix_determinant {
+                println!("{}", det);
+            } else if let Some(val) = rep.numeric_value {
+                println!("{}", val);
+            } else {
+                eprintln!(
+                    "Hata: {}",
+                    rep.error.unwrap_or_else(|| "Hesaplanamadı".into())
+                );
+                std::process::exit(2);
+            }
+        }
+        "simplify" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                println!("{}", expr_to_latex(&simplify(&expr)));
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "diff" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                match differentiate(&expr, &wrt) {
+                    Ok(d) => println!("{}", expr_to_latex(&d)),
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "integrate" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                match symbolic_integrate(&expr, &wrt) {
+                    Ok(anti) => println!("{} + C", expr_to_latex(&anti)),
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "limit" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                let pt = match point_str.trim().to_lowercase().as_str() {
+                    "inf" | "+inf" | "oo" | "infinity" => LimitPoint::PosInfinity,
+                    "-inf" | "-oo" | "-infinity" => LimitPoint::NegInfinity,
+                    s => LimitPoint::Finite(s.parse::<f64>().unwrap_or(0.0)),
+                };
+                println!("{}", symbolic_limit(&expr, &wrt, pt).to_latex());
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "taylor" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                let center = point_str.trim().parse::<f64>().unwrap_or(0.0);
+                match taylor_series(&expr, &wrt, center, order) {
+                    Ok(poly) => println!("{}", expr_to_latex(&poly)),
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "gradient" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                let var_refs: Vec<&str> = if rep.variables.is_empty() {
+                    vec!["x", "y"]
+                } else {
+                    rep.variables.iter().map(|s| s.as_str()).collect()
+                };
+                match gradient(&expr, &var_refs) {
+                    Ok(g) => println!("{}", gradient_to_latex(&g)),
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "steps-diff" | "steps-simplify" | "steps-solve" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            let Some(expr) = rep.expr else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            };
+            let res = match target.as_str() {
+                "steps-diff" => differentiate_steps(&expr, &wrt),
+                "steps-simplify" => Ok(simplify_steps(&expr)),
+                _ => solve_equation_steps(&expr, &wrt),
+            };
+            match res {
+                Ok(sol) => println!("{}", serde_json::to_string_pretty(&sol).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("Hata: {}", e);
+                    std::process::exit(2);
+                }
+            }
+        }
+        "linalg" => {
+            if ast.nodes.len() == 1 {
+                if let Node::Matrix { rows, .. } = &ast.nodes[0] {
+                    match Matrix::from_mathlist_rows(rows, &vars) {
+                        Ok(mat) => {
+                            let analysis = mat.analyze();
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&analysis).unwrap_or_default()
+                            );
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("Matris hatası: {}", e);
+                            std::process::exit(2);
+                        }
+                    }
+                }
+            }
+            eprintln!("Hata: --to linalg için bir matris ifadesi girin.");
+            std::process::exit(2);
+        }
+        "complex" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                let cvars: HashMap<String, Complex> = vars
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), Complex::from_real(v)))
+                    .collect();
+                match eval_complex(&expr, &cvars) {
+                    Ok(z) => println!("{}  (polar: {})", z.format_latex(), z.format_polar_latex()),
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "units" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            if let Some(expr) = rep.expr {
+                let qvars: HashMap<String, Quantity> = vars
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), Quantity::dimensionless(v)))
+                    .collect();
+                match eval_quantity(&expr, &qvars) {
+                    Ok(mut q) => {
+                        if let Some(ref u) = target_unit {
+                            match q.convert_to(u) {
+                                Ok(v) => println!("{} {}", v, u),
+                                Err(e) => {
+                                    eprintln!("Hata: {}", e);
+                                    std::process::exit(2);
+                                }
+                            }
+                        } else {
+                            q.display_unit = None;
+                            println!("{}", q.format_pretty());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Hata: {}", e);
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        other => {
+            if let Some(lang) = TargetLang::from_cli_name(other) {
+                println!("{}", generate_code(&ast, lang));
+            } else {
+                eprintln!("Bilinmeyen format: {}", other);
+                print_usage();
+                std::process::exit(1);
+            }
+        }
+    }
+}

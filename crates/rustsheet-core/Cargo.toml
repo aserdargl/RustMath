@@ -1,0 +1,10 @@
+[package]
+name = "rustsheet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless pure-Rust spreadsheet engine, Excel formula evaluator, chart analytics, and RustMech-style DoE/LHS experiment matrix generator for Datenburg."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

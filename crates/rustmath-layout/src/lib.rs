@@ -1,0 +1,379 @@
+pub mod cache;
+pub mod display;
+pub mod layout;
+pub mod metrics;
+pub mod opentype_math;
+pub mod pdf;
+pub mod raster;
+pub mod svg;
+
+pub use cache::{BatchSvgRequest, CachedFormulaSvg, SvgCacheStats, SvgRenderCache};
+pub use display::{DrawItem, LayoutResult, SlotHitBox};
+pub use layout::{layout_math, layout_math_styled, layout_math_with_aliases, layout_math_wrapped};
+pub use metrics::{
+    resolve_atom_classes, script_size, script_size_with_constants, tex_inter_atom_space, AtomClass,
+    DefaultMetrics, FontFace, FontMetrics, MathConstants, MathStyle, StretchyGlyph, StretchyPart,
+};
+pub use opentype_math::OpenTypeMathFont;
+pub use pdf::{render_pdf, render_pdf_with_actual_text};
+pub use raster::render_png;
+pub use svg::{
+    render_inline_svg, render_svg, render_svg_detailed, render_svg_with_font, RenderedSvg,
+    SvgRenderOptions,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustmath_core::{parse_latex, Cursor, Selection};
+
+    #[test]
+    fn layout_and_svg_and_hit_test() {
+        let ast = parse_latex(r"\frac{x^{2} + 1}{\sqrt{x}}");
+        let sel = Selection::collapsed(Cursor::root(0));
+        let layout = layout_math(&ast, &DefaultMetrics, 32.0, Some(&sel), true);
+        assert!(layout.width > 30.0);
+        assert!(layout.total_height() > 40.0);
+        assert!(layout.caret_pos.is_some());
+
+        // Hit-testing top-middle should land inside numerator or root cleanly
+        let hit = layout.hit_test(layout.width * 0.5, layout.ascent * 0.3);
+        assert!(!hit.path.steps.is_empty());
+
+        let svg = render_svg(&layout, "#111", Some("#fff"), 12.0);
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn opentype_math_multiline_png_and_pdf_export() {
+        let ast = parse_latex(
+            r"\begin{align} E &= mc^{2} \\ \int_{0}^{\pi} \sin(x)\, dx &= 2 \end{align}",
+        );
+        let ot = OpenTypeMathFont::load_system_math_font();
+        let layout = if let Some(ref f) = ot {
+            let mc = f.math_constants();
+            assert!(mc.axis_height > 0.1 && mc.axis_height < 0.6);
+            layout_math(&ast, f, 36.0, None, false)
+        } else {
+            layout_math(&ast, &DefaultMetrics, 36.0, None, false)
+        };
+
+        // Equation numbers (1) and (2) must be present in laid-out glyph items
+        let glyphs: Vec<&str> = layout
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                DrawItem::Glyph { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(glyphs.contains(&"(1)"));
+        assert!(glyphs.contains(&"(2)"));
+
+        // High-DPI transparent PNG
+        let png_bytes = render_png(&layout, ot.as_ref(), "#111827", None, 16.0, 300.0).unwrap();
+        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert!(png_bytes.len() > 200);
+
+        // Vector PDF 1.4
+        let pdf_bytes =
+            render_pdf(&layout, ot.as_ref(), "#111827", Some("#ffffff"), 16.0).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+        assert!(pdf_bytes.ends_with(b"%%EOF\n"));
+    }
+
+    #[test]
+    fn inline_svg_baseline_and_batch_cache() {
+        let mut cache = SvgRenderCache::new(64);
+        let reqs = vec![
+            BatchSvgRequest {
+                id: Some("B4".into()),
+                text: "Force_max / Area_0".into(),
+                font_size: 18.0,
+                fg: "currentColor".into(),
+                padding: 2.0,
+                inline: true,
+                aliases: vec!["Force_max".into(), "Area_0".into()],
+                font_family: None,
+            },
+            BatchSvgRequest {
+                id: Some("C4".into()),
+                text: r"H(x) = \begin{cases} 0, & x < 0 \\ 1, & x \geq 0 \end{cases}".into(),
+                font_size: 18.0,
+                fg: "currentColor".into(),
+                padding: 2.0,
+                inline: true,
+                aliases: vec![],
+                font_family: None,
+            },
+            BatchSvgRequest {
+                id: Some("D4".into()),
+                text: "x // 2".into(),
+                font_size: 18.0,
+                fg: "currentColor".into(),
+                padding: 2.0,
+                inline: true,
+                aliases: vec![],
+                font_family: None,
+            },
+        ];
+
+        let first = cache.render_batch(&reqs);
+        assert_eq!(first.len(), 3);
+        assert_eq!(first[0].id.as_deref(), Some("B4"));
+        assert!(first[0].valid);
+        assert_eq!(first[0].datenburg, "Force_max / Area_0");
+        assert!(first[0].svg.contains("class=\"rustmath-svg\""));
+        assert!(first[0].svg.contains("vertical-align:"));
+        assert!(first[0].svg.contains("fill=\"currentColor\""));
+        assert!(!first[0].cache_hit);
+        assert!(first[0].baseline_shift < 0.0);
+
+        assert!(first[1].valid);
+        assert!(
+            first[1].height > 30.0
+                && (first[1].svg.contains("<path") || first[1].svg.contains("<polyline")),
+            "Expected tall curly brace piecewise SVG (OpenType path or vector polyline), got h={}",
+            first[1].height
+        );
+        // Piecewise `cases` block must always be strictly taller than a single-line fraction
+        assert!(
+            first[1].height > first[0].height,
+            "Expected piecewise height ({}) > fraction height ({})",
+            first[1].height,
+            first[0].height
+        );
+
+        // Strict malformed operator check must flag `x // 2` as invalid
+        assert!(!first[2].valid);
+        assert!(first[2].error.is_some());
+
+        // Second pass must hit the Rust cache with 100% hits
+        let second = cache.render_batch(&reqs);
+        assert!(second.iter().all(|r| r.cache_hit));
+        let st = cache.stats();
+        assert_eq!(st.hits, 3);
+        assert_eq!(st.misses, 3);
+        assert_eq!(st.entries, 3);
+    }
+
+    #[test]
+    fn tex_unary_binary_spacing_and_style_transitions() {
+        // Unary minus `-x` should be tighter than binary `a - x`
+        let unary = parse_latex("-x");
+        let binary = parse_latex("a - x");
+        let unary_classes = resolve_atom_classes(&unary.nodes);
+        let binary_classes = resolve_atom_classes(&binary.nodes);
+        assert_eq!(unary_classes[0], AtomClass::Ord);
+        assert_eq!(binary_classes[1], AtomClass::Bin);
+
+        // `a = -b` must resolve `-` after `=` (Rel) as unary Ord
+        let after_rel = parse_latex("a = -b");
+        let after_rel_classes = resolve_atom_classes(&after_rel.nodes);
+        assert_eq!(after_rel_classes[1], AtomClass::Rel);
+        assert_eq!(after_rel_classes[2], AtomClass::Ord);
+
+        // In script style, medium/thick spaces collapse to 0 (TeXbook p. 170)
+        assert_eq!(
+            tex_inter_atom_space(AtomClass::Ord, AtomClass::Bin, MathStyle::Script, 24.0),
+            0.0
+        );
+        assert!(
+            tex_inter_atom_space(AtomClass::Ord, AtomClass::Bin, MathStyle::Display, 24.0) > 4.0
+        );
+
+        // Display vs Text style for `\sum_{i=1}^{n} i`: Display stacks limits vertically (taller)
+        let sum_ast = parse_latex(r"\sum_{i=1}^{n} i");
+        let disp = layout_math_styled(
+            &sum_ast,
+            &DefaultMetrics,
+            28.0,
+            MathStyle::Display,
+            None,
+            false,
+            &[],
+        );
+        let inline = layout_math_styled(
+            &sum_ast,
+            &DefaultMetrics,
+            28.0,
+            MathStyle::Text,
+            None,
+            false,
+            &[],
+        );
+        assert!(
+            disp.total_height() > inline.total_height(),
+            "Display sum ({}) should be taller than inline text-style sum ({})",
+            disp.total_height(),
+            inline.total_height()
+        );
+    }
+
+    #[test]
+    fn sup_sub_collision_prevention_and_cramped_style() {
+        // Tall fraction in subscript + superscript on same base must not vertically overlap
+        let ast = parse_latex(r"x_{\frac{a}{b}}^{2}");
+        let layout = layout_math(&ast, &DefaultMetrics, 32.0, None, false);
+        // Find y of `2` (superscript) and `a` (top of subscript fraction)
+        let y_sup = layout.items.iter().find_map(|it| match it {
+            DrawItem::Glyph { text, baseline_y, .. } if text == "2" => Some(*baseline_y),
+            _ => None,
+        });
+        let y_sub_num = layout.items.iter().find_map(|it| match it {
+            DrawItem::Glyph { text, baseline_y, .. } if text == "a" => Some(*baseline_y),
+            _ => None,
+        });
+        assert!(
+            y_sup.unwrap() < y_sub_num.unwrap(),
+            "Superscript (y={:?}) must stay strictly above subscript fraction numerator (y={:?})",
+            y_sup,
+            y_sub_num
+        );
+
+        // Cramped style lowers superscripts compared to non-cramped style
+        let sq = parse_latex("x^2");
+        let normal = layout_math_styled(&sq, &DefaultMetrics, 32.0, MathStyle::Display, None, false, &[]);
+        let cramped = layout_math_styled(&sq, &DefaultMetrics, 32.0, MathStyle::DisplayCramped, None, false, &[]);
+        let norm_sup_rise = normal.ascent
+            - normal
+                .items
+                .iter()
+                .find_map(|it| match it {
+                    DrawItem::Glyph { text, baseline_y, .. } if text == "2" => Some(*baseline_y),
+                    _ => None,
+                })
+                .unwrap();
+        let cramp_sup_rise = cramped.ascent
+            - cramped
+                .items
+                .iter()
+                .find_map(|it| match it {
+                    DrawItem::Glyph { text, baseline_y, .. } if text == "2" => Some(*baseline_y),
+                    _ => None,
+                })
+                .unwrap();
+        assert!(
+            cramp_sup_rise <= norm_sup_rise,
+            "Cramped superscript rise ({}) should be <= normal rise ({})",
+            cramp_sup_rise,
+            norm_sup_rise
+        );
+    }
+
+    #[test]
+    fn round_dot_accents_and_vector_path_svg_mode() {
+        let ast = parse_latex(r"\dot{x} + \ddot{y} + \left(\frac{a}{b}\right) + \sqrt[3]{x^2 + 1}");
+        let ot = OpenTypeMathFont::load_system_math_font();
+        let layout = if let Some(ref f) = ot {
+            layout_math(&ast, f, 30.0, None, false)
+        } else {
+            layout_math(&ast, &DefaultMetrics, 30.0, None, false)
+        };
+
+        // `\dot` and `\ddot` must emit 3 crisp Circle items total
+        let circles = layout
+            .items
+            .iter()
+            .filter(|it| matches!(it, DrawItem::Circle { .. }))
+            .count();
+        assert_eq!(circles, 3, "Expected 1 dot + 2 ddot Circle primitives");
+
+        let svg_opts = SvgRenderOptions::vector_paths();
+        let rendered = render_svg_with_font(&layout, ot.as_ref(), &svg_opts);
+        assert!(rendered.svg.contains("<circle "));
+        if ot.is_some() {
+            assert!(
+                rendered.svg.contains("<defs>") && rendered.svg.contains("<use href=\"#g"),
+                "Vector-path SVG mode with OpenType font should emit deduplicated <defs>/<use> glyph outlines"
+            );
+            assert!(
+                !rendered.svg.contains("<text "),
+                "Vector-path SVG mode should not depend on <text> elements when OpenType font is loaded"
+            );
+        }
+    }
+
+    #[test]
+    fn advanced_constructs_line_breaking_and_flate_pdf() {
+        // 1. `\boxed`, `\cancel`, `\phantom`, `\mathfrak`, `\xrightarrow`, `\substack`
+        let boxed_ast = parse_latex(r"\boxed{E = mc^2}");
+        let boxed = layout_math(&boxed_ast, &DefaultMetrics, 28.0, None, false);
+        let rules = boxed
+            .items
+            .iter()
+            .filter(|it| matches!(it, DrawItem::Rule { .. }))
+            .count();
+        assert_eq!(rules, 4, "\\boxed must draw 4 border rules");
+
+        let cancel_ast = parse_latex(r"\cancel{x + 1}");
+        let cancel = layout_math(&cancel_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(cancel
+            .items
+            .iter()
+            .any(|it| matches!(it, DrawItem::Polyline { points, .. } if points.len() == 2)));
+
+        let phantom_ast = parse_latex(r"\phantom{x^2 + 1}");
+        let phantom = layout_math(&phantom_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(phantom.width > 30.0);
+        assert!(
+            phantom.items.is_empty(),
+            "\\phantom must reserve geometry while emitting zero visible draw items"
+        );
+
+        let arrow_ast = parse_latex(r"A \xrightarrow[T \to \infty]{k_1} B");
+        let arrow = layout_math(&arrow_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(arrow.width > 60.0);
+
+        let substack_ast = parse_latex(r"\sum_{\substack{i=1 \\ i \neq j}}^{n} a_{ij}");
+        let substack = layout_math(&substack_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(substack.total_height() > 55.0);
+
+        // 2. Automatic TeX penalty-based equation line breaking
+        let long_ast = parse_latex("a + b + c + d + e = f + g + h + i + j");
+        let unwrapped = layout_math(&long_ast, &DefaultMetrics, 28.0, None, false);
+        let wrapped = layout_math_wrapped(
+            &long_ast,
+            &DefaultMetrics,
+            28.0,
+            MathStyle::Display,
+            unwrapped.width * 0.55,
+            None,
+            false,
+            &[],
+        );
+        assert!(
+            wrapped.width < unwrapped.width,
+            "Wrapped width ({}) should be narrower than unwrapped ({})",
+            wrapped.width,
+            unwrapped.width
+        );
+        assert!(
+            wrapped.total_height() > unwrapped.total_height() * 1.5,
+            "Wrapped height ({}) should span multiple lines vs unwrapped ({})",
+            wrapped.total_height(),
+            unwrapped.total_height()
+        );
+
+        // 3. FlateDecode compressed PDF with ISO 32000 `/ActualText`
+        let ot = OpenTypeMathFont::load_system_math_font();
+        let pdf_bytes = render_pdf_with_actual_text(
+            &boxed,
+            ot.as_ref(),
+            "#111827",
+            Some("#ffffff"),
+            12.0,
+            Some("E = mc²"),
+        )
+        .unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+        assert!(pdf_bytes.ends_with(b"%%EOF\n"));
+        assert!(
+            pdf_bytes
+                .windows(b"/Filter /FlateDecode".len())
+                .any(|w| w == b"/Filter /FlateDecode"),
+            "PDF content stream must use FlateDecode compression"
+        );
+    }
+}

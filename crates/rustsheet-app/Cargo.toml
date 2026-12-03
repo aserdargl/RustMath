@@ -1,0 +1,13 @@
+[package]
+name = "rustsheet-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Datenburg-styled pure-Rust Excel spreadsheet, live chart studio, and RustMech-style DoE/LHS experiment matrix generator."
+
+[dependencies]
+rustsheet-core = { path = "../rustsheet-core" }
+eframe = { workspace = true, features = ["persistence"] }
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true

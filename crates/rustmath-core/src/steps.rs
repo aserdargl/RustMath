@@ -1,0 +1,860 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cas::{differentiate, expr_to_latex, simplify, Expr};
+
+/// A single human-readable step in a symbolic derivation or equation solution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SolutionStep {
+    pub rule: String,
+    pub explanation: String,
+    pub latex: String,
+}
+
+/// Complete step-by-step symbolic solution with intermediate rules and final result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepSolution {
+    pub title: String,
+    pub steps: Vec<SolutionStep>,
+    pub result_latex: String,
+}
+
+fn push_step(steps: &mut Vec<SolutionStep>, rule: &str, explanation: impl Into<String>, latex: String) {
+    steps.push(SolutionStep {
+        rule: rule.to_string(),
+        explanation: explanation.into(),
+        latex,
+    });
+}
+
+fn contains_var(expr: &Expr, var: &str) -> bool {
+    let mut set = BTreeSet::new();
+    collect_vars_rec(expr, &mut set);
+    set.contains(var)
+}
+
+fn collect_vars_rec(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Num(_) | Expr::ExactInt(_) => {}
+        Expr::Var(v) => {
+            out.insert(v.clone());
+        }
+        Expr::Neg(a) | Expr::Abs(a) | Expr::Factorial(a) | Expr::Call(_, a) => {
+            collect_vars_rec(a, out);
+        }
+        Expr::CallMulti(_, args) => {
+            for a in args {
+                collect_vars_rec(a, out);
+            }
+        }
+        Expr::Index(base, indices) => {
+            collect_vars_rec(base, out);
+            for idx in indices {
+                collect_vars_rec(idx, out);
+            }
+        }
+        Expr::Piecewise(branches) => {
+            for (v, _) in branches {
+                collect_vars_rec(v, out);
+            }
+        }
+        Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Div(a, b)
+        | Expr::Pow(a, b)
+        | Expr::Equation(a, b)
+        | Expr::Compare(a, _, b) => {
+            collect_vars_rec(a, out);
+            collect_vars_rec(b, out);
+        }
+        Expr::Sum { start, end, body, .. } | Expr::Prod { start, end, body, .. } => {
+            collect_vars_rec(start, out);
+            collect_vars_rec(end, out);
+            collect_vars_rec(body, out);
+        }
+        Expr::Integral { lower, upper, body, .. } => {
+            collect_vars_rec(lower, out);
+            collect_vars_rec(upper, out);
+            collect_vars_rec(body, out);
+        }
+    }
+}
+
+// ============================================================================
+// 1. Step-by-Step Symbolic Differentiation
+// ============================================================================
+
+/// Differentiate `expr` with respect to `var` while recording each calculus rule applied.
+pub fn differentiate_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    let target = match expr {
+        Expr::Equation(_, rhs) => rhs,
+        other => other,
+    };
+
+    let mut steps = Vec::new();
+    push_step(
+        &mut steps,
+        "Başlangıç",
+        format!("İfadenin {} değişkenine göre türevi alınır.", var),
+        format!("\\frac{{d}}{{d{}}}\\left[ {} \\right]", var, expr_to_latex(target)),
+    );
+
+    let raw = diff_with_steps(target, var, &mut steps)?;
+    let simplified = simplify(&raw);
+    let final_latex = expr_to_latex(&simplified);
+
+    if expr_to_latex(&raw) != final_latex {
+        push_step(
+            &mut steps,
+            "Sadeleştirme",
+            "Türev sonucu cebirsel olarak sadeleştirilir.",
+            final_latex.clone(),
+        );
+    }
+
+    Ok(StepSolution {
+        title: format!("Adım Adım Türev (d/d{})", var),
+        steps,
+        result_latex: final_latex,
+    })
+}
+
+fn diff_with_steps(expr: &Expr, var: &str, steps: &mut Vec<SolutionStep>) -> Result<Expr, String> {
+    match expr {
+        Expr::Num(_) => {
+            push_step(
+                steps,
+                "Sabit Kuralı",
+                "Sabit bir sayının türevi 0'dır.",
+                format!("\\frac{{d}}{{d{}}}({}) = 0", var, expr_to_latex(expr)),
+            );
+            Ok(Expr::Num(0.0))
+        }
+        Expr::Var(v) => {
+            if v == var {
+                push_step(
+                    steps,
+                    "Birim Değişken Kuralı",
+                    format!("{} değişkeninin kendisine göre türevi 1'dir.", var),
+                    format!("\\frac{{d}}{{d{}}}({}) = 1", var, var),
+                );
+                Ok(Expr::Num(1.0))
+            } else {
+                push_step(
+                    steps,
+                    "Sabit Kuralı",
+                    format!("{} değişkeni {}'e göre sabit kabul edilir.", v, var),
+                    format!("\\frac{{d}}{{d{}}}({}) = 0", var, v),
+                );
+                Ok(Expr::Num(0.0))
+            }
+        }
+        Expr::Neg(a) => {
+            let da = diff_with_steps(a, var, steps)?;
+            Ok(Expr::Neg(Box::new(da)))
+        }
+        Expr::Add(a, b) => {
+            push_step(
+                steps,
+                "Toplam Kuralı",
+                "(u + v)' = u' + v' kuralı uygulanır.",
+                format!(
+                    "\\frac{{d}}{{d{}}}\\left({}\\right) + \\frac{{d}}{{d{}}}\\left({}\\right)",
+                    var,
+                    expr_to_latex(a),
+                    var,
+                    expr_to_latex(b)
+                ),
+            );
+            let da = diff_with_steps(a, var, steps)?;
+            let db = diff_with_steps(b, var, steps)?;
+            Ok(Expr::Add(Box::new(da), Box::new(db)))
+        }
+        Expr::Sub(a, b) => {
+            push_step(
+                steps,
+                "Fark Kuralı",
+                "(u - v)' = u' - v' kuralı uygulanır.",
+                format!(
+                    "\\frac{{d}}{{d{}}}\\left({}\\right) - \\frac{{d}}{{d{}}}\\left({}\\right)",
+                    var,
+                    expr_to_latex(a),
+                    var,
+                    expr_to_latex(b)
+                ),
+            );
+            let da = diff_with_steps(a, var, steps)?;
+            let db = diff_with_steps(b, var, steps)?;
+            Ok(Expr::Sub(Box::new(da), Box::new(db)))
+        }
+        Expr::Mul(u, v) => {
+            if !contains_var(u, var) {
+                push_step(
+                    steps,
+                    "Sabit Çarpan Kuralı",
+                    format!("Sabit çarpan ({}) türev dışına alınır.", expr_to_latex(u)),
+                    format!(
+                        "{} \\cdot \\frac{{d}}{{d{}}}\\left({}\\right)",
+                        expr_to_latex(u),
+                        var,
+                        expr_to_latex(v)
+                    ),
+                );
+                let dv = diff_with_steps(v, var, steps)?;
+                return Ok(Expr::Mul(u.clone(), Box::new(dv)));
+            }
+            if !contains_var(v, var) {
+                push_step(
+                    steps,
+                    "Sabit Çarpan Kuralı",
+                    format!("Sabit çarpan ({}) türev dışına alınır.", expr_to_latex(v)),
+                    format!(
+                        "{} \\cdot \\frac{{d}}{{d{}}}\\left({}\\right)",
+                        expr_to_latex(v),
+                        var,
+                        expr_to_latex(u)
+                    ),
+                );
+                let du = diff_with_steps(u, var, steps)?;
+                return Ok(Expr::Mul(Box::new(du), v.clone()));
+            }
+            push_step(
+                steps,
+                "Çarpım Kuralı",
+                "(u · v)' = u'·v + u·v' kuralı uygulanır.",
+                format!(
+                    "\\left({}\\right)' \\cdot {} + {} \\cdot \\left({}\\right)'",
+                    expr_to_latex(u),
+                    expr_to_latex(v),
+                    expr_to_latex(u),
+                    expr_to_latex(v)
+                ),
+            );
+            let du = diff_with_steps(u, var, steps)?;
+            let dv = diff_with_steps(v, var, steps)?;
+            Ok(Expr::Add(
+                Box::new(Expr::Mul(Box::new(du), v.clone())),
+                Box::new(Expr::Mul(u.clone(), Box::new(dv))),
+            ))
+        }
+        Expr::Div(u, v) => {
+            if !contains_var(v, var) {
+                push_step(
+                    steps,
+                    "Sabit Bölen Kuralı",
+                    "Payda sabit olduğundan yalnızca payın türevi alınır.",
+                    format!(
+                        "\\frac{{1}}{{{}}} \\cdot \\frac{{d}}{{d{}}}\\left({}\\right)",
+                        expr_to_latex(v),
+                        var,
+                        expr_to_latex(u)
+                    ),
+                );
+                let du = diff_with_steps(u, var, steps)?;
+                return Ok(Expr::Div(Box::new(du), v.clone()));
+            }
+            push_step(
+                steps,
+                "Bölüm Kuralı",
+                "(u / v)' = (u'·v - u·v') / v² kuralı uygulanır.",
+                format!(
+                    "\\frac{{\\left({}\\right)' \\cdot {} - {} \\cdot \\left({}\\right)'}}{{\\left({}\\right)^{{2}}}}",
+                    expr_to_latex(u),
+                    expr_to_latex(v),
+                    expr_to_latex(u),
+                    expr_to_latex(v),
+                    expr_to_latex(v)
+                ),
+            );
+            let du = diff_with_steps(u, var, steps)?;
+            let dv = diff_with_steps(v, var, steps)?;
+            let num = Expr::Sub(
+                Box::new(Expr::Mul(Box::new(du), v.clone())),
+                Box::new(Expr::Mul(u.clone(), Box::new(dv))),
+            );
+            let den = Expr::Pow(v.clone(), Box::new(Expr::Num(2.0)));
+            Ok(Expr::Div(Box::new(num), Box::new(den)))
+        }
+        Expr::Pow(u, n) => {
+            if !contains_var(n, var) {
+                let is_chain = !matches!(u.as_ref(), Expr::Var(v) if v == var);
+                let n_minus_1 = simplify(&Expr::Sub(n.clone(), Box::new(Expr::Num(1.0))));
+                let rule_name = if is_chain {
+                    "Kuvvet + Zincir Kuralı"
+                } else {
+                    "Kuvvet Kuralı"
+                };
+                push_step(
+                    steps,
+                    rule_name,
+                    "d/dx [uⁿ] = n · uⁿ⁻¹ · u' uygulanır.",
+                    format!(
+                        "{} \\cdot \\left({}\\right)^{{{}}}{}",
+                        expr_to_latex(n),
+                        expr_to_latex(u),
+                        expr_to_latex(&n_minus_1),
+                        if is_chain {
+                            format!(" \\cdot \\frac{{d}}{{d{}}}\\left({}\\right)", var, expr_to_latex(u))
+                        } else {
+                            String::new()
+                        }
+                    ),
+                );
+                let du = if is_chain {
+                    diff_with_steps(u, var, steps)?
+                } else {
+                    Expr::Num(1.0)
+                };
+                Ok(Expr::Mul(
+                    Box::new(Expr::Mul(
+                        n.clone(),
+                        Box::new(Expr::Pow(u.clone(), Box::new(n_minus_1))),
+                    )),
+                    Box::new(du),
+                ))
+            } else if !contains_var(u, var) {
+                push_step(
+                    steps,
+                    "Üstel Türev + Zincir Kuralı",
+                    "d/dx [aᵛ] = aᵛ · ln(a) · v' uygulanır.",
+                    format!(
+                        "{} \\cdot \\ln\\left({}\\right) \\cdot \\frac{{d}}{{d{}}}\\left({}\\right)",
+                        expr_to_latex(expr),
+                        expr_to_latex(u),
+                        var,
+                        expr_to_latex(n)
+                    ),
+                );
+                let dv = diff_with_steps(n, var, steps)?;
+                let ln_u = if matches!(u.as_ref(), Expr::Var(s) if s == "e") {
+                    Expr::Num(1.0)
+                } else {
+                    Expr::Call("ln".into(), u.clone())
+                };
+                Ok(Expr::Mul(
+                    Box::new(Expr::Mul(Box::new(expr.clone()), Box::new(ln_u))),
+                    Box::new(dv),
+                ))
+            } else {
+                push_step(
+                    steps,
+                    "Logaritmik Türev Kuralı",
+                    "d/dx [uᵛ] = uᵛ · (v'·ln(u) + v·u'/u) uygulanır.",
+                    expr_to_latex(expr),
+                );
+                differentiate(expr, var)
+            }
+        }
+        Expr::Call(name, u) => {
+            let is_chain = !matches!(u.as_ref(), Expr::Var(v) if v == var);
+            let outer_desc = match name.as_str() {
+                "sin" => "d/du [sin(u)] = cos(u)",
+                "cos" => "d/du [cos(u)] = -sin(u)",
+                "tan" => "d/du [tan(u)] = 1/cos²(u)",
+                "exp" => "d/du [exp(u)] = exp(u)",
+                "ln" => "d/du [ln(u)] = 1/u",
+                "log" => "d/du [log₁₀(u)] = 1/(u·ln 10)",
+                "sqrt" => "d/du [√u] = 1/(2√u)",
+                "sinh" => "d/du [sinh(u)] = cosh(u)",
+                "cosh" => "d/du [cosh(u)] = sinh(u)",
+                "tanh" => "d/du [tanh(u)] = 1/cosh²(u)",
+                "arcsin" => "d/du [arcsin(u)] = 1/√(1-u²)",
+                "arctan" => "d/du [arctan(u)] = 1/(1+u²)",
+                _ => "Bileşke fonksiyon türevi",
+            };
+            let res = differentiate(expr, var)?;
+            push_step(
+                steps,
+                if is_chain {
+                    "Zincir Kuralı"
+                } else {
+                    "Temel Fonksiyon Türevi"
+                },
+                if is_chain {
+                    format!("{} ve iç fonksiyon u = {} için zincir kuralı uygulanır.", outer_desc, expr_to_latex(u))
+                } else {
+                    outer_desc.to_string()
+                },
+                expr_to_latex(&res),
+            );
+            Ok(res)
+        }
+        _ => differentiate(expr, var),
+    }
+}
+
+// ============================================================================
+// 2. Step-by-Step Algebraic Simplification
+// ============================================================================
+
+/// Simplify an expression step by step, recording algebraic reductions.
+pub fn simplify_steps(expr: &Expr) -> StepSolution {
+    let mut steps = Vec::new();
+    push_step(
+        &mut steps,
+        "Başlangıç İfadesi",
+        "İfade adım adım sadeleştirilir.",
+        expr_to_latex(expr),
+    );
+
+    let mut cur = expr.clone();
+    // Pass 1: recursive constant folding & identity cleanup
+    let pass1 = simplify_once_with_log(&cur, &mut steps);
+    if pass1 != cur {
+        cur = pass1;
+    }
+
+    // Pass 2: combine linear/polynomial like terms if possible
+    let poly_combined = combine_like_terms(&cur, &mut steps);
+    if poly_combined != cur {
+        cur = simplify(&poly_combined);
+        push_step(
+            &mut steps,
+            "Benzer Terimleri Birleştirme",
+            "Aynı dereceli terimler toplanır.",
+            expr_to_latex(&cur),
+        );
+    }
+
+    let final_expr = simplify(&cur);
+    let final_latex = expr_to_latex(&final_expr);
+    if steps.last().map(|s| s.latex.as_str()) != Some(final_latex.as_str()) {
+        push_step(
+            &mut steps,
+            "Sonuç",
+            "En sade biçim elde edildi.",
+            final_latex.clone(),
+        );
+    }
+
+    StepSolution {
+        title: "Adım Adım Sadeleştirme".into(),
+        steps,
+        result_latex: final_latex,
+    }
+}
+
+fn simplify_once_with_log(expr: &Expr, steps: &mut Vec<SolutionStep>) -> Expr {
+    match expr {
+        Expr::Add(a, b) => {
+            let sa = simplify_once_with_log(a, steps);
+            let sb = simplify_once_with_log(b, steps);
+            match (&sa, &sb) {
+                (Expr::Num(x), Expr::Num(y)) => {
+                    let r = Expr::Num(x + y);
+                    push_step(
+                        steps,
+                        "Sabit Toplama",
+                        format!("{} + {} = {}", x, y, x + y),
+                        expr_to_latex(&r),
+                    );
+                    r
+                }
+                (Expr::Num(0.0), _) => {
+                    push_step(steps, "Toplama Birim Elemanı", "0 + u = u", expr_to_latex(&sb));
+                    sb
+                }
+                (_, Expr::Num(0.0)) => {
+                    push_step(steps, "Toplama Birim Elemanı", "u + 0 = u", expr_to_latex(&sa));
+                    sa
+                }
+                _ => simplify(&Expr::Add(Box::new(sa), Box::new(sb))),
+            }
+        }
+        Expr::Sub(a, b) => {
+            let sa = simplify_once_with_log(a, steps);
+            let sb = simplify_once_with_log(b, steps);
+            if sa == sb {
+                push_step(steps, "Özdeş Terim Çıkarma", "u - u = 0", "0".into());
+                return Expr::Num(0.0);
+            }
+            simplify(&Expr::Sub(Box::new(sa), Box::new(sb)))
+        }
+        Expr::Mul(a, b) => {
+            let sa = simplify_once_with_log(a, steps);
+            let sb = simplify_once_with_log(b, steps);
+            match (&sa, &sb) {
+                (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => {
+                    push_step(steps, "Yutan Eleman", "0 · u = 0", "0".into());
+                    Expr::Num(0.0)
+                }
+                (Expr::Num(1.0), _) => {
+                    push_step(steps, "Çarpma Birim Elemanı", "1 · u = u", expr_to_latex(&sb));
+                    sb
+                }
+                (_, Expr::Num(1.0)) => {
+                    push_step(steps, "Çarpma Birim Elemanı", "u · 1 = u", expr_to_latex(&sa));
+                    sa
+                }
+                (Expr::Num(x), Expr::Num(y)) => {
+                    let r = Expr::Num(x * y);
+                    push_step(
+                        steps,
+                        "Sabit Çarpma",
+                        format!("{} · {} = {}", x, y, x * y),
+                        expr_to_latex(&r),
+                    );
+                    r
+                }
+                _ => simplify(&Expr::Mul(Box::new(sa), Box::new(sb))),
+            }
+        }
+        Expr::Div(a, b) => {
+            let sa = simplify_once_with_log(a, steps);
+            let sb = simplify_once_with_log(b, steps);
+            if sa == sb {
+                push_step(steps, "Aynı İfadeye Bölme", "u / u = 1", "1".into());
+                return Expr::Num(1.0);
+            }
+            simplify(&Expr::Div(Box::new(sa), Box::new(sb)))
+        }
+        Expr::Pow(a, b) => {
+            let sa = simplify_once_with_log(a, steps);
+            let sb = simplify_once_with_log(b, steps);
+            match (&sa, &sb) {
+                (_, Expr::Num(0.0)) => {
+                    push_step(steps, "Sıfırıncı Kuvvet", "u⁰ = 1", "1".into());
+                    Expr::Num(1.0)
+                }
+                (_, Expr::Num(1.0)) => {
+                    push_step(steps, "Birinci Kuvvet", "u¹ = u", expr_to_latex(&sa));
+                    sa
+                }
+                _ => simplify(&Expr::Pow(Box::new(sa), Box::new(sb))),
+            }
+        }
+        _ => simplify(expr),
+    }
+}
+
+/// Extract polynomial coefficients in `var` up to degree 2: returns `(a, b, c)` for `a*x^2 + b*x + c`.
+fn extract_quadratic_coeffs(expr: &Expr, var: &str) -> Option<(f64, f64, f64)> {
+    match expr {
+        Expr::Num(v) => Some((0.0, 0.0, *v)),
+        Expr::Var(v) if v == var => Some((0.0, 1.0, 0.0)),
+        Expr::Var(v) if v == "pi" || v == "π" => Some((0.0, 0.0, std::f64::consts::PI)),
+        Expr::Var(v) if v == "e" => Some((0.0, 0.0, std::f64::consts::E)),
+        Expr::Neg(a) => {
+            let (a2, a1, a0) = extract_quadratic_coeffs(a, var)?;
+            Some((-a2, -a1, -a0))
+        }
+        Expr::Add(l, r) => {
+            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
+            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            Some((l2 + r2, l1 + r1, l0 + r0))
+        }
+        Expr::Sub(l, r) => {
+            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
+            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            Some((l2 - r2, l1 - r1, l0 - r0))
+        }
+        Expr::Mul(l, r) => {
+            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
+            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            // Reject degree > 2
+            if (l2 != 0.0 && (r2 != 0.0 || r1 != 0.0)) || (r2 != 0.0 && l1 != 0.0) {
+                return None;
+            }
+            let c2 = l2 * r0 + l1 * r1 + l0 * r2;
+            let c1 = l1 * r0 + l0 * r1;
+            let c0 = l0 * r0;
+            Some((c2, c1, c0))
+        }
+        Expr::Div(l, r) => {
+            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            if r2 != 0.0 || r1 != 0.0 || r0.abs() < 1e-12 {
+                return None;
+            }
+            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
+            Some((l2 / r0, l1 / r0, l0 / r0))
+        }
+        Expr::Pow(base, exp) => {
+            if let Expr::Num(p) = simplify(exp) {
+                if (p - 2.0).abs() < 1e-10 {
+                    let (b2, b1, b0) = extract_quadratic_coeffs(base, var)?;
+                    if b2 != 0.0 {
+                        return None;
+                    }
+                    return Some((b1 * b1, 2.0 * b1 * b0, b0 * b0));
+                }
+                if (p - 1.0).abs() < 1e-10 {
+                    return extract_quadratic_coeffs(base, var);
+                }
+                if p.abs() < 1e-10 {
+                    return Some((0.0, 0.0, 1.0));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn build_poly_expr(a: f64, b: f64, c: f64, var: &str) -> Expr {
+    let mut terms: Vec<Expr> = Vec::new();
+    if a.abs() > 1e-12 {
+        let x2 = Expr::Pow(Box::new(Expr::Var(var.into())), Box::new(Expr::Num(2.0)));
+        terms.push(if (a - 1.0).abs() < 1e-12 {
+            x2
+        } else if (a + 1.0).abs() < 1e-12 {
+            Expr::Neg(Box::new(x2))
+        } else {
+            Expr::Mul(Box::new(Expr::Num(a)), Box::new(x2))
+        });
+    }
+    if b.abs() > 1e-12 {
+        let x1 = Expr::Var(var.into());
+        terms.push(if (b - 1.0).abs() < 1e-12 {
+            x1
+        } else if (b + 1.0).abs() < 1e-12 {
+            Expr::Neg(Box::new(x1))
+        } else {
+            Expr::Mul(Box::new(Expr::Num(b)), Box::new(x1))
+        });
+    }
+    if c.abs() > 1e-12 || terms.is_empty() {
+        terms.push(Expr::Num(c));
+    }
+    let mut iter = terms.into_iter();
+    let first = iter.next().unwrap();
+    iter.fold(first, |acc, t| Expr::Add(Box::new(acc), Box::new(t)))
+}
+
+fn combine_like_terms(expr: &Expr, _steps: &mut Vec<SolutionStep>) -> Expr {
+    let mut vars = BTreeSet::new();
+    collect_vars_rec(expr, &mut vars);
+    vars.remove("pi");
+    vars.remove("π");
+    vars.remove("e");
+    if vars.len() == 1 {
+        let v = vars.into_iter().next().unwrap();
+        if let Some((a, b, c)) = extract_quadratic_coeffs(expr, &v) {
+            return simplify(&build_poly_expr(a, b, c, &v));
+        }
+    }
+    expr.clone()
+}
+
+fn fmt_clean(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{:.6}", v);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+// ============================================================================
+// 3. Step-by-Step Equation Solver (Linear, Quadratic w/ Complex, Transcendental)
+// ============================================================================
+
+/// Solve an equation `lhs = rhs` (or `f(var) = 0`) step by step with human-readable rules.
+pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    let mut steps = Vec::new();
+    let (lhs, rhs) = match expr {
+        Expr::Equation(l, r) => (l.as_ref().clone(), r.as_ref().clone()),
+        other => (other.clone(), Expr::Num(0.0)),
+    };
+
+    push_step(
+        &mut steps,
+        "Denklem",
+        format!("Denklem {} değişkenine göre çözülür.", var),
+        format!("{} = {}", expr_to_latex(&lhs), expr_to_latex(&rhs)),
+    );
+
+    let standard = simplify(&Expr::Sub(Box::new(lhs.clone()), Box::new(rhs.clone())));
+    push_step(
+        &mut steps,
+        "Standart Biçim",
+        "Tüm terimler sol tarafa toplanır.",
+        format!("{} = 0", expr_to_latex(&standard)),
+    );
+
+    if let Some((a, b, c)) = extract_quadratic_coeffs(&standard, var) {
+        if a.abs() < 1e-12 {
+            // Linear: b*x + c = 0
+            if b.abs() < 1e-12 {
+                let res = if c.abs() < 1e-12 {
+                    format!("{} \\in \\mathbb{{R}}", var)
+                } else {
+                    "\\emptyset".into()
+                };
+                push_step(
+                    &mut steps,
+                    "Sabit Denklem",
+                    if c.abs() < 1e-12 {
+                        "0 = 0 olduğundan tüm reel sayılar çözümdür."
+                    } else {
+                        "Çelişkili denklem — çözüm kümesi boştur."
+                    },
+                    res.clone(),
+                );
+                return Ok(StepSolution {
+                    title: format!("Adım Adım Denklem Çözümü ({})", var),
+                    steps,
+                    result_latex: res,
+                });
+            }
+            push_step(
+                &mut steps,
+                "Doğrusal Denklem",
+                format!("{}·{} = {}", fmt_clean(b), var, fmt_clean(-c)),
+                format!("{} {} = {}", fmt_clean(b), var, fmt_clean(-c)),
+            );
+            let root = -c / b;
+            let res = format!("{} = {}", var, fmt_clean(root));
+            push_step(
+                &mut steps,
+                "Her İki Tarafı Katsayıya Bölme",
+                format!("Her iki taraf {} ile bölünür.", fmt_clean(b)),
+                res.clone(),
+            );
+            return Ok(StepSolution {
+                title: format!("Adım Adım Doğrusal Denklem Çözümü ({})", var),
+                steps,
+                result_latex: res,
+            });
+        } else {
+            // Quadratic: a*x^2 + b*x + c = 0
+            let disc = b * b - 4.0 * a * c;
+            push_step(
+                &mut steps,
+                "Katsayıları Belirleme",
+                format!(
+                    "İkinci dereceden denklem: a = {}, b = {}, c = {}",
+                    fmt_clean(a),
+                    fmt_clean(b),
+                    fmt_clean(c)
+                ),
+                format!(
+                    "a = {},\\; b = {},\\; c = {}",
+                    fmt_clean(a),
+                    fmt_clean(b),
+                    fmt_clean(c)
+                ),
+            );
+            push_step(
+                &mut steps,
+                "Diskriminant Hesabı",
+                "Δ = b² - 4ac hesaplanır.",
+                format!(
+                    "\\Delta = ({})^{{2}} - 4({})({}) = {}",
+                    fmt_clean(b),
+                    fmt_clean(a),
+                    fmt_clean(c),
+                    fmt_clean(disc)
+                ),
+            );
+
+            let res = if disc > 1e-12 {
+                let s = disc.sqrt();
+                let x1 = (-b - s) / (2.0 * a);
+                let x2 = (-b + s) / (2.0 * a);
+                push_step(
+                    &mut steps,
+                    "İki Farklı Reel Kök (Δ > 0)",
+                    "Kök formülü x = (-b ± √Δ) / (2a) uygulanır.",
+                    format!(
+                        "{}_{{1,2}} = \\frac{{{}\\pm \\sqrt{{{}}}}}{{{}}}",
+                        var,
+                        fmt_clean(-b),
+                        fmt_clean(disc),
+                        fmt_clean(2.0 * a)
+                    ),
+                );
+                let final_r = format!(
+                    "{}_{{1}} = {},\\quad {}_{{2}} = {}",
+                    var,
+                    fmt_clean(x1),
+                    var,
+                    fmt_clean(x2)
+                );
+                push_step(&mut steps, "Çözüm Kümesi", "İki reel kök bulundu.", final_r.clone());
+                final_r
+            } else if disc.abs() <= 1e-12 {
+                let x0 = -b / (2.0 * a);
+                let final_r = format!("{} = {}", var, fmt_clean(x0));
+                push_step(
+                    &mut steps,
+                    "Çift Katlı Kök (Δ = 0)",
+                    "x = -b / (2a) tek reel kök vardır.",
+                    final_r.clone(),
+                );
+                final_r
+            } else {
+                // Complex conjugate roots!
+                let re = -b / (2.0 * a);
+                let im = (-disc).sqrt() / (2.0 * a).abs();
+                let final_r = format!(
+                    "{}_{{1,2}} = {} \\pm {} i",
+                    var,
+                    fmt_clean(re),
+                    fmt_clean(im)
+                );
+                push_step(
+                    &mut steps,
+                    "Karmaşık Eşlenik Kökler (Δ < 0)",
+                    "Diskriminant negatif olduğundan karmaşık kökler elde edilir.",
+                    final_r.clone(),
+                );
+                final_r
+            };
+
+            return Ok(StepSolution {
+                title: format!("Adım Adım İkinci Dereceden Denklem Çözümü ({})", var),
+                steps,
+                result_latex: res,
+            });
+        }
+    }
+
+    // Simple transcendental equations: f(x) = c
+    if let (Expr::Call(fname, arg), Expr::Num(val)) = (simplify(&lhs), simplify(&rhs)) {
+        if matches!(arg.as_ref(), Expr::Var(v) if v == var) {
+            let solved = match fname.as_str() {
+                "ln" => Some(("Üstel Ters İşlem", format!("{} = e^{{{}}} \\approx {}", var, fmt_clean(val), fmt_clean(val.exp())))),
+                "exp" if val > 0.0 => Some(("Doğal Logaritma", format!("{} = \\ln({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.ln())))),
+                "sin" if (-1.0..=1.0).contains(&val) => Some(("Ters Sinüs", format!("{} = \\arcsin({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.asin())))),
+                "cos" if (-1.0..=1.0).contains(&val) => Some(("Ters Kosinüs", format!("{} = \\arccos({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.acos())))),
+                "tan" => Some(("Ters Tanjant", format!("{} = \\arctan({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.atan())))),
+                "sqrt" if val >= 0.0 => Some(("Her İki Tarafın Karesi", format!("{} = {}^{{2}} = {}", var, fmt_clean(val), fmt_clean(val * val)))),
+                _ => None,
+            };
+            if let Some((rule, res)) = solved {
+                push_step(&mut steps, rule, "Ters fonksiyon uygulanır.", res.clone());
+                return Ok(StepSolution {
+                    title: format!("Adım Adım Denklem Çözümü ({})", var),
+                    steps,
+                    result_latex: res,
+                });
+            }
+        }
+    }
+
+    // Fallback: Newton-Raphson numeric roots
+    let roots = crate::cas::find_roots(expr, var, &std::collections::HashMap::new());
+    if roots.is_empty() {
+        Err("Analitik veya sayısal reel kök bulunamadı".into())
+    } else {
+        let joined = roots
+            .iter()
+            .map(|r| fmt_clean(*r))
+            .collect::<Vec<_>>()
+            .join(",\\; ");
+        let res = format!("{} \\approx \\left\\{{ {} \\right\\}}", var, joined);
+        push_step(
+            &mut steps,
+            "Newton-Raphson Sayısal Çözüm",
+            "Analitik kapalı form bulunamadığı için sayısal kök bulma uygulandı.",
+            res.clone(),
+        );
+        Ok(StepSolution {
+            title: format!("Sayısal Denklem Çözümü ({})", var),
+            steps,
+            result_latex: res,
+        })
+    }
+}

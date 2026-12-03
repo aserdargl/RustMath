@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustmath-core",
+    "crates/rustmath-layout",
+    "crates/rustmath-app",
+    "crates/rustmath-cli",
+    "crates/rustsheet-core",
+    "crates/rustsheet-app",
+]
+exclude = ["crates/rustmath-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["RustMath"]
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+eframe = "0.31"
+egui = "0.31"

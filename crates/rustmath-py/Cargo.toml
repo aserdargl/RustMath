@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "rustmath-py"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native PyO3 Python bindings for RustMath (designed for Datenburg / PyQt6 integration)."
+
+[lib]
+name = "rustmath_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustmath-core = { path = "../rustmath-core" }
+rustmath-layout = { path = "../rustmath-layout" }
+pyo3 = { version = "0.28", features = ["extension-module"] }
+serde_json = "1.0"

@@ -1,0 +1,6 @@
+target/
+*.svg
+__pycache__/
+*.pyc
+.venv/
+*.whl

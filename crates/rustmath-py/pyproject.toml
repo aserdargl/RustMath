@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rustmath-py"
+version = "0.1.0"
+description = "Native Rust WYSIWYG math editor, layout engine, code generator, and CAS bindings for Python/Datenburg."
+requires-python = ">=3.10"
+
+[tool.maturin]
+module-name = "rustmath_py"
