@@ -140,6 +140,7 @@ pub fn show_math_canvas(
 ) -> CanvasInteraction {
     let mut modified = false;
     let mut quick_copy_requested = false;
+    let mut visual_vertical_dir: Option<bool> = None;
 
     // Handle keyboard events when active and no text input (like raw LaTeX box) owns focus
     if is_active && capture_keyboard {
@@ -204,8 +205,8 @@ pub fn show_math_canvas(
                             }
                             Key::ArrowLeft => editor.move_left(modifiers.shift),
                             Key::ArrowRight => editor.move_right(modifiers.shift),
-                            Key::ArrowUp => editor.move_up(),
-                            Key::ArrowDown => editor.move_down(),
+                            Key::ArrowUp => visual_vertical_dir = Some(true),
+                            Key::ArrowDown => visual_vertical_dir = Some(false),
                             Key::Home => editor.move_home(modifiers.shift),
                             Key::End => editor.move_end(modifiers.shift),
                             Key::Tab => {
@@ -238,12 +239,34 @@ pub fn show_math_canvas(
     } else {
         None
     };
-    let layout = if let Some(ref f) = ot_font {
+    let mut layout = if let Some(ref f) = ot_font {
         layout_math(&editor.root, f, font_size, sel_ref, true)
     } else {
         let metrics = EguiMetrics::new(ui.painter());
         layout_math(&editor.root, &metrics, font_size, sel_ref, true)
     };
+
+    // Apply true 2D visual Up/Down caret movement using exact rendered slot geometry
+    if let Some(go_up) = visual_vertical_dir {
+        if let Some(next_cur) = layout.move_vertical(&editor.selection.focus, go_up) {
+            editor.set_cursor(next_cur);
+        } else if go_up {
+            editor.move_up();
+        } else {
+            editor.move_down();
+        }
+        let sel_after = if is_active {
+            Some(&editor.selection)
+        } else {
+            None
+        };
+        layout = if let Some(ref f) = ot_font {
+            layout_math(&editor.root, f, font_size, sel_after, true)
+        } else {
+            let metrics = EguiMetrics::new(ui.painter());
+            layout_math(&editor.root, &metrics, font_size, sel_after, true)
+        };
+    }
 
     let pad_x = 24.0;
     let pad_y = 20.0;

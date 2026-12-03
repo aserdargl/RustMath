@@ -515,4 +515,84 @@ Burada $a = \SI{9.81}{\m/\s^2}$ yerçekimi ivmesidir.
             assert!(!verify_res.messages.is_empty());
         }
     }
+
+    #[test]
+    fn exact_rational_rk45_ode_fsolve_curve_fit_and_2d_vertical_nav() {
+        use std::collections::HashMap;
+        use rustmath_core::{
+            eval_exact_rational, fit_nonlinear_least_squares, mathlist_to_expr,
+            solve_nonlinear_system, solve_ode_rk45, solve_ode_scalar_formula, Path, Rational,
+            SlotId,
+        };
+
+        // 1. Exact rational arithmetic: 1/3 + 1/6 == 1/2 with zero rounding drift
+        let r_ast = parse_latex(r"\frac{1}{3} + \frac{1}{6}");
+        let r_expr = mathlist_to_expr(&r_ast).unwrap();
+        let exact = eval_exact_rational(&r_expr, &HashMap::new()).unwrap();
+        assert_eq!(exact, Rational::new(1, 2).unwrap());
+        assert_eq!(exact.to_latex(), r"\frac{1}{2}");
+
+        // 2. Adaptive Dormand-Prince RK45 ODE solver: y' = y, y(0) = 1 => y(1) = e
+        let ode = solve_ode_scalar_formula("y", "t", "y", 0.0, 1.0, 1.0).unwrap();
+        let y_end = ode.ys.last().unwrap()[0];
+        assert!(
+            (y_end - std::f64::consts::E).abs() < 1e-6,
+            "Expected y(1) ≈ e, got {}",
+            y_end
+        );
+
+        // 2nd-order harmonic oscillator y'' = -y => [y, v]' = [v, -y], y(0)=1, v(0)=0 => y(pi) = -1
+        let osc = solve_ode_rk45(
+            |_t, y| vec![y[1], -y[0]],
+            0.0,
+            std::f64::consts::PI,
+            &[1.0, 0.0],
+            1e-8,
+            1e-10,
+            5000,
+        )
+        .unwrap();
+        let y_pi = osc.ys.last().unwrap()[0];
+        assert!((y_pi + 1.0).abs() < 1e-5, "Expected cos(pi) = -1, got {}", y_pi);
+
+        // 3. Multivariable nonlinear system: x^2 + y^2 = 5, x - y = 1 => (2, 1)
+        let sys = solve_nonlinear_system(
+            |v| vec![v[0] * v[0] + v[1] * v[1] - 5.0, v[0] - v[1] - 1.0],
+            &[1.5, 0.5],
+            1e-10,
+            50,
+        )
+        .unwrap();
+        assert!(sys.converged);
+        assert!((sys.x[0] - 2.0).abs() < 1e-7 && (sys.x[1] - 1.0).abs() < 1e-7);
+
+        // 4. Levenberg-Marquardt nonlinear least-squares fit: y = 3.5 * exp(-0.8 * x)
+        let xs: Vec<f64> = (0..12).map(|i| i as f64 * 0.4).collect();
+        let ys: Vec<f64> = xs.iter().map(|&x| 3.5 * (-0.8 * x).exp()).collect();
+        let fit = fit_nonlinear_least_squares(
+            |x, p| p[0] * (-p[1] * x).exp(),
+            &xs,
+            &ys,
+            &[1.0, 0.2],
+            100,
+        )
+        .unwrap();
+        assert!(fit.converged);
+        assert!((fit.params[0] - 3.5).abs() < 1e-5);
+        assert!((fit.params[1] - 0.8).abs() < 1e-5);
+        assert!(fit.r_squared > 0.999999);
+
+        // 5. True 2D visual vertical caret navigation (numerator -> denominator -> numerator)
+        let frac_ast = parse_latex(r"\frac{a + b}{c + d}");
+        let num_cur = Cursor::new(Path::root().with_step(0, SlotId::Num), 1);
+        let sel = Selection::collapsed(num_cur.clone());
+        let layout = layout_math(&frac_ast, &DefaultMetrics, 32.0, Some(&sel), true);
+        let moved_down = layout.move_vertical(&num_cur, false).unwrap();
+        assert_eq!(moved_down.path, Path::root().with_step(0, SlotId::Den));
+
+        let sel_den = Selection::collapsed(moved_down.clone());
+        let layout_den = layout_math(&frac_ast, &DefaultMetrics, 32.0, Some(&sel_den), true);
+        let moved_up = layout_den.move_vertical(&moved_down, true).unwrap();
+        assert_eq!(moved_up.path, Path::root().with_step(0, SlotId::Num));
+    }
 }

@@ -435,6 +435,37 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        "exact" | "rational" => {
+            if let Ok(expr) = rustmath_core::mathlist_to_expr(&ast) {
+                let rvars: HashMap<String, rustmath_core::Rational> = vars
+                    .iter()
+                    .filter_map(|(k, &v)| {
+                        rustmath_core::Rational::from_f64_exact(v).map(|r| (k.clone(), r))
+                    })
+                    .collect();
+                if let Some(r) = rustmath_core::eval_exact_rational(&expr, &rvars) {
+                    println!("{}  (LaTeX: {}, f64: {})", r, r.to_latex(), r.to_f64());
+                } else {
+                    eprintln!("Hata: İfade kesin rasyonel sayı olarak hesaplanamadı.");
+                    std::process::exit(2);
+                }
+            } else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "ode" | "rk45" => {
+            let t0 = vars.get("t0").copied().unwrap_or(0.0);
+            let t1 = vars.get("t1").copied().unwrap_or(1.0);
+            let y0 = vars.get("y0").copied().unwrap_or(1.0);
+            match rustmath_core::solve_ode_scalar_formula(&input, "t", &wrt, t0, t1, y0) {
+                Ok(sol) => println!("{}", serde_json::to_string_pretty(&sol).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("ODE Hatası: {}", e);
+                    std::process::exit(2);
+                }
+            }
+        }
         "lean4-theorem" | "lean-thm" => {
             println!("{}", generate_lean4_theorem(&ast, "rustmath_thm"));
         }

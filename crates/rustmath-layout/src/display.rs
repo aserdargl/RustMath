@@ -143,6 +143,57 @@ impl LayoutResult {
         }
         Cursor::new(target.path.clone(), best_offset)
     }
+
+    /// True 2D visual vertical caret navigation (`↑` / `↓`):
+    /// jumps from the current caret `(x, y)` to the nearest slot visually above or below
+    /// while preserving the horizontal column `x` (e.g. fraction num ↔ den, matrix/align rows,
+    /// stacked limits). Returns `None` if no slot exists in that direction.
+    pub fn move_vertical(&self, current: &Cursor, up: bool) -> Option<Cursor> {
+        let (cx, yt, yb) = self.caret_pos?;
+        let cy = (yt + yb) * 0.5;
+
+        let mut best_slot: Option<(&SlotHitBox, f32)> = None;
+        for hb in &self.hit_boxes {
+            if hb.path == current.path {
+                continue;
+            }
+            // Skip enclosing ancestor containers (e.g. root list wrapping the fraction)
+            if hb.path.steps.len() < current.path.steps.len()
+                && current.path.steps.starts_with(&hb.path.steps)
+            {
+                continue;
+            }
+            let hy = (hb.y_top + hb.y_bottom) * 0.5;
+            let dy = if up { cy - hy } else { hy - cy };
+            if dy <= 4.0 {
+                continue;
+            }
+            let dx = if cx < hb.x {
+                hb.x - cx
+            } else if cx > hb.x + hb.w {
+                cx - (hb.x + hb.w)
+            } else {
+                0.0
+            };
+            // Strongly prefer slots directly above/below in the same horizontal column
+            let score = dy + dx * 2.2;
+            if best_slot.map(|(_, bs)| score < bs).unwrap_or(true) {
+                best_slot = Some((hb, score));
+            }
+        }
+
+        let (target, _) = best_slot?;
+        let mut best_offset = 0usize;
+        let mut best_dx = f32::MAX;
+        for (i, &tx) in target.caret_xs.iter().enumerate() {
+            let d = (cx - tx).abs();
+            if d < best_dx {
+                best_dx = d;
+                best_offset = i;
+            }
+        }
+        Some(Cursor::new(target.path.clone(), best_offset))
+    }
 }
 
 fn dist_to_box(x: f32, y: f32, hb: &SlotHitBox) -> f32 {

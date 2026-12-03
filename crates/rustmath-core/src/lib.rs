@@ -12,6 +12,8 @@ pub mod linalg;
 pub mod parser;
 pub mod plot3d;
 pub mod plot_eval;
+pub mod rational;
+pub mod solvers;
 pub mod speech;
 pub mod steps;
 pub mod symbols;
@@ -57,6 +59,11 @@ pub use plot3d::{
 pub use plot_eval::{
     sample_plot_curve, sample_plot_curves_batch, BatchPlotRequest, DiscontinuityKind,
     PlotCurveData, PlotDiscontinuity, PlotSampler,
+};
+pub use rational::{eval_exact_rational, Rational};
+pub use solvers::{
+    fit_nonlinear_least_squares, solve_nonlinear_system, solve_ode_rk45, solve_ode_scalar_formula,
+    CurveFitResult, NonlinearSystemResult, OdeSolution,
 };
 pub use speech::{list_to_speech, to_speech_en, to_speech_tr, SpeechLang};
 pub use steps::{

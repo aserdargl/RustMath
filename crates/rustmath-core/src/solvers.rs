@@ -1,0 +1,462 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cas::{eval, mathlist_to_expr};
+use crate::parser::parse_auto;
+
+/// Trajectory output of an adaptive Dormand-Prince RK45 ODE / IVP solver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OdeSolution {
+    pub ts: Vec<f64>,
+    pub ys: Vec<Vec<f64>>,
+    pub accepted_steps: usize,
+    pub rejected_steps: usize,
+}
+
+/// Solve an initial-value ODE system `dy/dt = f(t, y)` on `[t0, t1]` using the
+/// **adaptive Dormand-Prince 5(4) (RK45)** Runge-Kutta method (the same family as MATLAB `ode45`
+/// and `scipy.integrate.solve_ivp(method='RK45')`).
+pub fn solve_ode_rk45<F>(
+    mut f: F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+) -> Result<OdeSolution, String>
+where
+    F: FnMut(f64, &[f64]) -> Vec<f64>,
+{
+    let n = y0.len();
+    if n == 0 {
+        return Err("Boş başlangıç durum vektörü".into());
+    }
+    if (t1 - t0).abs() < 1e-15 {
+        return Ok(OdeSolution {
+            ts: vec![t0],
+            ys: vec![y0.to_vec()],
+            accepted_steps: 0,
+            rejected_steps: 0,
+        });
+    }
+
+    let dir = (t1 - t0).signum();
+    let span = (t1 - t0).abs();
+    let mut h = (span / 50.0).min(0.1).max(1e-6) * dir;
+    let h_min = span * 1e-12;
+
+    let mut t = t0;
+    let mut y = y0.to_vec();
+    let mut ts = vec![t];
+    let mut ys = vec![y.clone()];
+    let mut accepted = 0usize;
+    let mut rejected = 0usize;
+
+    // Dormand-Prince Butcher tableau coefficients
+    const C2: f64 = 1.0 / 5.0;
+    const C3: f64 = 3.0 / 10.0;
+    const C4: f64 = 4.0 / 5.0;
+    const C5: f64 = 8.0 / 9.0;
+
+    const A21: f64 = 1.0 / 5.0;
+    const A31: f64 = 3.0 / 40.0;
+    const A32: f64 = 9.0 / 40.0;
+    const A41: f64 = 44.0 / 45.0;
+    const A42: f64 = -56.0 / 15.0;
+    const A43: f64 = 32.0 / 9.0;
+    const A51: f64 = 19372.0 / 6561.0;
+    const A52: f64 = -25360.0 / 2187.0;
+    const A53: f64 = 64448.0 / 6561.0;
+    const A54: f64 = -212.0 / 729.0;
+    const A61: f64 = 9017.0 / 3168.0;
+    const A62: f64 = -355.0 / 33.0;
+    const A63: f64 = 46732.0 / 5247.0;
+    const A64: f64 = 49.0 / 176.0;
+    const A65: f64 = -5103.0 / 18656.0;
+
+    // 5th-order solution weights
+    const B1: f64 = 35.0 / 384.0;
+    const B3: f64 = 500.0 / 1113.0;
+    const B4: f64 = 125.0 / 192.0;
+    const B5: f64 = -2187.0 / 6784.0;
+    const B6: f64 = 11.0 / 84.0;
+
+    // Error weights (5th order minus 4th order)
+    const E1: f64 = 71.0 / 57600.0;
+    const E3: f64 = -71.0 / 16695.0;
+    const E4: f64 = 71.0 / 1920.0;
+    const E5: f64 = -17253.0 / 339200.0;
+    const E6: f64 = 22.0 / 525.0;
+    const E7: f64 = -1.0 / 40.0;
+
+    let mut k1 = f(t, &y);
+    let mut tmp = vec![0.0; n];
+    let mut y_next = vec![0.0; n];
+
+    for _ in 0..max_steps {
+        if dir * (t - t1) >= -1e-13 {
+            break;
+        }
+        if dir * (t + h - t1) > 0.0 {
+            h = t1 - t;
+        }
+
+        for i in 0..n {
+            tmp[i] = y[i] + h * A21 * k1[i];
+        }
+        let k2 = f(t + C2 * h, &tmp);
+
+        for i in 0..n {
+            tmp[i] = y[i] + h * (A31 * k1[i] + A32 * k2[i]);
+        }
+        let k3 = f(t + C3 * h, &tmp);
+
+        for i in 0..n {
+            tmp[i] = y[i] + h * (A41 * k1[i] + A42 * k2[i] + A43 * k3[i]);
+        }
+        let k4 = f(t + C4 * h, &tmp);
+
+        for i in 0..n {
+            tmp[i] = y[i] + h * (A51 * k1[i] + A52 * k2[i] + A53 * k3[i] + A54 * k4[i]);
+        }
+        let k5 = f(t + C5 * h, &tmp);
+
+        for i in 0..n {
+            tmp[i] = y[i]
+                + h * (A61 * k1[i] + A62 * k2[i] + A63 * k3[i] + A64 * k4[i] + A65 * k5[i]);
+        }
+        let k6 = f(t + h, &tmp);
+
+        for i in 0..n {
+            y_next[i] = y[i] + h * (B1 * k1[i] + B3 * k3[i] + B4 * k4[i] + B5 * k5[i] + B6 * k6[i]);
+        }
+        let k7 = f(t + h, &y_next);
+
+        // Scaled RMS error norm
+        let mut err_sq = 0.0_f64;
+        for i in 0..n {
+            let err_i = h
+                * (E1 * k1[i]
+                    + E3 * k3[i]
+                    + E4 * k4[i]
+                    + E5 * k5[i]
+                    + E6 * k6[i]
+                    + E7 * k7[i]);
+            let sc = atol + rtol * y[i].abs().max(y_next[i].abs());
+            let r = err_i / sc;
+            err_sq += r * r;
+        }
+        let err = (err_sq / n as f64).sqrt();
+
+        if err <= 1.0 || h.abs() <= h_min {
+            t += h;
+            y.copy_from_slice(&y_next);
+            k1 = k7; // FSAL (First Same As Last)
+            ts.push(t);
+            ys.push(y.clone());
+            accepted += 1;
+
+            let factor = if err < 1e-12 {
+                5.0
+            } else {
+                (0.9 * err.powf(-0.2)).clamp(0.2, 5.0)
+            };
+            h *= factor;
+        } else {
+            rejected += 1;
+            let factor = (0.9 * err.powf(-0.25)).clamp(0.1, 0.5);
+            h *= factor;
+        }
+    }
+
+    Ok(OdeSolution {
+        ts,
+        ys,
+        accepted_steps: accepted,
+        rejected_steps: rejected,
+    })
+}
+
+/// Convenience wrapper: solve a scalar 1st-order ODE `dy/dt = rhs_formula(t, y)` given as LaTeX/ASCII.
+pub fn solve_ode_scalar_formula(
+    rhs_formula: &str,
+    t_var: &str,
+    y_var: &str,
+    t0: f64,
+    t1: f64,
+    y0: f64,
+) -> Result<OdeSolution, String> {
+    let ast = parse_auto(rhs_formula);
+    let expr = mathlist_to_expr(&ast).map_err(|e| format!("ODE sağ tarafı ayrıştırılamadı: {}", e))?;
+    let mut vars = HashMap::new();
+    solve_ode_rk45(
+        |t, y| {
+            vars.insert(t_var.to_string(), t);
+            vars.insert(y_var.to_string(), y[0]);
+            let dy = eval(&expr, &vars).unwrap_or(0.0);
+            vec![dy]
+        },
+        t0,
+        t1,
+        &[y0],
+        1e-7,
+        1e-9,
+        10_000,
+    )
+}
+
+/// Result of solving a multivariable nonlinear system `F(x) = 0`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NonlinearSystemResult {
+    pub x: Vec<f64>,
+    pub residual_norm: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+/// Solve a multivariable nonlinear system `F(x) = 0` via **damped Newton-Raphson**
+/// with central finite-difference Jacobian and partial-pivoting Gaussian elimination.
+pub fn solve_nonlinear_system<F>(
+    mut f: F,
+    x0: &[f64],
+    tol: f64,
+    max_iter: usize,
+) -> Result<NonlinearSystemResult, String>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    let n = x0.len();
+    if n == 0 {
+        return Err("Boş başlangıç tahmini".into());
+    }
+    let mut x = x0.to_vec();
+    let mut fx = f(&x);
+    if fx.len() != n {
+        return Err(format!("Denklem sayısı ({}) bilinmeyen sayısına ({}) eşit olmalı", fx.len(), n));
+    }
+
+    let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let mut res = norm(&fx);
+
+    for iter in 0..max_iter {
+        if res < tol {
+            return Ok(NonlinearSystemResult {
+                x,
+                residual_norm: res,
+                iterations: iter,
+                converged: true,
+            });
+        }
+
+        // Central finite-difference Jacobian
+        let mut jac = vec![vec![0.0_f64; n]; n];
+        for j in 0..n {
+            let h = 1e-6 * x[j].abs().max(1.0);
+            let orig = x[j];
+            x[j] = orig + h;
+            let fp = f(&x);
+            x[j] = orig - h;
+            let fm = f(&x);
+            x[j] = orig;
+            for i in 0..n {
+                jac[i][j] = (fp[i] - fm[i]) / (2.0 * h);
+            }
+        }
+
+        let rhs: Vec<f64> = fx.iter().map(|v| -v).collect();
+        let Some(dx) = solve_linear_system(jac, rhs) else {
+            return Ok(NonlinearSystemResult {
+                x,
+                residual_norm: res,
+                iterations: iter,
+                converged: false,
+            });
+        };
+
+        // Backtracking line search for global convergence stability
+        let mut alpha = 1.0_f64;
+        let mut improved = false;
+        for _ in 0..12 {
+            let cand: Vec<f64> = (0..n).map(|i| x[i] + alpha * dx[i]).collect();
+            let f_cand = f(&cand);
+            let res_cand = norm(&f_cand);
+            if res_cand < res || res_cand < tol {
+                x = cand;
+                fx = f_cand;
+                res = res_cand;
+                improved = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !improved {
+            for i in 0..n {
+                x[i] += alpha * dx[i];
+            }
+            fx = f(&x);
+            res = norm(&fx);
+        }
+    }
+
+    Ok(NonlinearSystemResult {
+        x,
+        residual_norm: res,
+        iterations: max_iter,
+        converged: res < tol,
+    })
+}
+
+/// Result of Levenberg-Marquardt nonlinear least-squares curve fitting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurveFitResult {
+    pub params: Vec<f64>,
+    pub rmse: f64,
+    pub r_squared: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+/// Fit a parametric model `model(x, params)` to experimental data `(xs, ys)` via
+/// **Levenberg-Marquardt nonlinear least squares**.
+pub fn fit_nonlinear_least_squares<M>(
+    mut model: M,
+    xs: &[f64],
+    ys: &[f64],
+    initial_params: &[f64],
+    max_iter: usize,
+) -> Result<CurveFitResult, String>
+where
+    M: FnMut(f64, &[f64]) -> f64,
+{
+    let m = xs.len();
+    let p = initial_params.len();
+    if m == 0 || m != ys.len() || p == 0 {
+        return Err("Geçersiz veri veya parametre boyutu".into());
+    }
+
+    let mut params = initial_params.to_vec();
+    let mut lambda = 1e-3_f64;
+
+    let compute_residuals = |model: &mut M, prm: &[f64]| -> Vec<f64> {
+        (0..m).map(|i| ys[i] - model(xs[i], prm)).collect()
+    };
+    let ssr = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+
+    let mut r = compute_residuals(&mut model, &params);
+    let mut cost = ssr(&r);
+    let mut converged = false;
+    let mut iters = 0usize;
+
+    for iter in 0..max_iter {
+        iters = iter + 1;
+        // Jacobian J[i][j] = d(model(x_i, params))/d(param_j)
+        let mut j_mat = vec![vec![0.0_f64; p]; m];
+        for j in 0..p {
+            let h = 1e-6 * params[j].abs().max(1.0);
+            let orig = params[j];
+            params[j] = orig + h;
+            let yp: Vec<f64> = xs.iter().map(|&x| model(x, &params)).collect();
+            params[j] = orig - h;
+            let ym: Vec<f64> = xs.iter().map(|&x| model(x, &params)).collect();
+            params[j] = orig;
+            for i in 0..m {
+                j_mat[i][j] = (yp[i] - ym[i]) / (2.0 * h);
+            }
+        }
+
+        // Normal equations: (J^T J + lambda * diag(J^T J)) dp = J^T r
+        let mut a = vec![vec![0.0_f64; p]; p];
+        let mut b = vec![0.0_f64; p];
+        for i in 0..m {
+            for c1 in 0..p {
+                b[c1] += j_mat[i][c1] * r[i];
+                for c2 in 0..p {
+                    a[c1][c2] += j_mat[i][c1] * j_mat[i][c2];
+                }
+            }
+        }
+        for c in 0..p {
+            a[c][c] += lambda * a[c][c].max(1e-6);
+        }
+
+        let Some(dp) = solve_linear_system(a, b) else {
+            lambda *= 10.0;
+            continue;
+        };
+
+        let cand: Vec<f64> = (0..p).map(|j| params[j] + dp[j]).collect();
+        let r_cand = compute_residuals(&mut model, &cand);
+        let cost_cand = ssr(&r_cand);
+
+        if cost_cand < cost {
+            let rel_improv = (cost - cost_cand) / cost.max(1e-15);
+            params = cand;
+            r = r_cand;
+            cost = cost_cand;
+            lambda = (lambda * 0.3).max(1e-12);
+            if rel_improv < 1e-10 || cost < 1e-18 {
+                converged = true;
+                break;
+            }
+        } else {
+            lambda = (lambda * 5.0).min(1e12);
+        }
+    }
+
+    let y_mean = ys.iter().sum::<f64>() / m as f64;
+    let sst: f64 = ys.iter().map(|y| (y - y_mean).powi(2)).sum();
+    let r_squared = if sst > 1e-15 {
+        1.0 - cost / sst
+    } else {
+        1.0
+    };
+    let rmse = (cost / m as f64).sqrt();
+
+    Ok(CurveFitResult {
+        params,
+        rmse,
+        r_squared,
+        iterations: iters,
+        converged,
+    })
+}
+
+fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let mut pivot = col;
+        let mut max_val = a[col][col].abs();
+        for row in (col + 1)..n {
+            if a[row][col].abs() > max_val {
+                max_val = a[row][col].abs();
+                pivot = row;
+            }
+        }
+        if max_val < 1e-14 {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+
+        let diag = a[col][col];
+        for row in (col + 1)..n {
+            let factor = a[row][col] / diag;
+            for k in col..n {
+                a[row][k] -= factor * a[col][k];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+
+    let mut x = vec![0.0_f64; n];
+    for i in (0..n).rev() {
+        let mut sum = b[i];
+        for j in (i + 1)..n {
+            sum -= a[i][j] * x[j];
+        }
+        x[i] = sum / a[i][i];
+    }
+    Some(x)
+}
