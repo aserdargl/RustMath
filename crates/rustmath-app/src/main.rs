@@ -217,96 +217,78 @@ impl RustMathApp {
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let pal = StudioPalette::from_dark_mode(self.dark_mode);
         egui::TopBottomPanel::top("top_header")
             .frame(
                 egui::Frame::side_top_panel(&ctx.style())
-                    .inner_margin(egui::Margin::symmetric(10, 7)),
+                    .fill(pal.shell_bg)
+                    .stroke(Stroke::new(1.0, pal.panel_border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+
+                    // Brand mark
                     ui.label(
                         RichText::new("∑ RustMath")
                             .strong()
-                            .size(16.5)
-                            .color(if self.dark_mode {
-                                Color32::from_rgb(251, 191, 36)
-                            } else {
-                                Color32::from_rgb(180, 83, 9)
-                            }),
+                            .size(16.0)
+                            .color(pal.accent),
                     );
                     ui.separator();
 
-                    // Undo / Redo
-                    if ui
-                        .add_enabled(self.active_editor().can_undo(), egui::Button::new("↶"))
-                        .on_hover_text("Geri Al (Ctrl+Z)")
-                        .clicked()
-                    {
-                        self.active_editor_mut().undo();
-                        self.sync_raw_from_active(ctx);
-                    }
-                    if ui
-                        .add_enabled(self.active_editor().can_redo(), egui::Button::new("↷"))
-                        .on_hover_text("İleri Al (Ctrl+Y)")
-                        .clicked()
-                    {
-                        self.active_editor_mut().redo();
-                        self.sync_raw_from_active(ctx);
-                    }
-                    if ui.button("Temizle").clicked() {
-                        self.active_editor_mut().clear();
-                        self.sync_raw_from_active(ctx);
-                    }
-
                     // Preset Formula Gallery
-                    ui.menu_button("📚 Şablonlar ▾", |ui| {
+                    ui.menu_button(RichText::new("Şablonlar ▾").size(12.5).strong(), |ui| {
                         ui.set_min_width(280.0);
-                        for preset in formula_presets() {
-                            if ui
-                                .button(format!("[{}] {}", preset.category, preset.title))
-                                .clicked()
-                            {
-                                self.cells[self.active_cell].title = preset.title.to_string();
-                                self.active_editor_mut().set_latex(preset.latex);
-                                self.sync_raw_from_active(ctx);
-                                ui.close_menu();
+                        ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                            for preset in formula_presets() {
+                                if ui
+                                    .button(format!("[{}] {}", preset.category, preset.title))
+                                    .clicked()
+                                {
+                                    self.cells[self.active_cell].title = preset.title.to_string();
+                                    self.active_editor_mut().set_latex(preset.latex);
+                                    self.sync_raw_from_active(ctx);
+                                    ui.close_menu();
+                                }
                             }
-                        }
+                        });
                     });
 
-                    // Quick Word-style Matrix Grid Picker popup right in the header!
-                    ui.menu_button("⊞ Matris ▾", |ui| {
+                    // Word-style Matrix Grid Picker
+                    ui.menu_button(RichText::new("⊞ Matris ▾").size(12.5).strong(), |ui| {
                         self.render_matrix_grid_picker(ctx, ui, true);
                     });
 
-                    // Dynamic Matrix Controls when cursor is inside a matrix
+                    // Dynamic Matrix Controls (visible only when cursor is inside a matrix)
                     if self.active_editor().is_inside_matrix() {
                         ui.separator();
-                        if ui.button("+Satır").clicked() {
-                            self.active_editor_mut().matrix_add_row();
-                            self.sync_raw_from_active(ctx);
-                        }
-                        if ui.button("-Satır").clicked() {
-                            self.active_editor_mut().matrix_remove_row();
-                            self.sync_raw_from_active(ctx);
-                        }
-                        if ui.button("+Sütun").clicked() {
-                            self.active_editor_mut().matrix_add_col();
-                            self.sync_raw_from_active(ctx);
-                        }
-                        if ui.button("-Sütun").clicked() {
-                            self.active_editor_mut().matrix_remove_col();
-                            self.sync_raw_from_active(ctx);
+                        for (lbl, act) in [
+                            ("+Satır", 0u8),
+                            ("−Satır", 1),
+                            ("+Sütun", 2),
+                            ("−Sütun", 3),
+                        ] {
+                            if ui.small_button(lbl).clicked() {
+                                let _ = match act {
+                                    0 => self.active_editor_mut().matrix_add_row(),
+                                    1 => self.active_editor_mut().matrix_remove_row(),
+                                    2 => self.active_editor_mut().matrix_add_col(),
+                                    _ => self.active_editor_mut().matrix_remove_col(),
+                                };
+                                self.sync_raw_from_active(ctx);
+                            }
                         }
                     }
 
                     ui.separator();
 
-                    // Cross-App Output Format & Instant Copy (Word / VS Code / MATLAB / Excel / ...)
-                    ui.label(RichText::new("Hedef:").small().strong());
+                    // Cross-App Output Format & Instant Copy
+                    ui.label(RichText::new("Hedef:").size(12.0).color(pal.fg_muted));
                     egui::ComboBox::from_id_salt("target_lang_combo")
                         .selected_text(self.target_lang.display_name())
-                        .width(155.0)
+                        .width(156.0)
                         .show_ui(ui, |ui| {
                             for &lang in TargetLang::all_export_targets() {
                                 if ui
@@ -323,68 +305,120 @@ impl RustMathApp {
                             }
                         });
 
-                    if ui
-                        .button(
-                            RichText::new("📋 Kopyala (Ctrl+Enter)")
-                                .strong()
-                                .color(Color32::from_rgb(52, 211, 153)),
-                        )
-                        .on_hover_text(
-                            "Seçili hedef dil/formatta panoya kopyalar — Word, VS Code, Excel, MATLAB'a hemen Ctrl+V ile yapıştırabilirsiniz.",
-                        )
-                        .clicked()
+                    if definitions_accent_btn(
+                        ui,
+                        "Kopyala",
+                        "Seçili hedef formatta panoya kopyala (Ctrl+Enter)",
+                        false,
+                        68.0,
+                        25.0,
+                        &pal,
+                    )
+                    .clicked()
                     {
                         self.copy_in_target_format(ctx, true);
                     }
 
-                    ui.checkbox(&mut self.auto_copy, "Oto-Kopyala")
+                    ui.checkbox(&mut self.auto_copy, RichText::new("Oto").size(12.0))
                         .on_hover_text("Her değişiklikte seçili hedef formatı otomatik panoya yazar");
 
-                    // Right-aligned window controls (Always-on-Top, Mini Mode, Theme, SVG)
+                    // Right-aligned Export & Window Controls
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(if self.dark_mode { "☀" } else { "🌙" })
-                            .on_hover_text("Tema Değiştir")
-                            .clicked()
+                        ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+
+                        if definitions_control_btn(
+                            ui,
+                            if self.dark_mode { "☀" } else { "🌙" },
+                            "Açık / Koyu Tema",
+                            Vec2::new(28.0, 25.0),
+                            true,
+                            &pal,
+                        )
+                        .clicked()
                         {
                             self.dark_mode = !self.dark_mode;
                         }
 
                         let pin_btn = ui
-                            .selectable_label(self.always_on_top, "📌 Üstte")
-                            .on_hover_text("Pencereyi Word / VS Code / tarayıcı üzerinde sabit tut");
+                            .selectable_label(self.always_on_top, RichText::new("📌").size(13.0))
+                            .on_hover_text("Pencereyi her zaman üstte tut");
                         if pin_btn.clicked() {
                             self.toggle_always_on_top(ctx);
                         }
 
                         let mini_btn = ui
-                            .selectable_label(self.mini_mode, "⚡ Mini Mod")
-                            .on_hover_text("Başka programların üstünde küçük yüzen denklem giriş çubuğu");
+                            .selectable_label(self.mini_mode, RichText::new("⚡ Mini").size(12.0))
+                            .on_hover_text("Küçük yüzen denklem çubuğu modu");
                         if mini_btn.clicked() {
                             self.toggle_mini_mode(ctx);
                         }
 
                         if !self.mini_mode {
-                            if ui.button("💾 SVG").on_hover_text("equation.svg kaydet").clicked() {
-                                let layout = layout_math(
-                                    &self.active_editor().root,
-                                    &DefaultMetrics,
-                                    36.0,
-                                    None,
-                                    false,
-                                );
-                                let svg = render_svg(&layout, "#111827", Some("#ffffff"), 16.0);
-                                match std::fs::write("equation.svg", &svg) {
-                                    Ok(()) => self.set_status(ctx, "equation.svg kaydedildi!"),
-                                    Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                            ui.menu_button(RichText::new("Dışa Aktar ▾").size(12.0), |ui| {
+                                ui.set_min_width(190.0);
+                                let ot = rustmath_layout::OpenTypeMathFont::from_embedded_or_system();
+                                let root_clone = self.active_editor().root.clone();
+                                let make_layout = || {
+                                    if let Some(ref f) = ot {
+                                        layout_math(&root_clone, f, 36.0, None, false)
+                                    } else {
+                                        layout_math(&root_clone, &DefaultMetrics, 36.0, None, false)
+                                    }
+                                };
+                                if ui.button("Vektör SVG (equation.svg)").clicked() {
+                                    let layout = make_layout();
+                                    let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
+                                    opts.bg_color = Some("#ffffff".to_string());
+                                    let svg = rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg;
+                                    match std::fs::write("equation.svg", &svg) {
+                                        Ok(()) => self.set_status(ctx, "equation.svg (vektör) kaydedildi!"),
+                                        Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                    }
+                                    ui.close_menu();
                                 }
-                            }
-                            ui.add(
-                                egui::Slider::new(&mut self.zoom, 0.7..=2.0)
-                                    .show_value(false)
-                                    .max_decimals(1),
-                            )
-                            .on_hover_text("Yazı Boyutu Yakınlaştır");
+                                if ui.button("Şeffaf PNG 300 DPI (equation.png)").clicked() {
+                                    let layout = make_layout();
+                                    match rustmath_layout::render_png(&layout, ot.as_ref(), "#111827", None, 16.0, 300.0) {
+                                        Ok(bytes) => match std::fs::write("equation.png", bytes) {
+                                            Ok(()) => self.set_status(ctx, "equation.png (300 DPI) kaydedildi!"),
+                                            Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                        },
+                                        Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                    }
+                                    ui.close_menu();
+                                }
+                                if ui.button("Vektör PDF (equation.pdf)").clicked() {
+                                    let layout = make_layout();
+                                    let ltx = to_latex(&self.active_editor().root);
+                                    match rustmath_layout::render_pdf_with_actual_text(
+                                        &layout,
+                                        ot.as_ref(),
+                                        "#111827",
+                                        Some("#ffffff"),
+                                        16.0,
+                                        Some(&ltx),
+                                    ) {
+                                        Ok(bytes) => match std::fs::write("equation.pdf", bytes) {
+                                            Ok(()) => self.set_status(ctx, "equation.pdf kaydedildi!"),
+                                            Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                        },
+                                        Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                    }
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Lean 4 Teorem (theorem.lean)").clicked() {
+                                    let thm = rustmath_core::generate_lean4_theorem(
+                                        &self.active_editor().root,
+                                        "rustmath_thm",
+                                    );
+                                    match std::fs::write("theorem.lean", thm) {
+                                        Ok(()) => self.set_status(ctx, "theorem.lean kaydedildi!"),
+                                        Err(e) => self.set_status(ctx, format!("Hata: {}", e)),
+                                    }
+                                    ui.close_menu();
+                                }
+                            });
                         }
                     });
                 });
@@ -837,39 +871,31 @@ impl RustMathApp {
         if self.mini_mode {
             return;
         }
+        let pal = StudioPalette::from_dark_mode(self.dark_mode);
         egui::SidePanel::right("studio_inspector")
-            .default_width(430.0)
+            .default_width(420.0)
             .min_width(350.0)
             .resizable(true)
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .fill(pal.shell_bg)
+                    .stroke(Stroke::new(1.0, pal.panel_border))
+                    .inner_margin(egui::Margin::symmetric(12, 10)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(
-                        &mut self.inspector_tab,
-                        InspectorTab::CodeGen,
-                        "💻 Bilgisayar Dili",
-                    );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    ui.selectable_value(&mut self.inspector_tab, InspectorTab::CodeGen, "Kod");
                     ui.selectable_value(
                         &mut self.inspector_tab,
                         InspectorTab::CasAndGraph,
-                        "🧮 CAS & Grafik",
+                        "CAS & Grafik",
                     );
-                    ui.selectable_value(
-                        &mut self.inspector_tab,
-                        InspectorTab::Worksheet,
-                        "📓 Hesap Sayfası",
-                    );
-                    ui.selectable_value(
-                        &mut self.inspector_tab,
-                        InspectorTab::Formats,
-                        "⇄ Yayın / Word",
-                    );
-                    ui.selectable_value(
-                        &mut self.inspector_tab,
-                        InspectorTab::AstInspector,
-                        "🌳 AST",
-                    );
+                    ui.selectable_value(&mut self.inspector_tab, InspectorTab::Worksheet, "Sayfa");
+                    ui.selectable_value(&mut self.inspector_tab, InspectorTab::Formats, "Yayın");
+                    ui.selectable_value(&mut self.inspector_tab, InspectorTab::AstInspector, "AST");
                 });
+                ui.add_space(4.0);
                 ui.separator();
                 self.inspector_text_focused = false;
 
@@ -1576,6 +1602,16 @@ impl RustMathApp {
             ui.add_space(8.0);
         };
 
+        let lean_thm = rustmath_core::generate_lean4_theorem(
+            &self.active_editor().root,
+            "rustmath_thm",
+        );
+        copy_block(
+            "Lean 4 / Mathlib Teorem",
+            "Doğrudan Lean 4 derleyicisine yapıştırılabilir kanıt şablonu",
+            lean_thm,
+            4,
+        );
         copy_block(
             "Microsoft Word (Native OMML)",
             "Word .docx / Office Math XML biçimi",
@@ -1646,8 +1682,9 @@ impl eframe::App for RustMathApp {
                             .small()
                             .color(pal.accent),
                     );
-                    let preview = if live_output.len() > 110 {
-                        format!("{}…", &live_output[..110])
+                    let preview = if live_output.chars().count() > 100 {
+                        let truncated: String = live_output.chars().take(100).collect();
+                        format!("{}…", truncated)
                     } else {
                         live_output
                     };
@@ -1692,7 +1729,7 @@ impl eframe::App for RustMathApp {
             .frame(
                 egui::Frame::central_panel(&ctx.style())
                     .fill(pal.shell_bg)
-                    .inner_margin(egui::Margin::symmetric(12, 10)),
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ctx, |ui| {
                 let theme = CanvasTheme::from_dark_mode(self.dark_mode);
@@ -1830,11 +1867,22 @@ impl eframe::App for RustMathApp {
                                     title_focused = true;
                                 }
 
-                                // Live numeric result badge
+                                // Live numeric & exact rational result badge
                                 let rep = analyze_mathlist(
                                     &self.cells[idx].editor.root,
                                     &self.variables,
                                 );
+                                let exact_rat = rep.expr.as_ref().and_then(|ex| {
+                                    let rvars: HashMap<String, rustmath_core::Rational> = self
+                                        .variables
+                                        .iter()
+                                        .filter_map(|(k, &v)| {
+                                            rustmath_core::Rational::from_f64_exact(v)
+                                                .map(|r| (k.clone(), r))
+                                        })
+                                        .collect();
+                                    rustmath_core::eval_exact_rational(ex, &rvars)
+                                });
                                 if let Some(det) = rep.matrix_determinant {
                                     ui.label(
                                         RichText::new(format!("det = {}", format_result(det)))
@@ -1842,6 +1890,18 @@ impl eframe::App for RustMathApp {
                                             .small()
                                             .strong()
                                             .color(Color32::from_rgb(22, 101, 52)),
+                                    );
+                                } else if let Some(rat) = exact_rat.filter(|r| !r.is_integer()) {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "= {}  ({})",
+                                            rat,
+                                            format_result(rat.to_f64())
+                                        ))
+                                        .monospace()
+                                        .small()
+                                        .strong()
+                                        .color(Color32::from_rgb(22, 101, 52)),
                                     );
                                 } else if let Some(v) = rep.numeric_value {
                                     ui.label(
