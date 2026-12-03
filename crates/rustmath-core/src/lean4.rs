@@ -1,10 +1,15 @@
 use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
 
 use crate::ast::{
     BigOpKind, DelimiterKind, FractionKind, MathList, MatrixKind, Node, StyleKind, SymbolClass,
 };
 use crate::export::to_unicode_plain;
 use crate::parser::parse_latex;
+use crate::steps::SolutionStep;
 
 /// Translate a RustMath `MathList` AST into idiomatic **Lean 4 / Mathlib** expression syntax.
 ///
@@ -640,6 +645,134 @@ fn convert_sqrt_parens(s: &str) -> String {
         } else {
             break;
         }
+    }
+    out
+}
+
+/// Result of running a live Lean 4 compiler check (`lean --stdin`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lean4VerifyResult {
+    /// Whether a `lean` binary was found on `PATH`.
+    pub available: bool,
+    /// `true` if Lean 4 exited with status 0 and zero errors (and no `sorry` warnings).
+    pub verified: bool,
+    /// Parsed compiler messages / goal states / errors.
+    pub messages: Vec<String>,
+    /// Combined raw stdout + stderr from Lean 4.
+    pub raw_output: String,
+}
+
+/// Verify a Lean 4 snippet by piping it into `lean --stdin` if Lean 4 is installed on the system.
+/// Never panics if Lean 4 is missing — returns `available: false` with a clear hint.
+pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
+    let child_res = Command::new("lean")
+        .arg("--stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+
+    let mut child = match child_res {
+        Ok(c) => c,
+        Err(_) => {
+            return Lean4VerifyResult {
+                available: false,
+                verified: false,
+                messages: vec![
+                    "Sistemde `lean` derleyicisi bulunamadı. Lean 4 kurmak için: https://lean-lang.org/lean4/doc/setup.html (elan)".into(),
+                ],
+                raw_output: String::new(),
+            };
+        }
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(lean_code.as_bytes());
+    }
+
+    match child.wait_with_output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let raw = format!("{}{}", stdout, stderr).trim().to_string();
+            let messages: Vec<String> = raw
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            let has_sorry_warn = raw.contains("declaration uses 'sorry'");
+            Lean4VerifyResult {
+                available: true,
+                verified: output.status.success() && !has_sorry_warn,
+                messages,
+                raw_output: raw,
+            }
+        }
+        Err(e) => Lean4VerifyResult {
+            available: true,
+            verified: false,
+            messages: vec![format!("Lean 4 çalıştırma hatası: {}", e)],
+            raw_output: String::new(),
+        },
+    }
+}
+
+/// Convert a RustMath step-by-step CAS solution trace (`&[SolutionStep]`) into a
+/// **Lean 4 / Mathlib `calc` proof chain** connecting the initial expression to the final result.
+pub fn steps_to_lean4_calc(steps: &[SolutionStep], theorem_name: &str) -> String {
+    let exprs: Vec<String> = steps
+        .iter()
+        .map(|s| to_lean4(&parse_latex(&s.latex)))
+        .filter(|e| !e.is_empty())
+        .collect();
+
+    if exprs.is_empty() {
+        return String::new();
+    }
+
+    let mut vars = BTreeSet::new();
+    for s in steps {
+        collect_free_vars(&parse_latex(&s.latex), &mut vars);
+    }
+
+    let safe_name: String = theorem_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    let thm_name = if safe_name.is_empty() {
+        "rustmath_calc".to_string()
+    } else {
+        safe_name
+    };
+    let binders = if vars.is_empty() {
+        String::new()
+    } else {
+        let v: Vec<String> = vars.into_iter().collect();
+        format!(" ({} : ℝ)", v.join(" "))
+    };
+
+    let first = &exprs[0];
+    let last = exprs.last().unwrap();
+    let mut out = format!(
+        "import Mathlib\n\nopen Real\n\ntheorem {}{} :\n    {} = {} := by\n  calc\n    {}",
+        thm_name, binders, first, last, first
+    );
+
+    if exprs.len() == 1 {
+        out.push_str("\n      = ");
+        out.push_str(last);
+        out.push_str(" := rfl\n");
+    } else {
+        for next in &exprs[1..] {
+            let tactic = if next.contains('/') || first.contains('/') {
+                "field_simp; ring"
+            } else {
+                "ring"
+            };
+            out.push_str(&format!("\n    _ = {} := by {}", next, tactic));
+        }
+        out.push('\n');
     }
     out
 }

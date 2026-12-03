@@ -5,13 +5,13 @@ use rustmath_core::{
     analyze_mathlist, diagnose_latex, differentiate, differentiate_steps, eval_complex,
     eval_quantity, expr_to_latex, generate_code, generate_lean4_theorem, gradient,
     gradient_to_latex, parse_auto, parse_lean4, simplify, simplify_steps, solve_equation_steps,
-    symbolic_integrate, symbolic_limit, taylor_series, to_clipboard_html_mathml, to_latex, to_omml,
-    to_speech_en, to_speech_tr, Complex, LimitPoint, MathWorksheet, Matrix, Node, Quantity,
-    TargetLang,
+    steps_to_lean4_calc, symbolic_integrate, symbolic_limit, taylor_series,
+    to_clipboard_html_mathml, to_latex, to_omml, to_speech_en, to_speech_tr, verify_lean4_code,
+    Complex, LimitPoint, MathWorksheet, Matrix, Node, Quantity, TargetLang,
 };
 use rustmath_layout::{
-    layout_math, render_pdf, render_png, render_svg, render_svg_with_font, DefaultMetrics,
-    OpenTypeMathFont, SvgRenderOptions,
+    layout_math, render_markdown_math_html, render_pdf, render_png, render_svg,
+    render_svg_with_font, DefaultMetrics, DocRenderOptions, OpenTypeMathFont, SvgRenderOptions,
 };
 
 fn print_usage() {
@@ -437,6 +437,33 @@ fn main() {
         }
         "lean4-theorem" | "lean-thm" => {
             println!("{}", generate_lean4_theorem(&ast, "rustmath_thm"));
+        }
+        "lean4-verify" | "lean-verify" => {
+            let thm = generate_lean4_theorem(&ast, "rustmath_thm");
+            let res = verify_lean4_code(&thm);
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "lean4-calc" | "lean-calc" => {
+            if let Ok(expr) = rustmath_core::mathlist_to_expr(&ast) {
+                let sol = simplify_steps(&expr);
+                println!("{}", steps_to_lean4_calc(&sol.steps, "rustmath_calc"));
+            } else {
+                eprintln!("Hata: İfade cebirsel olarak ayrıştırılamadı.");
+                std::process::exit(2);
+            }
+        }
+        "doc-html" | "markdown-html" => {
+            let opts = DocRenderOptions::default();
+            let html = render_markdown_math_html(&input, &opts);
+            if let Some(ref p) = out_path {
+                if let Err(e) = std::fs::write(p, html) {
+                    eprintln!("HTML dosyası yazılamadı ({}): {}", p, e);
+                    std::process::exit(2);
+                }
+                eprintln!("HTML belge kaydedildi: {}", p);
+            } else {
+                println!("{}", html);
+            }
         }
         "from-lean4" | "lean4-to-latex" => {
             let lean_ast = parse_lean4(&input);

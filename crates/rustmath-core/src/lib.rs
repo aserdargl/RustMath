@@ -40,7 +40,10 @@ pub use export::{
     extract_row_tag, strip_tag_nodes, to_asciimath, to_clipboard_html_mathml, to_latex, to_mathml,
     to_omml, to_typst, to_unicode_plain,
 };
-pub use lean4::{generate_lean4_theorem, parse_lean4, to_lean4};
+pub use lean4::{
+    generate_lean4_theorem, parse_lean4, steps_to_lean4_calc, to_lean4, verify_lean4_code,
+    Lean4VerifyResult,
+};
 pub use linalg::{Matrix, MatrixAnalysis};
 pub use parser::{
     expand_latex_macros, parse_auto, parse_datenburg_formula, parse_latex,

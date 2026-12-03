@@ -1910,6 +1910,44 @@ impl eframe::App for RustMathApp {
 
                             ui.add_space(6.0);
 
+                            // Live LaTeX diagnostics strip (with 1-click suggestion fix)
+                            let live_diags = rustmath_core::diagnose_latex(&self.raw_latex_buf);
+                            if let Some(first_diag) = live_diags.first() {
+                                let is_err = first_diag.severity
+                                    == rustmath_core::DiagnosticSeverity::Error;
+                                let col = if is_err {
+                                    Color32::from_rgb(220, 38, 38)
+                                } else {
+                                    Color32::from_rgb(180, 83, 9)
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            if is_err { "⚠" } else { "ℹ" },
+                                            first_diag.message
+                                        ))
+                                        .size(11.5)
+                                        .color(col),
+                                    );
+                                    if let Some(ref sug) = first_diag.suggestion {
+                                        if sug.starts_with('\\')
+                                            && first_diag.start < first_diag.end
+                                            && first_diag.end <= self.raw_latex_buf.len()
+                                            && ui.small_button(format!("Düzelt → {}", sug)).clicked()
+                                        {
+                                            self.raw_latex_buf.replace_range(
+                                                first_diag.start..first_diag.end,
+                                                sug,
+                                            );
+                                            let parsed = rustmath_core::parse_auto(&self.raw_latex_buf);
+                                            self.active_editor_mut().root = parsed;
+                                            active_modified = true;
+                                        }
+                                    }
+                                });
+                            }
+
                             // --- ZONE 3: Compact Definitions Control Strip directly below Equation Box ---
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);

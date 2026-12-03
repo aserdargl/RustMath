@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod display;
+pub mod doc;
 pub mod layout;
 pub mod metrics;
 pub mod opentype_math;
@@ -9,6 +10,7 @@ pub mod svg;
 
 pub use cache::{BatchSvgRequest, CachedFormulaSvg, SvgCacheStats, SvgRenderCache};
 pub use display::{DrawItem, LayoutResult, SlotHitBox};
+pub use doc::{render_markdown_math_html, DocRenderOptions};
 pub use layout::{layout_math, layout_math_styled, layout_math_with_aliases, layout_math_wrapped};
 pub use metrics::{
     resolve_atom_classes, script_size, script_size_with_constants, tex_inter_atom_space, AtomClass,
@@ -475,5 +477,42 @@ mod tests {
         let lean_layout = layout_math(&from_lean, &DefaultMetrics, 28.0, None, false);
         assert!(lean_layout.width > 80.0);
         assert!(lean_layout.total_height() > 30.0);
+    }
+
+    #[test]
+    fn markdown_math_doc_compiler_and_lean4_calc_proof() {
+        use rustmath_core::{simplify_steps, steps_to_lean4_calc, verify_lean4_code};
+
+        // 1. Markdown + Inline/Display Math + `\label`/`\eqref` -> Zero-JS HTML5 report
+        let md = r#"# Hareket Denklemleri
+
+Sabit ivmeli hareket için hız $v(t) = v_0 + at$ olup, konum \eqref{eq:pos} ile verilir:
+
+$$
+x(t) = x_0 + v_0 t + \frac{1}{2} a t^2 \label{eq:pos}
+$$
+
+Burada $a = \SI{9.81}{\m/\s^2}$ yerçekimi ivmesidir.
+"#;
+        let html = render_markdown_math_html(md, &DocRenderOptions::default());
+        assert!(html.contains("<h1>Hareket Denklemleri</h1>"));
+        assert!(html.contains("id=\"eq-1\""));
+        assert!(html.contains("<span class=\"eq-num\">(1)</span>"));
+        assert!(html.contains("href=\"#eq-1\">(1)</a>"));
+        assert!(html.contains("<svg "));
+
+        // 2. CAS simplify steps -> Lean 4 `calc` proof chain
+        let ast = parse_latex("x + x + 0");
+        let expr = rustmath_core::mathlist_to_expr(&ast).unwrap();
+        let sol = simplify_steps(&expr);
+        let calc = steps_to_lean4_calc(&sol.steps, "add_self_zero");
+        assert!(calc.contains("theorem add_self_zero"));
+        assert!(calc.contains("calc"));
+
+        // 3. Live Lean 4 verifier never panics whether `lean` is installed or not
+        let verify_res = verify_lean4_code("theorem t : 1 + 1 = 2 := rfl");
+        if !verify_res.available {
+            assert!(!verify_res.messages.is_empty());
+        }
     }
 }

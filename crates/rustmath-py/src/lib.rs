@@ -1310,6 +1310,118 @@ fn sample_surface_json(
     serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+#[pyfunction]
+#[pyo3(signature = (text, font_size = 28.0, fg = "currentColor", bg = None, padding = 6.0))]
+fn formula_to_vector_svg(
+    text: &str,
+    font_size: f32,
+    fg: &str,
+    bg: Option<&str>,
+    padding: f32,
+) -> String {
+    let ast = parse_auto(text);
+    let ot = OpenTypeMathFont::from_embedded_or_system();
+    let layout = if let Some(ref f) = ot {
+        layout_math_with_aliases(&ast, f, font_size, None, false, &[])
+    } else {
+        layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
+    };
+    let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
+    opts.fg_color = fg.to_string();
+    opts.bg_color = bg.map(str::to_string);
+    opts.padding = padding;
+    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, font_size = 24.0, max_width = 320.0, fg = "currentColor"))]
+fn formula_to_wrapped_svg(text: &str, font_size: f32, max_width: f32, fg: &str) -> String {
+    let ast = parse_auto(text);
+    let ot = OpenTypeMathFont::from_embedded_or_system();
+    let layout = if let Some(ref f) = ot {
+        rustmath_layout::layout_math_wrapped(
+            &ast,
+            f,
+            font_size,
+            rustmath_layout::MathStyle::Display,
+            max_width,
+            None,
+            false,
+            &[],
+        )
+    } else {
+        rustmath_layout::layout_math_wrapped(
+            &ast,
+            &DefaultMetrics,
+            font_size,
+            rustmath_layout::MathStyle::Display,
+            max_width,
+            None,
+            false,
+            &[],
+        )
+    };
+    let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
+    opts.fg_color = fg.to_string();
+    opts.padding = 6.0;
+    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+}
+
+#[pyfunction]
+#[pyo3(signature = (markdown, title = "RustMath Document", vector_paths = true, number_equations = true))]
+fn render_doc_html(
+    markdown: &str,
+    title: &str,
+    vector_paths: bool,
+    number_equations: bool,
+) -> String {
+    let opts = rustmath_layout::DocRenderOptions {
+        title: title.to_string(),
+        vector_paths,
+        number_equations,
+        ..rustmath_layout::DocRenderOptions::default()
+    };
+    rustmath_layout::render_markdown_math_html(markdown, &opts)
+}
+
+#[pyfunction]
+fn formula_to_lean4(text: &str) -> String {
+    rustmath_core::to_lean4(&parse_auto(text))
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, theorem_name = "rustmath_thm"))]
+fn formula_to_lean4_theorem(text: &str, theorem_name: &str) -> String {
+    rustmath_core::generate_lean4_theorem(&parse_auto(text), theorem_name)
+}
+
+#[pyfunction]
+fn lean4_to_latex(lean_code: &str) -> String {
+    rustmath_core::to_latex(&rustmath_core::parse_lean4(lean_code))
+}
+
+#[pyfunction]
+fn verify_lean4_json(lean_code: &str) -> PyResult<String> {
+    let res = rustmath_core::verify_lean4_code(lean_code);
+    serde_json::to_string(&res).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+fn formula_to_speech_tr(text: &str) -> String {
+    rustmath_core::to_speech_tr(&parse_auto(text))
+}
+
+#[pyfunction]
+fn formula_to_speech_en(text: &str) -> String {
+    rustmath_core::to_speech_en(&parse_auto(text))
+}
+
+#[pyfunction]
+fn diagnose_formula_json(text: &str) -> PyResult<String> {
+    let diags = rustmath_core::diagnose_latex(text);
+    serde_json::to_string(&diags).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 #[pymodule]
 fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMathEditor>()?;
@@ -1327,7 +1439,17 @@ fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(latex_to_datenburg, m)?)?;
     m.add_function(wrap_pyfunction!(datenburg_to_latex, m)?)?;
     m.add_function(wrap_pyfunction!(formula_to_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_vector_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_wrapped_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(render_doc_html, m)?)?;
     m.add_function(wrap_pyfunction!(render_inline_svg_json, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_lean4, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_lean4_theorem, m)?)?;
+    m.add_function(wrap_pyfunction!(lean4_to_latex, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_lean4_json, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_speech_tr, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_speech_en, m)?)?;
+    m.add_function(wrap_pyfunction!(diagnose_formula_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curve_xy, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curve_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curves_batch_json, m)?)?;
