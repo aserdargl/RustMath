@@ -20,6 +20,52 @@ pub fn render_png(
     dpi: f32,
 ) -> Result<Vec<u8>, String> {
     let scale = (dpi / 96.0).clamp(0.5, 10.0);
+    let pixmap = render_pixmap(layout, font, fg_hex, bg_hex, padding, scale)?;
+    pixmap
+        .encode_png()
+        .map_err(|e| format!("PNG kodlama hatası: {}", e))
+}
+
+/// Render a `LayoutResult` directly into unpremultiplied RGBA8 pixels `(width, height, rgba_bytes)`
+/// at `scale` (e.g. `pixels_per_point` for HiDPI GPU textures in egui/WebGPU without PNG overhead).
+pub fn render_rgba(
+    layout: &LayoutResult,
+    font: Option<&OpenTypeMathFont>,
+    fg_hex: &str,
+    bg_hex: Option<&str>,
+    padding: f32,
+    scale: f32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let pixmap = render_pixmap(layout, font, fg_hex, bg_hex, padding, scale.clamp(0.5, 10.0))?;
+    let w = pixmap.width();
+    let h = pixmap.height();
+    // Convert premultiplied RGBA -> straight RGBA8 for standard GPU/egui texture uploads
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for p in pixmap.pixels() {
+        let a = p.alpha();
+        if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            out.extend_from_slice(&[p.red(), p.green(), p.blue(), 255]);
+        } else {
+            let af = a as f32 / 255.0;
+            out.push(((p.red() as f32 / af).round().clamp(0.0, 255.0)) as u8);
+            out.push(((p.green() as f32 / af).round().clamp(0.0, 255.0)) as u8);
+            out.push(((p.blue() as f32 / af).round().clamp(0.0, 255.0)) as u8);
+            out.push(a);
+        }
+    }
+    Ok((w, h, out))
+}
+
+fn render_pixmap(
+    layout: &LayoutResult,
+    font: Option<&OpenTypeMathFont>,
+    fg_hex: &str,
+    bg_hex: Option<&str>,
+    padding: f32,
+    scale: f32,
+) -> Result<Pixmap, String> {
     let logical_w = (layout.width + padding * 2.0).max(20.0);
     let logical_h = (layout.total_height() + padding * 2.0).max(20.0);
 
@@ -34,7 +80,7 @@ pub fn render_png(
     }
 
     let auto_font = if font.is_none() {
-        OpenTypeMathFont::load_system_math_font()
+        OpenTypeMathFont::from_embedded_or_system()
     } else {
         None
     };
@@ -200,9 +246,7 @@ pub fn render_png(
         }
     }
 
-    pixmap
-        .encode_png()
-        .map_err(|e| format!("PNG kodlama hatası: {}", e))
+    Ok(pixmap)
 }
 
 struct SkiaOutlineBuilder(PathBuilder);

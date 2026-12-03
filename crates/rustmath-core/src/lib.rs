@@ -4,12 +4,14 @@ pub mod cas;
 pub mod codegen;
 pub mod complex;
 pub mod cursor;
+pub mod diagnostics;
 pub mod editor;
 pub mod export;
 pub mod linalg;
 pub mod parser;
 pub mod plot3d;
 pub mod plot_eval;
+pub mod speech;
 pub mod steps;
 pub mod symbols;
 pub mod units;
@@ -31,6 +33,7 @@ pub use cas::{
 pub use codegen::{generate_code, normalize_ident, try_generate_code, TargetLang};
 pub use complex::{eval_complex, Complex};
 pub use cursor::{Cursor, Path, PathStep, Selection};
+pub use diagnostics::{diagnose_latex, DiagnosticSeverity, FormulaDiagnostic};
 pub use editor::{CommandInput, FormulaCompletion, MathEditor, SuggestionItem};
 pub use export::{
     extract_row_tag, strip_tag_nodes, to_asciimath, to_clipboard_html_mathml, to_latex, to_mathml,
@@ -49,6 +52,7 @@ pub use plot_eval::{
     sample_plot_curve, sample_plot_curves_batch, BatchPlotRequest, DiscontinuityKind,
     PlotCurveData, PlotDiscontinuity, PlotSampler,
 };
+pub use speech::{list_to_speech, to_speech_en, to_speech_tr, SpeechLang};
 pub use steps::{
     differentiate_steps, simplify_steps, solve_equation_steps, SolutionStep, StepSolution,
 };

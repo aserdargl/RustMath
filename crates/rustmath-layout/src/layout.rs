@@ -1285,6 +1285,8 @@ fn layout_node<M: FontMetrics>(
 
             let cell_style = if *kind == MatrixKind::Substack {
                 style.cramp()
+            } else if *kind == MatrixKind::SmallMatrix {
+                MathStyle::Script
             } else if kind.is_multiline_env() {
                 style
             } else {
@@ -1348,7 +1350,7 @@ fn layout_node<M: FontMetrics>(
                 }
             };
 
-            let row_gap = if *kind == MatrixKind::Substack {
+            let row_gap = if *kind == MatrixKind::Substack || *kind == MatrixKind::SmallMatrix {
                 size * 0.14
             } else if kind.is_multiline_env() || *kind == MatrixKind::Cases {
                 size * 0.42
@@ -1466,6 +1468,27 @@ fn layout_node<M: FontMetrics>(
             if !right_items.is_empty() {
                 shift_items(&mut right_items, lw + content_w + size * 0.08, 0.0);
                 b.items.extend(right_items);
+            }
+
+            // Augmented matrix (`\begin{array}{cc|c}`): draw vertical divider before the last column
+            if *kind == MatrixKind::Augmented && ncols >= 2 {
+                let mut bar_x = lw;
+                for c in 0..(ncols - 1) {
+                    bar_x += col_widths[c];
+                    if c + 1 < ncols - 1 {
+                        bar_x += col_gap_for(c);
+                    } else {
+                        bar_x += col_gap_for(c) * 0.5;
+                    }
+                }
+                let sw = (size * mc.fraction_rule_thickness).max(1.0);
+                b.items.push(DrawItem::Rule {
+                    x: bar_x - sw * 0.5,
+                    y: -total_asc + pad_y * 0.5,
+                    w: sw,
+                    h: (total_h - pad_y).max(size),
+                    color: ctx.color_override.clone(),
+                });
             }
             b
         }
@@ -1766,6 +1789,164 @@ fn layout_node<M: FontMetrics>(
                     // Reserve exact geometry without emitting any visible draw primitives
                     return LayoutBox::new(inner.width, inner.ascent, inner.descent);
                 }
+                StyleKind::Space(mu) => {
+                    let w = (*mu as f32 / 18.0) * size;
+                    return LayoutBox::new(w, size * 0.72, size * 0.22);
+                }
+                StyleKind::CustomDelim(left_ch, right_ch) => {
+                    let inner = layout_list(
+                        body,
+                        &parent_path.with_step(node_idx, SlotId::Body),
+                        style,
+                        ctx,
+                    );
+                    let pad_y = size * 0.06;
+                    let half_span = (inner.ascent - axis)
+                        .max(inner.descent + axis)
+                        .max(size * 0.52)
+                        + pad_y;
+                    let asc = (axis + half_span).max(inner.ascent + pad_y);
+                    let desc = (half_span - axis).max(inner.descent + pad_y);
+                    let h = asc + desc;
+
+                    let (lw, left_items) = if let Some(lk) = delim_char_to_kind(*left_ch) {
+                        build_stretchy_delimiter(
+                            ctx.metrics,
+                            lk,
+                            true,
+                            0.0,
+                            -asc,
+                            h,
+                            size,
+                            ctx.color_override.clone(),
+                        )
+                    } else {
+                        (0.0, Vec::new())
+                    };
+                    let (rw, mut right_items) = if let Some(rk) = delim_char_to_kind(*right_ch) {
+                        build_stretchy_delimiter(
+                            ctx.metrics,
+                            rk,
+                            false,
+                            0.0,
+                            -asc,
+                            h,
+                            size,
+                            ctx.color_override.clone(),
+                        )
+                    } else {
+                        (0.0, Vec::new())
+                    };
+                    let lpad = if lw > 0.0 { size * 0.05 } else { 0.0 };
+                    let rpad = if rw > 0.0 { size * 0.05 } else { 0.0 };
+                    let total_w = lw + lpad + inner.width + rpad + rw;
+                    let mut b = LayoutBox::new(total_w, asc, desc);
+                    b.items.extend(left_items);
+                    let inner_w = inner.width;
+                    b.merge(inner, lw + lpad, 0.0);
+                    if !right_items.is_empty() {
+                        shift_items(&mut right_items, lw + lpad + inner_w + rpad, 0.0);
+                        b.items.extend(right_items);
+                    }
+                    return b;
+                }
+                StyleKind::SizedDelim(level, ch) => {
+                    let factor = match level {
+                        1 => 1.25,
+                        2 => 1.65,
+                        3 => 2.10,
+                        _ => 2.55,
+                    };
+                    let h = size * factor;
+                    let asc = h * 0.5 + axis;
+                    let desc = h * 0.5 - axis;
+                    let is_left = matches!(ch, '(' | '[' | '{' | '⟨' | '⌊' | '⌈');
+                    if let Some(dk) = delim_char_to_kind(*ch) {
+                        let (w, items) = build_stretchy_delimiter(
+                            ctx.metrics,
+                            dk,
+                            is_left,
+                            0.0,
+                            -asc,
+                            h,
+                            size,
+                            ctx.color_override.clone(),
+                        );
+                        let mut b = LayoutBox::new(w, asc, desc);
+                        b.items.extend(items);
+                        return b;
+                    }
+                    return LayoutBox::new(size * 0.3, asc, desc);
+                }
+                StyleKind::MiddleDelim(ch) => {
+                    let h = size * 1.55;
+                    let asc = h * 0.5 + axis;
+                    let desc = h * 0.5 - axis;
+                    let pad = size * 0.14;
+                    let dk = delim_char_to_kind(*ch).unwrap_or(DelimiterKind::Abs);
+                    let (w, mut items) = build_stretchy_delimiter(
+                        ctx.metrics,
+                        dk,
+                        true,
+                        0.0,
+                        -asc,
+                        h,
+                        size,
+                        ctx.color_override.clone(),
+                    );
+                    shift_items(&mut items, pad, 0.0);
+                    let mut b = LayoutBox::new(w + pad * 2.0, asc, desc);
+                    b.items.extend(items);
+                    return b;
+                }
+                StyleKind::Overset(top_list) => {
+                    let base_box = layout_list(
+                        body,
+                        &parent_path.with_step(node_idx, SlotId::Body),
+                        style,
+                        ctx,
+                    );
+                    let top_box = layout_list(
+                        top_list,
+                        &parent_path.with_step(node_idx, SlotId::Upper),
+                        style.superscript(),
+                        ctx,
+                    );
+                    let col_w = base_box.width.max(top_box.width);
+                    let gap = size * mc.upper_limit_gap_min;
+                    let top_dy = -(base_box.ascent + gap + top_box.descent);
+                    let total_asc = -top_dy + top_box.ascent;
+                    let mut b = LayoutBox::new(col_w, total_asc, base_box.descent);
+                    let bx = (col_w - base_box.width) * 0.5;
+                    let tx = (col_w - top_box.width) * 0.5;
+                    b.merge(base_box, bx, 0.0);
+                    b.merge(top_box, tx, top_dy);
+                    return b;
+                }
+                StyleKind::Underset(bot_list) => {
+                    let base_box = layout_list(
+                        body,
+                        &parent_path.with_step(node_idx, SlotId::Body),
+                        style,
+                        ctx,
+                    );
+                    let bot_box = layout_list(
+                        bot_list,
+                        &parent_path.with_step(node_idx, SlotId::Lower),
+                        style.subscript(),
+                        ctx,
+                    );
+                    let col_w = base_box.width.max(bot_box.width);
+                    let gap = size * mc.lower_limit_gap_min;
+                    let bot_dy = base_box.descent + gap + bot_box.ascent;
+                    let total_desc = bot_dy + bot_box.descent;
+                    let mut b = LayoutBox::new(col_w, base_box.ascent, total_desc);
+                    let bx = (col_w - base_box.width) * 0.5;
+                    let lx = (col_w - bot_box.width) * 0.5;
+                    b.merge(base_box, bx, 0.0);
+                    b.merge(bot_box, lx, bot_dy);
+                    return b;
+                }
                 _ => {}
             }
             let mut child_ctx = ctx.clone_ctx();
@@ -1782,6 +1963,12 @@ fn layout_node<M: FontMetrics>(
                 StyleKind::Boxed
                 | StyleKind::Cancel
                 | StyleKind::Phantom
+                | StyleKind::Space(_)
+                | StyleKind::CustomDelim(_, _)
+                | StyleKind::SizedDelim(_, _)
+                | StyleKind::MiddleDelim(_)
+                | StyleKind::Overset(_)
+                | StyleKind::Underset(_)
                 | StyleKind::EquationTag
                 | StyleKind::NoTag => {}
             }
@@ -1792,6 +1979,20 @@ fn layout_node<M: FontMetrics>(
                 &child_ctx,
             )
         }
+    }
+}
+
+fn delim_char_to_kind(c: char) -> Option<DelimiterKind> {
+    match c {
+        '(' | ')' => Some(DelimiterKind::Paren),
+        '[' | ']' => Some(DelimiterKind::Bracket),
+        '{' | '}' => Some(DelimiterKind::Brace),
+        '|' => Some(DelimiterKind::Abs),
+        '‖' => Some(DelimiterKind::Norm),
+        '⟨' | '⟩' => Some(DelimiterKind::Angle),
+        '⌊' | '⌋' => Some(DelimiterKind::Floor),
+        '⌈' | '⌉' => Some(DelimiterKind::Ceil),
+        _ => None, // `.` invisible delimiter
     }
 }
 

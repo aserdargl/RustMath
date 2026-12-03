@@ -207,6 +207,8 @@ pub enum MatrixKind {
     Gather,      // gather (centered numbered multi-line equations)
     GatherStar,  // gather* (centered unnumbered multi-line equations)
     Substack,    // \substack{a \\ b} compact multi-line stacked script
+    SmallMatrix, // \begin{smallmatrix} compact inline matrix
+    Augmented,   // \begin{array}{cc|c} augmented matrix with vertical bar before last column
 }
 
 impl MatrixKind {
@@ -225,6 +227,8 @@ impl MatrixKind {
             MatrixKind::Gather => "gather",
             MatrixKind::GatherStar => "gather*",
             MatrixKind::Substack => "substack",
+            MatrixKind::SmallMatrix => "smallmatrix",
+            MatrixKind::Augmented => "array",
         }
     }
 
@@ -236,8 +240,11 @@ impl MatrixKind {
             | MatrixKind::AlignStar
             | MatrixKind::Gather
             | MatrixKind::GatherStar
-            | MatrixKind::Substack => (None, None),
-            MatrixKind::Paren => (Some(DelimiterKind::Paren), Some(DelimiterKind::Paren)),
+            | MatrixKind::Substack
+            | MatrixKind::SmallMatrix => (None, None),
+            MatrixKind::Paren | MatrixKind::Augmented => {
+                (Some(DelimiterKind::Paren), Some(DelimiterKind::Paren))
+            }
             MatrixKind::Bracket => (Some(DelimiterKind::Bracket), Some(DelimiterKind::Bracket)),
             MatrixKind::Brace => (Some(DelimiterKind::Brace), Some(DelimiterKind::Brace)),
             MatrixKind::Pipe => (Some(DelimiterKind::Abs), Some(DelimiterKind::Abs)),
@@ -331,12 +338,18 @@ pub enum StyleKind {
     Monospace,     // \mathtt
     Roman,         // \mathrm
     Text,          // \text
-    Boxed,         // \boxed{...}
-    Cancel,        // \cancel{...}
-    Phantom,       // \phantom{...}
-    Color(String), // \textcolor{...}
-    EquationTag,   // \tag{...} custom equation number/label
-    NoTag,         // \notag / \nonumber suppresses numbering on a row
+    Boxed,                         // \boxed{...}
+    Cancel,                        // \cancel{...}
+    Phantom,                       // \phantom{...}
+    Color(String),                 // \textcolor{...}
+    Space(i16),                    // Explicit math spacing in mu units (\, = 3, \! = -3, \quad = 18)
+    CustomDelim(char, char),       // Asymmetric stretchy delimiter pair (\left. ... \right|, \left[ ... \right))
+    SizedDelim(u8, char),          // Manual delimiter size (\big=1, \Big=2, \bigg=3, \Bigg=4)
+    MiddleDelim(char),             // Auto-sizing \middle| inside a delimiter group
+    Overset(Box<MathList>),        // \overset{top}{body} / \stackrel{top}{body}
+    Underset(Box<MathList>),       // \underset{bot}{body}
+    EquationTag,                   // \tag{...} custom equation number/label
+    NoTag,                         // \notag / \nonumber suppresses numbering on a row
 }
 
 /// Atom class (following TeX spacing categories).

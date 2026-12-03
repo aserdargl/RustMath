@@ -81,6 +81,25 @@ impl OpenTypeMathFont {
         })
     }
 
+    /// Load the best available OpenType Math font: uses the compile-time embedded font when
+    /// built with `--features embedded-font`, otherwise auto-discovers the best system math font.
+    pub fn from_embedded_or_system() -> Option<Self> {
+        #[cfg(feature = "embedded-font")]
+        {
+            static EMBEDDED: OnceLock<Option<OpenTypeMathFont>> = OnceLock::new();
+            if let Some(font) = EMBEDDED
+                .get_or_init(|| {
+                    let bytes = include_bytes!("../assets/STIXTwoMath-Regular.otf").to_vec();
+                    Self::from_bytes(bytes, "STIXTwoMath-Regular.otf").ok()
+                })
+                .clone()
+            {
+                return Some(font);
+            }
+        }
+        Self::load_system_math_font()
+    }
+
     /// Auto-discover and cache the best installed OpenType Math font on the system
     /// (STIX Two Math, Latin Modern Math, Cambria Math, DejaVu Math TeX Gyre, etc.).
     pub fn load_system_math_font() -> Option<Self> {

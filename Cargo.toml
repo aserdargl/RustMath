@@ -8,7 +8,7 @@ members = [
     "crates/rustsheet-core",
     "crates/rustsheet-app",
 ]
-exclude = ["crates/rustmath-py"]
+exclude = ["crates/rustmath-py", "crates/rustmath-wasm"]
 
 [workspace.package]
 version = "0.1.0"

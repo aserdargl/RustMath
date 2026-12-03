@@ -418,12 +418,131 @@ impl<'a> LatexParser<'a> {
                 Some(Node::Radical { radicand, index })
             }
             "left" => {
-                let kind = self.read_delimiter_token();
+                let left_ch = self.read_delimiter_char();
                 let body = self.parse_list(StopCondition::RightDelim);
-                if self.consume_str("\\right") {
-                    let _ = self.read_delimiter_token();
+                let right_ch = if self.consume_str("\\right") {
+                    self.read_delimiter_char()
+                } else {
+                    '.'
+                };
+                if let Some(kind) = symmetric_delimiter_kind(left_ch, right_ch) {
+                    Some(Node::Delimiter { kind, body })
+                } else {
+                    Some(Node::Styled {
+                        style: StyleKind::CustomDelim(left_ch, right_ch),
+                        body,
+                    })
                 }
-                Some(Node::Delimiter { kind, body })
+            }
+            "middle" => {
+                let ch = self.read_delimiter_char();
+                Some(Node::Styled {
+                    style: StyleKind::MiddleDelim(ch),
+                    body: MathList::new(),
+                })
+            }
+            "big" | "bigl" | "bigr" | "bigm" => {
+                let ch = self.read_delimiter_char();
+                Some(Node::Styled {
+                    style: StyleKind::SizedDelim(1, ch),
+                    body: MathList::new(),
+                })
+            }
+            "Big" | "Bigl" | "Bigr" | "Bigm" => {
+                let ch = self.read_delimiter_char();
+                Some(Node::Styled {
+                    style: StyleKind::SizedDelim(2, ch),
+                    body: MathList::new(),
+                })
+            }
+            "bigg" | "biggl" | "biggr" | "biggm" => {
+                let ch = self.read_delimiter_char();
+                Some(Node::Styled {
+                    style: StyleKind::SizedDelim(3, ch),
+                    body: MathList::new(),
+                })
+            }
+            "Bigg" | "Biggl" | "Biggr" | "Biggm" => {
+                let ch = self.read_delimiter_char();
+                Some(Node::Styled {
+                    style: StyleKind::SizedDelim(4, ch),
+                    body: MathList::new(),
+                })
+            }
+            "," => Some(Node::Styled {
+                style: StyleKind::Space(3),
+                body: MathList::new(),
+            }),
+            ":" | ">" => Some(Node::Styled {
+                style: StyleKind::Space(4),
+                body: MathList::new(),
+            }),
+            ";" => Some(Node::Styled {
+                style: StyleKind::Space(5),
+                body: MathList::new(),
+            }),
+            "!" => Some(Node::Styled {
+                style: StyleKind::Space(-3),
+                body: MathList::new(),
+            }),
+            " " => Some(Node::Styled {
+                style: StyleKind::Space(6),
+                body: MathList::new(),
+            }),
+            "quad" => Some(Node::Styled {
+                style: StyleKind::Space(18),
+                body: MathList::new(),
+            }),
+            "qquad" => Some(Node::Styled {
+                style: StyleKind::Space(36),
+                body: MathList::new(),
+            }),
+            "overset" | "stackrel" => {
+                let top = self.parse_group();
+                let body = self.parse_group();
+                Some(Node::Styled {
+                    style: StyleKind::Overset(Box::new(top)),
+                    body,
+                })
+            }
+            "underset" => {
+                let bot = self.parse_group();
+                let body = self.parse_group();
+                Some(Node::Styled {
+                    style: StyleKind::Underset(Box::new(bot)),
+                    body,
+                })
+            }
+            "ce" => {
+                let raw = self.parse_raw_braced_text();
+                Some(Node::Styled {
+                    style: StyleKind::Roman,
+                    body: parse_chemistry_ce(&raw),
+                })
+            }
+            "SI" | "qty" => {
+                let val_raw = self.parse_raw_braced_text();
+                let unit_raw = self.parse_raw_braced_text();
+                let mut nodes = parse_latex(&val_raw).nodes;
+                nodes.push(Node::Styled {
+                    style: StyleKind::Space(3),
+                    body: MathList::new(),
+                });
+                nodes.push(Node::Styled {
+                    style: StyleKind::Roman,
+                    body: parse_si_unit(&unit_raw),
+                });
+                Some(Node::Styled {
+                    style: StyleKind::Roman,
+                    body: MathList::from_nodes(nodes),
+                })
+            }
+            "si" | "unit" => {
+                let unit_raw = self.parse_raw_braced_text();
+                Some(Node::Styled {
+                    style: StyleKind::Roman,
+                    body: parse_si_unit(&unit_raw),
+                })
             }
             "begin" => {
                 let env = self.parse_raw_braced_text();
@@ -439,6 +558,15 @@ impl<'a> LatexParser<'a> {
                     "align*" => MatrixKind::AlignStar,
                     "gather" | "gathered" => MatrixKind::Gather,
                     "gather*" => MatrixKind::GatherStar,
+                    "smallmatrix" => MatrixKind::SmallMatrix,
+                    "array" => {
+                        let col_spec = self.parse_raw_braced_text();
+                        if col_spec.contains('|') {
+                            MatrixKind::Augmented
+                        } else {
+                            MatrixKind::Plain
+                        }
+                    }
                     _ => MatrixKind::Plain,
                 };
                 let mut rows: Vec<Vec<MathList>> = Vec::new();
@@ -610,6 +738,35 @@ impl<'a> LatexParser<'a> {
         Some(text)
     }
 
+    fn read_delimiter_char(&mut self) -> char {
+        self.skip_ws();
+        match self.peek() {
+            Some(c @ ('(' | ')' | '[' | ']' | '|' | '.' | '/')) => {
+                self.bump();
+                c
+            }
+            Some('\\') => {
+                self.bump();
+                let name = self.read_command_name();
+                match name.as_str() {
+                    "{" => '{',
+                    "}" => '}',
+                    "|" | "Vert" => '‖',
+                    "langle" => '⟨',
+                    "rangle" => '⟩',
+                    "lfloor" => '⌊',
+                    "rfloor" => '⌋',
+                    "lceil" => '⌈',
+                    "rceil" => '⌉',
+                    "vert" => '|',
+                    _ => '.',
+                }
+            }
+            _ => '.',
+        }
+    }
+
+    #[allow(dead_code)]
     fn read_delimiter_token(&mut self) -> DelimiterKind {
         self.skip_ws();
         match self.peek() {
@@ -1379,4 +1536,168 @@ fn match_scientific_number_prefix(s: &str) -> Option<usize> {
         return None;
     }
     Some(i)
+}
+
+fn symmetric_delimiter_kind(left: char, right: char) -> Option<DelimiterKind> {
+    match (left, right) {
+        ('(', ')') => Some(DelimiterKind::Paren),
+        ('[', ']') => Some(DelimiterKind::Bracket),
+        ('{', '}') => Some(DelimiterKind::Brace),
+        ('|', '|') => Some(DelimiterKind::Abs),
+        ('‖', '‖') => Some(DelimiterKind::Norm),
+        ('⟨', '⟩') => Some(DelimiterKind::Angle),
+        ('⌊', '⌋') => Some(DelimiterKind::Floor),
+        ('⌈', '⌉') => Some(DelimiterKind::Ceil),
+        _ => None,
+    }
+}
+
+/// Parse mhchem-style chemical formulas and reactions (`\ce{H2O + CO2 -> H2CO3}`, `\ce{Fe^{2+}}`).
+fn parse_chemistry_ce(raw: &str) -> MathList {
+    let mut nodes: Vec<Node> = Vec::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Reaction arrows: `<=>`, `->`, `<-`
+        if i + 2 < chars.len() && chars[i] == '<' && chars[i + 1] == '=' && chars[i + 2] == '>' {
+            nodes.push(Node::symbol("⇌", "\\rightleftharpoons", SymbolClass::Relation));
+            i += 3;
+            continue;
+        }
+        if i + 1 < chars.len() && chars[i] == '-' && chars[i + 1] == '>' {
+            nodes.push(Node::symbol("→", "\\rightarrow", SymbolClass::Relation));
+            i += 2;
+            continue;
+        }
+        if i + 1 < chars.len() && chars[i] == '<' && chars[i + 1] == '-' {
+            nodes.push(Node::symbol("←", "\\leftarrow", SymbolClass::Relation));
+            i += 2;
+            continue;
+        }
+        // Explicit superscript charge `^{2+}` or `^+`
+        if ch == '^' {
+            i += 1;
+            let sup_list = if i < chars.len() && chars[i] == '{' {
+                i += 1;
+                let start = i;
+                let mut depth = 1;
+                while i < chars.len() && depth > 0 {
+                    if chars[i] == '{' {
+                        depth += 1;
+                    } else if chars[i] == '}' {
+                        depth -= 1;
+                    }
+                    if depth > 0 {
+                        i += 1;
+                    }
+                }
+                let s: String = chars[start..i].iter().collect();
+                if i < chars.len() && chars[i] == '}' {
+                    i += 1;
+                }
+                parse_latex(&s)
+            } else if i < chars.len() {
+                let c = chars[i];
+                i += 1;
+                MathList::single(Node::char_symbol(c))
+            } else {
+                MathList::new()
+            };
+            if let Some(prev) = nodes.pop() {
+                match prev {
+                    Node::Script { base, sub, .. } => nodes.push(Node::Script {
+                        base,
+                        sup: Some(sup_list),
+                        sub,
+                    }),
+                    other => nodes.push(Node::Script {
+                        base: MathList::single(other),
+                        sup: Some(sup_list),
+                        sub: None,
+                    }),
+                }
+            } else {
+                nodes.push(Node::Script {
+                    base: MathList::new(),
+                    sup: Some(sup_list),
+                    sub: None,
+                });
+            }
+            continue;
+        }
+        // Trailing stoichiometric digits after an element letter or `)` become subscripts (`H2O` -> `H_2 O`)
+        if ch.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_str: String = chars[start..i].iter().collect();
+            let attach_as_sub = matches!(
+                nodes.last(),
+                Some(Node::Symbol { class: SymbolClass::Ordinary | SymbolClass::Close, .. })
+            );
+            if attach_as_sub {
+                let prev = nodes.pop().unwrap();
+                let sub_nodes: Vec<Node> = num_str.chars().map(Node::char_symbol).collect();
+                nodes.push(Node::Script {
+                    base: MathList::single(prev),
+                    sup: None,
+                    sub: Some(MathList::from_nodes(sub_nodes)),
+                });
+            } else {
+                for d in num_str.chars() {
+                    nodes.push(Node::char_symbol(d));
+                }
+            }
+            continue;
+        }
+        // Chemical element letters stay upright Roman (inherited from outer `StyleKind::Roman`)
+        if ch.is_ascii_alphabetic() {
+            nodes.push(Node::symbol(ch.to_string(), ch.to_string(), SymbolClass::Ordinary));
+            i += 1;
+            continue;
+        }
+        nodes.push(Node::char_symbol(ch));
+        i += 1;
+    }
+
+    MathList::from_nodes(nodes)
+}
+
+/// Parse siunitx-style unit macros (`\m/\s^2`, `\kilo\gram\cdot\m/\s^2`, `\ohm`, `\celsius`).
+fn parse_si_unit(raw: &str) -> MathList {
+    let normalized = raw
+        .replace("\\kilo", "k")
+        .replace("\\milli", "m")
+        .replace("\\micro", "μ")
+        .replace("\\nano", "n")
+        .replace("\\mega", "M")
+        .replace("\\giga", "G")
+        .replace("\\centi", "c")
+        .replace("\\meter", "m")
+        .replace("\\metre", "m")
+        .replace("\\second", "s")
+        .replace("\\gram", "g")
+        .replace("\\kelvin", "K")
+        .replace("\\ampere", "A")
+        .replace("\\volt", "V")
+        .replace("\\watt", "W")
+        .replace("\\joule", "J")
+        .replace("\\newton", "N")
+        .replace("\\pascal", "Pa")
+        .replace("\\hertz", "Hz")
+        .replace("\\ohm", "Ω")
+        .replace("\\celsius", "°C")
+        .replace("\\degree", "°")
+        .replace("\\per", "/")
+        .replace("\\m", "m")
+        .replace("\\s", "s")
+        .replace("\\kg", "kg");
+    parse_latex(&normalized)
 }

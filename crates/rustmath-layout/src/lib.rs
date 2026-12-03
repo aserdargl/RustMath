@@ -16,7 +16,7 @@ pub use metrics::{
 };
 pub use opentype_math::OpenTypeMathFont;
 pub use pdf::{render_pdf, render_pdf_with_actual_text};
-pub use raster::render_png;
+pub use raster::{render_png, render_rgba};
 pub use svg::{
     render_inline_svg, render_svg, render_svg_detailed, render_svg_with_font, RenderedSvg,
     SvgRenderOptions,
@@ -375,5 +375,62 @@ mod tests {
                 .any(|w| w == b"/Filter /FlateDecode"),
             "PDF content stream must use FlateDecode compression"
         );
+    }
+
+    #[test]
+    fn asymmetric_delims_overset_array_ce_si_speech_diagnostics_and_rgba() {
+        use rustmath_core::{diagnose_latex, to_speech_en, to_speech_tr, DiagnosticSeverity};
+
+        // Asymmetric eval bar `\left. ... \right|` + `\middle|` + `\Big`
+        let eval_ast = parse_latex(r"\left. \frac{df}{dx} \right|_{x=0}");
+        let eval_layout = layout_math(&eval_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(eval_layout.total_height() > 40.0);
+
+        let cond_ast = parse_latex(r"P\left(A \;\middle|\; B\right) + \Big( x \Big)");
+        let cond_layout = layout_math(&cond_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(cond_layout.width > 80.0);
+
+        // `\overset` and `\underset`
+        let stack_ast = parse_latex(r"f(x) \overset{\text{def}}{=} \underset{n \to \infty}{\lim} a_n");
+        let stack_layout = layout_math(&stack_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(stack_layout.total_height() > 40.0);
+
+        // Augmented matrix `\begin{array}{cc|c}` must emit vertical divider rule
+        let aug_ast = parse_latex(r"\begin{array}{cc|c} 1 & 2 & 5 \\ 3 & 4 & 11 \end{array}");
+        let aug_layout = layout_math(&aug_ast, &DefaultMetrics, 28.0, None, false);
+        assert!(aug_layout
+            .items
+            .iter()
+            .any(|it| matches!(it, DrawItem::Rule { h, .. } if *h > 30.0)));
+
+        // Chemistry `\ce` and SI units `\SI`
+        let chem_ast = parse_latex(r"\ce{H2O + CO2 <=> H2CO3}");
+        let chem_layout = layout_math(&chem_ast, &DefaultMetrics, 26.0, None, false);
+        assert!(chem_layout.width > 80.0);
+
+        let si_ast = parse_latex(r"\SI{9.81}{\m/\s^2}");
+        let si_layout = layout_math(&si_ast, &DefaultMetrics, 26.0, None, false);
+        assert!(si_layout.width > 40.0);
+
+        // Accessible Turkish & English speech synthesis
+        let q_ast = parse_latex(r"\frac{x^2 + 1}{\sqrt{x}}");
+        let tr = to_speech_tr(&q_ast);
+        let en = to_speech_en(&q_ast);
+        assert!(tr.contains("kare") && tr.contains("bölü") && tr.contains("karekök"));
+        assert!(en.contains("squared") && en.contains("over") && en.contains("square root"));
+
+        // Span-accurate LaTeX diagnostics with Levenshtein suggestions
+        let diags = diagnose_latex(r"\frac{x^2 + \frca{1}{2}");
+        assert!(diags.iter().any(|d| d.severity == DiagnosticSeverity::Error));
+        assert!(diags
+            .iter()
+            .any(|d| d.suggestion.as_deref() == Some("\\frac")));
+
+        // Direct RGBA8 rasterization for HiDPI egui canvas
+        let ot = OpenTypeMathFont::from_embedded_or_system();
+        let (w, h, rgba) =
+            render_rgba(&eval_layout, ot.as_ref(), "#111827", None, 4.0, 2.0).unwrap();
+        assert!(w > 20 && h > 20);
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
     }
 }

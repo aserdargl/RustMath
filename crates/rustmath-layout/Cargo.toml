@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "TeX-inspired 2D mathematical typesetting layout engine, hit-testing, and SVG renderer."
 
+[features]
+default = []
+# Enable to bundle an OFL math font (STIXTwoMath-Regular.otf placed in `assets/`) directly into the binary.
+embedded-font = []
+
 [dependencies]
 flate2 = "1"
 rustmath-core = { path = "../rustmath-core" }

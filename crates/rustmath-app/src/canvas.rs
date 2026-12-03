@@ -1,11 +1,19 @@
 use egui::{
-    Align2, Color32, CornerRadius, Event, FontFamily, FontId, Key, Painter, Pos2, Rect, Sense,
-    Stroke, Ui, Vec2,
+    Align2, Color32, ColorImage, CornerRadius, Event, FontFamily, FontId, Id, Key, Painter, Pos2,
+    Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use rustmath_core::MathEditor;
+use rustmath_core::{to_latex, MathEditor};
 use rustmath_layout::{
-    layout_math, DrawItem, FontFace, FontMetrics, MathConstants, OpenTypeMathFont,
+    layout_math, render_rgba, DrawItem, FontFace, FontMetrics, MathConstants, OpenTypeMathFont,
 };
+
+#[derive(Clone)]
+struct CachedOpenTypeCanvas {
+    key: (String, i32, [u8; 3], i32),
+    texture: TextureHandle,
+    logical_size: Vec2,
+    pad: f32,
+}
 
 /// Exact egui-backed font metrics combined with real OpenType `MATH` table constants
 /// so cursor, selection, and hit-testing align pixel-for-pixel with publication proportions.
@@ -222,14 +230,20 @@ pub fn show_math_canvas(
         }
     }
 
-    // Measure & layout equation with exact egui font metrics
-    let metrics = EguiMetrics::new(ui.painter());
+    // Measure & layout equation with real OpenType MATH font when available (pixel-identical to SVG/PNG/PDF),
+    // falling back to egui font metrics when headless.
+    let ot_font = OpenTypeMathFont::from_embedded_or_system();
     let sel_ref = if is_active {
         Some(&editor.selection)
     } else {
         None
     };
-    let layout = layout_math(&editor.root, &metrics, font_size, sel_ref, true);
+    let layout = if let Some(ref f) = ot_font {
+        layout_math(&editor.root, f, font_size, sel_ref, true)
+    } else {
+        let metrics = EguiMetrics::new(ui.painter());
+        layout_math(&editor.root, &metrics, font_size, sel_ref, true)
+    };
 
     let pad_x = 24.0;
     let pad_y = 20.0;
@@ -309,18 +323,90 @@ pub fn show_math_canvas(
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(350));
     }
 
-    // Paint all DisplayList primitives
+    // Paint selection highlights first (behind glyphs)
+    for item in &layout.items {
+        if let DrawItem::SelectionRect { x, y, w, h } = item {
+            let r = Rect::from_min_size(Pos2::new(origin.x + x, origin.y + y), Vec2::new(*w, *h));
+            painter.rect_filled(r, CornerRadius::same(3), theme.selection);
+        }
+    }
+
+    // Pixel-identical HiDPI OpenType MATH texture rendering when an OpenType font is available
+    let mut painted_opentype_texture = false;
+    if let Some(ref ot) = ot_font {
+        if !editor.root.is_empty() {
+            let ppp = ui.ctx().pixels_per_point().clamp(1.0, 4.0);
+            let fg_rgb = [theme.fg.r(), theme.fg.g(), theme.fg.b()];
+            let cache_key = (
+                to_latex(&editor.root),
+                (font_size * 10.0).round() as i32,
+                fg_rgb,
+                (ppp * 10.0).round() as i32,
+            );
+            let cache_id = Id::new(("rustmath_ot_canvas", id_salt));
+            let existing: Option<CachedOpenTypeCanvas> =
+                ui.ctx().data(|d| d.get_temp(cache_id));
+
+            let cached = if let Some(entry) = existing.filter(|e| e.key == cache_key) {
+                Some(entry)
+            } else {
+                let tex_pad = 4.0_f32;
+                let fg_hex = format!("#{:02x}{:02x}{:02x}", fg_rgb[0], fg_rgb[1], fg_rgb[2]);
+                if let Ok((px_w, px_h, rgba)) =
+                    render_rgba(&layout, Some(ot), &fg_hex, None, tex_pad, ppp)
+                {
+                    let img = ColorImage::from_rgba_unmultiplied(
+                        [px_w as usize, px_h as usize],
+                        &rgba,
+                    );
+                    let tex = ui.ctx().load_texture(
+                        format!("rustmath_eq_{}", id_salt),
+                        img,
+                        TextureOptions::LINEAR,
+                    );
+                    let entry = CachedOpenTypeCanvas {
+                        key: cache_key,
+                        texture: tex,
+                        logical_size: Vec2::new(px_w as f32 / ppp, px_h as f32 / ppp),
+                        pad: tex_pad,
+                    };
+                    ui.ctx().data_mut(|d| d.insert_temp(cache_id, entry.clone()));
+                    Some(entry)
+                } else {
+                    None
+                }
+            };
+
+            if let Some(entry) = cached {
+                let img_rect = Rect::from_min_size(
+                    Pos2::new(origin.x - entry.pad, origin.y - entry.pad),
+                    entry.logical_size,
+                );
+                painter.image(
+                    entry.texture.id(),
+                    img_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painted_opentype_texture = true;
+            }
+        }
+    }
+
+    // Paint remaining DisplayList primitives (always paint Caret; paint glyphs/rules only if fallback)
     for item in &layout.items {
         match item {
-            DrawItem::SelectionRect { x, y, w, h } => {
-                let r = Rect::from_min_size(Pos2::new(origin.x + x, origin.y + y), Vec2::new(*w, *h));
-                painter.rect_filled(r, CornerRadius::same(3), theme.selection);
-            }
+            DrawItem::SelectionRect { .. } => {}
             DrawItem::PlaceholderBox { x, y, w, h } => {
-                let r = Rect::from_min_size(Pos2::new(origin.x + x, origin.y + y), Vec2::new(*w, *h));
-                draw_dashed_rect(&painter, r, Stroke::new(1.1, theme.placeholder));
+                if !painted_opentype_texture {
+                    let r = Rect::from_min_size(Pos2::new(origin.x + x, origin.y + y), Vec2::new(*w, *h));
+                    draw_dashed_rect(&painter, r, Stroke::new(1.1, theme.placeholder));
+                }
             }
             DrawItem::Rule { x, y, w, h, color } => {
+                if painted_opentype_texture {
+                    continue;
+                }
                 let col = color
                     .as_deref()
                     .map(|c| parse_named_color(c, theme.fg))
@@ -333,6 +419,9 @@ pub fn show_math_canvas(
                 stroke_width,
                 color,
             } => {
+                if painted_opentype_texture {
+                    continue;
+                }
                 let col = color
                     .as_deref()
                     .map(|c| parse_named_color(c, theme.fg))
@@ -344,6 +433,9 @@ pub fn show_math_canvas(
                 painter.add(egui::Shape::line(pts, Stroke::new(*stroke_width, col)));
             }
             DrawItem::Circle { cx, cy, r, color } => {
+                if painted_opentype_texture {
+                    continue;
+                }
                 let col = color
                     .as_deref()
                     .map(|c| parse_named_color(c, theme.fg))
@@ -358,6 +450,9 @@ pub fn show_math_canvas(
                 color,
                 ..
             } => {
+                if painted_opentype_texture {
+                    continue;
+                }
                 let col = color
                     .as_deref()
                     .map(|c| parse_named_color(c, theme.fg))
@@ -375,6 +470,9 @@ pub fn show_math_canvas(
                 face,
                 color,
             } => {
+                if painted_opentype_texture {
+                    continue;
+                }
                 let col = color
                     .as_deref()
                     .map(|c| parse_named_color(c, theme.fg))

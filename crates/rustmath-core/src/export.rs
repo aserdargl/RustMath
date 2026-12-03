@@ -119,6 +119,28 @@ fn node_to_latex(node: &Node) -> String {
             StyleKind::Cancel => format!("\\cancel{{{}}}", to_latex(body)),
             StyleKind::Phantom => format!("\\phantom{{{}}}", to_latex(body)),
             StyleKind::Color(c) => format!("\\textcolor{{{}}}{{{}}}", c, to_latex(body)),
+            StyleKind::Space(mu) => match *mu {
+                3 => "\\,".to_string(),
+                4 => "\\:".to_string(),
+                5 => "\\;".to_string(),
+                -3 => "\\!".to_string(),
+                18 => "\\quad".to_string(),
+                36 => "\\qquad".to_string(),
+                _ => "\\ ".to_string(),
+            },
+            StyleKind::CustomDelim(l, r) => format!("\\left{} {} \\right{}", l, to_latex(body), r),
+            StyleKind::SizedDelim(lvl, ch) => {
+                let cmd = match lvl {
+                    1 => "\\big",
+                    2 => "\\Big",
+                    3 => "\\bigg",
+                    _ => "\\Bigg",
+                };
+                format!("{}{}", cmd, ch)
+            }
+            StyleKind::MiddleDelim(ch) => format!("\\middle{}", ch),
+            StyleKind::Overset(top) => format!("\\overset{{{}}}{{{}}}", to_latex(top), to_latex(body)),
+            StyleKind::Underset(bot) => format!("\\underset{{{}}}{{{}}}", to_latex(bot), to_latex(body)),
             StyleKind::EquationTag => format!("\\tag{{{}}}", to_unicode_plain(body)),
             StyleKind::NoTag => "\\notag".to_string(),
         },
@@ -318,6 +340,15 @@ fn node_to_typst(node: &Node) -> String {
             StyleKind::Cancel => format!("cancel({})", to_typst(body)),
             StyleKind::Phantom => format!("hide({})", to_typst(body)),
             StyleKind::Color(c) => format!("text(fill: {}, ${}$)", c, to_typst(body)),
+            StyleKind::Space(mu) => if *mu >= 18 { "quad".to_string() } else { "thin".to_string() },
+            StyleKind::CustomDelim(l, r) => {
+                let ls = if *l == '.' { String::new() } else { l.to_string() };
+                let rs = if *r == '.' { String::new() } else { r.to_string() };
+                format!("{}{}{}", ls, to_typst(body), rs)
+            }
+            StyleKind::SizedDelim(_, ch) | StyleKind::MiddleDelim(ch) => ch.to_string(),
+            StyleKind::Overset(top) => format!("limits({})^{{{}}}", to_typst(body), to_typst(top)),
+            StyleKind::Underset(bot) => format!("limits({})_{{{}}}", to_typst(body), to_typst(bot)),
             StyleKind::EquationTag => format!("/* ({}) */", to_unicode_plain(body)),
             StyleKind::NoTag => String::new(),
         },
@@ -501,6 +532,17 @@ fn node_to_mathml(node: &Node) -> String {
             StyleKind::Boxed => format!("<menclose notation=\"box\">{}</menclose>", list_to_mathml(body)),
             StyleKind::Cancel => format!("<menclose notation=\"updiagonalstrike\">{}</menclose>", list_to_mathml(body)),
             StyleKind::Phantom => format!("<mphantom>{}</mphantom>", list_to_mathml(body)),
+            StyleKind::Space(mu) => format!("<mspace width=\"{:.3}em\"/>", *mu as f32 / 18.0),
+            StyleKind::CustomDelim(l, r) => {
+                let lo = if *l == '.' { String::new() } else { format!("<mo stretchy=\"true\">{}</mo>", escape_xml(&l.to_string())) };
+                let ro = if *r == '.' { String::new() } else { format!("<mo stretchy=\"true\">{}</mo>", escape_xml(&r.to_string())) };
+                format!("<mrow>{}{}{}</mrow>", lo, list_to_mathml(body), ro)
+            }
+            StyleKind::SizedDelim(_, ch) | StyleKind::MiddleDelim(ch) => {
+                format!("<mo stretchy=\"true\">{}</mo>", escape_xml(&ch.to_string()))
+            }
+            StyleKind::Overset(top) => format!("<mover>{}{}</mover>", list_to_mathml(body), list_to_mathml(top)),
+            StyleKind::Underset(bot) => format!("<munder>{}{}</munder>", list_to_mathml(body), list_to_mathml(bot)),
             StyleKind::EquationTag => format!("<mtext>({})</mtext>", escape_xml(&to_unicode_plain(body))),
             StyleKind::NoTag => String::new(),
         },
@@ -995,6 +1037,30 @@ fn node_to_omml(node: &Node) -> String {
             StyleKind::Phantom => format!(
                 "<m:phant><m:phantPr><m:show m:val=\"0\"/></m:phantPr><m:e>{}</m:e></m:phant>",
                 list_to_omml(body)
+            ),
+            StyleKind::Space(_) => omml_run(" ", Some("p"), None),
+            StyleKind::CustomDelim(l, r) => {
+                let beg = if *l == '.' { "" } else { &l.to_string() };
+                let end = if *r == '.' { "" } else { &r.to_string() };
+                format!(
+                    "<m:d><m:dPr><m:begChr m:val=\"{}\"/><m:endChr m:val=\"{}\"/></m:dPr><m:e>{}</m:e></m:d>",
+                    escape_xml(beg),
+                    escape_xml(end),
+                    list_to_omml(body)
+                )
+            }
+            StyleKind::SizedDelim(_, ch) | StyleKind::MiddleDelim(ch) => {
+                omml_run(&ch.to_string(), Some("p"), None)
+            }
+            StyleKind::Overset(top) => format!(
+                "<m:limUpp><m:e>{}</m:e><m:lim>{}</m:lim></m:limUpp>",
+                list_to_omml(body),
+                list_to_omml(top)
+            ),
+            StyleKind::Underset(bot) => format!(
+                "<m:limLow><m:e>{}</m:e><m:lim>{}</m:lim></m:limLow>",
+                list_to_omml(body),
+                list_to_omml(bot)
             ),
             StyleKind::EquationTag => {
                 omml_run(&format!("({})", to_unicode_plain(body)), Some("p"), None)
