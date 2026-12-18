@@ -1,3 +1,19 @@
+//! # rustmath-layout
+//!
+//! TeX-inspired 2D mathematical typesetting engine, pixel-accurate cursor hit-testing,
+//! OpenType `MATH` font loader, and vector/raster exporters (SVG, PNG, PDF, Markdown+Math HTML).
+//!
+//! ```
+//! use rustmath_core::{parse_latex, Cursor, Selection};
+//! use rustmath_layout::{layout_math, render_svg, DefaultMetrics};
+//!
+//! let ast = parse_latex(r"\frac{x^2 + 1}{\sqrt{x}}");
+//! let sel = Selection::collapsed(Cursor::root(0));
+//! let layout = layout_math(&ast, &DefaultMetrics, 32.0, Some(&sel), true);
+//! let svg = render_svg(&layout, "#111", Some("#fff"), 12.0);
+//! assert!(svg.starts_with("<svg "));
+//! ```
+
 pub mod cache;
 pub mod display;
 pub mod doc;
@@ -481,7 +497,7 @@ mod tests {
 
     #[test]
     fn markdown_math_doc_compiler_and_lean4_calc_proof() {
-        use rustmath_core::{simplify_steps, steps_to_lean4_calc, verify_lean4_code};
+        use rustmath_core::{simplify_steps, steps_to_lean4_calc};
 
         // 1. Markdown + Inline/Display Math + `\label`/`\eqref` -> Zero-JS HTML5 report
         let md = r#"# Hareket Denklemleri
@@ -508,12 +524,7 @@ Burada $a = \SI{9.81}{\m/\s^2}$ yerçekimi ivmesidir.
         let calc = steps_to_lean4_calc(&sol.steps, "add_self_zero");
         assert!(calc.contains("theorem add_self_zero"));
         assert!(calc.contains("calc"));
-
-        // 3. Live Lean 4 verifier never panics whether `lean` is installed or not
-        let verify_res = verify_lean4_code("theorem t : 1 + 1 = 2 := rfl");
-        if !verify_res.available {
-            assert!(!verify_res.messages.is_empty());
-        }
+        // The live Lean check moved to rustmath-lean (tests/verify.rs).
     }
 
     #[test]

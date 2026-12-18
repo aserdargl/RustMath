@@ -254,8 +254,8 @@ fn render_inline_text(
 
     while i < chars.len() {
         // Inline math `$...$`
-        if chars[i] == '$' && (i == 0 || chars[i - 1] != '\\') {
-            if let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '$') {
+        if chars[i] == '$' && (i == 0 || chars[i - 1] != '\\')
+            && let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '$') {
                 let end = i + 1 + end_rel;
                 let math_src: String = chars[i + 1..end].iter().collect();
                 let svg = render_formula_svg(
@@ -269,7 +269,6 @@ fn render_inline_text(
                 i = end + 1;
                 continue;
             }
-        }
         // Cross-reference `\eqref{foo}` or `\ref{foo}`
         if chars[i] == '\\' {
             let rest: String = chars[i..].iter().collect();
@@ -280,8 +279,8 @@ fn render_inline_text(
             } else {
                 None
             };
-            if let Some(p) = prefix {
-                if let Some(close) = rest[p.len()..].find('}') {
+            if let Some(p) = prefix
+                && let Some(close) = rest[p.len()..].find('}') {
                     let key = rest[p.len()..p.len() + close].trim();
                     if let Some(&num) = labels.get(key) {
                         let _ = write!(out, "<a class=\"eq-ref\" href=\"#eq-{0}\">({0})</a>", num);
@@ -291,18 +290,16 @@ fn render_inline_text(
                     i += p.len() + close + 1;
                     continue;
                 }
-            }
         }
         // Inline code `` `...` ``
-        if chars[i] == '`' {
-            if let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '`') {
+        if chars[i] == '`'
+            && let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '`') {
                 let end = i + 1 + end_rel;
                 let code_str: String = chars[i + 1..end].iter().collect();
                 let _ = write!(out, "<code>{}</code>", escape_html(&code_str));
                 i = end + 1;
                 continue;
             }
-        }
         // Bold `**...**`
         if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
             let rest: String = chars[i + 2..].iter().collect();

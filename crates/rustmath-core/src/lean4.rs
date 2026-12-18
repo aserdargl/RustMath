@@ -1,8 +1,4 @@
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::process::{Command, Stdio};
-
-use serde::{Deserialize, Serialize};
 
 use crate::ast::{
     BigOpKind, DelimiterKind, FractionKind, MathList, MatrixKind, Node, StyleKind, SymbolClass,
@@ -129,6 +125,17 @@ pub fn to_lean4(list: &MathList) -> String {
 /// Automatically extracts free variables as `(x y : ℝ)` parameters and chooses an appropriate
 /// Mathlib tactic (`ring`, `linarith`, `nlinarith`, `field_simp`, or `sorry`).
 pub fn generate_lean4_theorem(list: &MathList, theorem_name: &str) -> String {
+    generate_lean4_theorem_with_assumptions(list, theorem_name, &crate::assumptions::AssumptionContext::new())
+}
+
+/// Generate a Lean 4 theorem with explicit variable domain/sign hypotheses derived from an [`AssumptionContext`](crate::assumptions::AssumptionContext).
+///
+/// Emits `(x : ℝ) (hx_pos : 0 < x)` for positive reals, `(n : ℤ)` for integers, `(hx_ne : x ≠ 0)` for non-zero, etc.
+pub fn generate_lean4_theorem_with_assumptions(
+    list: &MathList,
+    theorem_name: &str,
+    ctx: &crate::assumptions::AssumptionContext,
+) -> String {
     let lean_expr = to_lean4(list);
     let mut vars = BTreeSet::new();
     collect_free_vars(list, &mut vars);
@@ -143,11 +150,45 @@ pub fn generate_lean4_theorem(list: &MathList, theorem_name: &str) -> String {
         safe_name
     };
 
-    let binders = if vars.is_empty() {
+    let mut real_vars = Vec::new();
+    let mut int_vars = Vec::new();
+    let mut hyp_binders = Vec::new();
+
+    for v in &vars {
+        if ctx.has(v, crate::assumptions::Assumption::Integer) {
+            int_vars.push(v.clone());
+        } else {
+            real_vars.push(v.clone());
+        }
+        if ctx.has(v, crate::assumptions::Assumption::Positive) {
+            hyp_binders.push(format!("(h{}_pos : 0 < {})", v, v));
+        } else if ctx.has(v, crate::assumptions::Assumption::NonNegative) {
+            hyp_binders.push(format!("(h{}_nonneg : 0 ≤ {})", v, v));
+        } else if ctx.has(v, crate::assumptions::Assumption::Negative) {
+            hyp_binders.push(format!("(h{}_neg : {} < 0)", v, v));
+        } else if ctx.has(v, crate::assumptions::Assumption::NonZero) {
+            hyp_binders.push(format!("(h{}_ne : {} ≠ 0)", v, v));
+        }
+        if ctx.has(v, crate::assumptions::Assumption::Even) {
+            hyp_binders.push(format!("(h{}_even : Even {})", v, v));
+        } else if ctx.has(v, crate::assumptions::Assumption::Odd) {
+            hyp_binders.push(format!("(h{}_odd : Odd {})", v, v));
+        }
+    }
+
+    let mut binder_parts = Vec::new();
+    if !real_vars.is_empty() {
+        binder_parts.push(format!("({} : ℝ)", real_vars.join(" ")));
+    }
+    if !int_vars.is_empty() {
+        binder_parts.push(format!("({} : ℤ)", int_vars.join(" ")));
+    }
+    binder_parts.extend(hyp_binders);
+
+    let binders = if binder_parts.is_empty() {
         String::new()
     } else {
-        let var_list: Vec<String> = vars.into_iter().collect();
-        format!(" ({} : ℝ)", var_list.join(" "))
+        format!(" {}", binder_parts.join(" "))
     };
 
     let tactic = suggest_lean4_tactic(&lean_expr);
@@ -169,11 +210,10 @@ pub fn parse_lean4(input: &str) -> MathList {
     } else if let Some(idx) = s.find(":=") {
         s.truncate(idx);
     }
-    if s.starts_with("theorem ") || s.starts_with("lemma ") || s.starts_with("example ") {
-        if let Some(colon) = s.rfind(':') {
+    if (s.starts_with("theorem ") || s.starts_with("lemma ") || s.starts_with("example "))
+        && let Some(colon) = s.rfind(':') {
             s = s[colon + 1..].trim().to_string();
         }
-    }
 
     // Translate Lean 4 / Mathlib notation to LaTeX for rich 2D AST parsing
     // 1. Mathlib `!![1, 2; 3, 4]` matrix literal -> `\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}`
@@ -421,11 +461,10 @@ fn needs_implicit_mul(prev: &Node, next: &Node) -> bool {
     {
         return false;
     }
-    if let Node::Symbol { display, .. } = prev {
-        if matches!(display.as_str(), "∀" | "∃" | "¬") {
+    if let Node::Symbol { display, .. } = prev
+        && matches!(display.as_str(), "∀" | "∃" | "¬") {
             return false;
         }
-    }
     is_value_node(prev) && (is_value_node(next) || matches!(next, Node::Function { .. }))
 }
 
@@ -472,12 +511,10 @@ fn extract_differential(nodes: &[Node]) -> (Vec<Node>, String) {
             Some(Node::Symbol { display: d, .. }),
             Some(Node::Symbol { display: var, class: SymbolClass::Ordinary, .. }),
         ) = (prev, last)
-        {
-            if d == "d" && var.len() == 1 {
+            && d == "d" && var.len() == 1 {
                 trimmed.truncate(trimmed.len() - 2);
                 return (trimmed, var);
             }
-        }
     }
     (trimmed, "x".to_string())
 }
@@ -580,7 +617,6 @@ fn convert_lean_bigops(s: &str, lean_sym: &str, latex_cmd: &str) -> String {
                     .trim()
                     .to_string();
                 let bounds: Vec<&str> = header[icc + "Finset.Icc".len()..]
-                    .trim()
                     .split_whitespace()
                     .collect();
                 if bounds.len() >= 2 {
@@ -599,8 +635,11 @@ fn convert_lean_bigops(s: &str, lean_sym: &str, latex_cmd: &str) -> String {
 
 fn convert_lean_integrals(s: &str) -> String {
     let mut out = s.to_string();
-    while let Some(pos) = out.find('∫') {
-        let after = &out[pos + '∫'.len_utf8()..];
+    let mut search_from = 0usize;
+    while let Some(rel_pos) = out[search_from..].find('∫') {
+        let pos = search_from + rel_pos;
+        let after_start = pos + '∫'.len_utf8();
+        let after = &out[after_start..];
         if let Some(comma) = after.find(',') {
             let header = after[..comma].trim();
             if let Some(in_idx) = header.find(" in ") {
@@ -609,14 +648,33 @@ fn convert_lean_integrals(s: &str) -> String {
                 if let Some((a, b)) = range.split_once("..") {
                     let a_clean = a.trim().trim_matches(|c| c == '(' || c == ')');
                     let b_clean = b.trim().trim_matches(|c| c == '(' || c == ')');
-                    let body = after[comma + 1..].trim();
+                    let body_start = after_start + comma + 1;
+                    let mut depth = 0i32;
+                    let mut end_rel = out[body_start..].len();
+                    for (idx, ch) in out[body_start..].char_indices() {
+                        match ch {
+                            '(' | '[' | '{' => depth += 1,
+                            ')' | ']' | '}' => {
+                                if depth == 0 {
+                                    end_rel = idx;
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let body_end = body_start + end_rel;
+                    let body = out[body_start..body_end].trim();
                     let repl = format!("\\int_{{{}}}^{{{}}} {} \\, d{}", a_clean, b_clean, body, var);
-                    out.replace_range(pos.., &repl);
-                    break;
+                    let repl_len = repl.len();
+                    out.replace_range(pos..body_end, &repl);
+                    search_from = pos + repl_len;
+                    continue;
                 }
             }
         }
-        break;
+        search_from = after_start;
     }
     out
 }
@@ -647,75 +705,6 @@ fn convert_sqrt_parens(s: &str) -> String {
         }
     }
     out
-}
-
-/// Result of running a live Lean 4 compiler check (`lean --stdin`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Lean4VerifyResult {
-    /// Whether a `lean` binary was found on `PATH`.
-    pub available: bool,
-    /// `true` if Lean 4 exited with status 0 and zero errors (and no `sorry` warnings).
-    pub verified: bool,
-    /// Parsed compiler messages / goal states / errors.
-    pub messages: Vec<String>,
-    /// Combined raw stdout + stderr from Lean 4.
-    pub raw_output: String,
-}
-
-/// Verify a Lean 4 snippet by piping it into `lean --stdin` if Lean 4 is installed on the system.
-/// Never panics if Lean 4 is missing — returns `available: false` with a clear hint.
-pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
-    let child_res = Command::new("lean")
-        .arg("--stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-
-    let mut child = match child_res {
-        Ok(c) => c,
-        Err(_) => {
-            return Lean4VerifyResult {
-                available: false,
-                verified: false,
-                messages: vec![
-                    "Sistemde `lean` derleyicisi bulunamadı. Lean 4 kurmak için: https://lean-lang.org/lean4/doc/setup.html (elan)".into(),
-                ],
-                raw_output: String::new(),
-            };
-        }
-    };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(lean_code.as_bytes());
-    }
-
-    match child.wait_with_output() {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let raw = format!("{}{}", stdout, stderr).trim().to_string();
-            let messages: Vec<String> = raw
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect();
-            let has_sorry_warn = raw.contains("declaration uses 'sorry'");
-            Lean4VerifyResult {
-                available: true,
-                verified: output.status.success() && !has_sorry_warn,
-                messages,
-                raw_output: raw,
-            }
-        }
-        Err(e) => Lean4VerifyResult {
-            available: true,
-            verified: false,
-            messages: vec![format!("Lean 4 çalıştırma hatası: {}", e)],
-            raw_output: String::new(),
-        },
-    }
 }
 
 /// Convert a RustMath step-by-step CAS solution trace (`&[SolutionStep]`) into a
@@ -775,4 +764,316 @@ pub fn steps_to_lean4_calc(steps: &[SolutionStep], theorem_name: &str) -> String
         out.push('\n');
     }
     out
+}
+
+/// Why a value theorem could not be written for Lean.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LeanExportError {
+    /// The value is a floating-point approximation; Lean can only prove exact claims.
+    Approximate {
+        /// The approximate value that was refused.
+        value: f64,
+    },
+    /// The formula still has free variables, so it has no single value.
+    FreeVariables(Vec<String>),
+    /// The formula translated to an empty Lean expression.
+    Empty,
+}
+
+impl std::fmt::Display for LeanExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LeanExportError::Approximate { value } => write!(
+                f,
+                "≈ {value} is an approximate result; Lean can only prove exact values"
+            ),
+            LeanExportError::FreeVariables(vars) => {
+                write!(f, "formula has free variables: {}", vars.join(", "))
+            }
+            LeanExportError::Empty => write!(f, "formula is empty"),
+        }
+    }
+}
+
+impl std::error::Error for LeanExportError {}
+
+/// Write a Lean 4 / Mathlib theorem stating that a formula equals a computed value.
+///
+/// Only exact values are accepted. An approximate value returns
+/// [`LeanExportError::Approximate`] instead of a theorem Lean would reject or,
+/// worse, a claim about a rounded number.
+///
+/// ```
+/// use std::collections::HashMap;
+/// use rustmath_core::{evaluate_latex, lean4_value_theorem};
+///
+/// let src = r"\frac{1}{3}+\frac{1}{6}";
+/// let value = evaluate_latex(src, &HashMap::new()).unwrap();
+/// let lean = lean4_value_theorem(src, &value, "sum_halves").unwrap();
+/// assert!(lean.contains("theorem sum_halves"));
+/// assert!(lean.contains("(1 / 2 : ℝ)"));
+///
+/// let root = evaluate_latex(r"\sqrt{2}", &HashMap::new()).unwrap();
+/// assert!(lean4_value_theorem(r"\sqrt{2}", &root, "root").is_err());
+/// ```
+pub fn lean4_value_theorem(
+    source: &str,
+    value: &crate::value::Number,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    let Some(lean_value) = value.to_lean4() else {
+        return Err(LeanExportError::Approximate {
+            value: value.to_f64(),
+        });
+    };
+    format_value_theorem(source, &lean_value, theorem_name)
+}
+
+/// Write a Lean 4 / Mathlib theorem for an arbitrary-precision [`BigNumber`](crate::value::BigNumber) result.
+pub fn lean4_big_value_theorem(
+    source: &str,
+    value: &crate::value::BigNumber,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    let Some(lean_value) = value.to_lean4() else {
+        return Err(LeanExportError::Approximate {
+            value: value.to_f64(),
+        });
+    };
+    format_value_theorem(source, &lean_value, theorem_name)
+}
+
+/// Write a Lean 4 / Mathlib theorem for a [`SymbolicValue`](crate::value::SymbolicValue)
+/// (supporting exact rationals as well as simplified radicals / exact trig constants).
+pub fn lean4_symbolic_value_theorem(
+    source: &str,
+    value: &crate::value::SymbolicValue,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    match value {
+        crate::value::SymbolicValue::Rational(r) => {
+            let lean_val = if r.is_integer() {
+                format!("({} : ℝ)", r.num)
+            } else {
+                format!("({} / {} : ℝ)", r.num, r.den)
+            };
+            format_value_theorem(source, &lean_val, theorem_name)
+        }
+        crate::value::SymbolicValue::Symbolic { latex, .. } => {
+            lean4_identity_theorem(source, latex, theorem_name)
+        }
+        crate::value::SymbolicValue::Approx(v) => Err(LeanExportError::Approximate { value: *v }),
+    }
+}
+
+fn format_value_theorem(
+    source: &str,
+    lean_value: &str,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    let list = crate::parser::parse_auto(source);
+    let mut vars = BTreeSet::new();
+    collect_free_vars(&list, &mut vars);
+    if !vars.is_empty() {
+        return Err(LeanExportError::FreeVariables(vars.into_iter().collect()));
+    }
+    let lean_expr = to_lean4(&list);
+    if lean_expr.trim().is_empty() {
+        return Err(LeanExportError::Empty);
+    }
+    let safe_name: String = theorem_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let thm_name = if safe_name.is_empty() {
+        "rustmath_value".to_string()
+    } else {
+        safe_name
+    };
+    Ok(format!(
+        "import Mathlib\n\nopen Real\n\ntheorem {} :\n    ({} : ℝ) = {} := by\n  norm_num\n",
+        thm_name, lean_expr, lean_value
+    ))
+}
+
+/// Generate a Lean 4 / Mathlib theorem proving a symbolic algebraic identity `lhs = rhs`
+/// with universally quantified real variables using `ring` (or `field_simp; ring` when divisions appear).
+pub fn lean4_identity_theorem(
+    lhs_source: &str,
+    rhs_source: &str,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    let lhs_list = crate::parser::parse_auto(lhs_source);
+    let rhs_list = crate::parser::parse_auto(rhs_source);
+    let lhs_lean = to_lean4(&lhs_list);
+    let rhs_lean = to_lean4(&rhs_list);
+    if lhs_lean.trim().is_empty() || rhs_lean.trim().is_empty() {
+        return Err(LeanExportError::Empty);
+    }
+    let mut vars = BTreeSet::new();
+    collect_free_vars(&lhs_list, &mut vars);
+    collect_free_vars(&rhs_list, &mut vars);
+
+    let binders = if vars.is_empty() {
+        String::new()
+    } else {
+        let bs: Vec<String> = vars.iter().map(|v| format!("({v} : ℝ)")).collect();
+        format!(" {}", bs.join(" "))
+    };
+    let tactic = if lhs_lean.contains('/') || rhs_lean.contains('/') {
+        "field_simp; ring"
+    } else {
+        "ring"
+    };
+    let safe_name = sanitize_theorem_name(theorem_name, "rustmath_identity");
+    Ok(format!(
+        "import Mathlib\n\nopen Real\n\ntheorem {safe_name}{binders} :\n    ({lhs_lean} : ℝ) = ({rhs_lean} : ℝ) := by\n  {tactic}\n"
+    ))
+}
+
+/// Generate a Lean 4 / Mathlib `HasDerivAt` theorem stating `d/d(var) [source] = deriv_source`
+/// using constructive `HasDerivAt` combinators (`hasDerivAt_id'`, `.pow`, `.sin`, `.cos`, `.exp`, etc.).
+pub fn lean4_derivative_theorem(
+    source: &str,
+    var: &str,
+    deriv_source: &str,
+    theorem_name: &str,
+) -> Result<String, LeanExportError> {
+    let f_list = crate::parser::parse_auto(source);
+    let df_list = crate::parser::parse_auto(deriv_source);
+    let f_lean = to_lean4(&f_list);
+    let df_lean = to_lean4(&df_list);
+    if f_lean.trim().is_empty() || df_lean.trim().is_empty() {
+        return Err(LeanExportError::Empty);
+    }
+    let mut vars = BTreeSet::new();
+    collect_free_vars(&f_list, &mut vars);
+    collect_free_vars(&df_list, &mut vars);
+    vars.insert(var.to_string());
+    let binders: Vec<String> = vars.iter().map(|v| format!("({v} : ℝ)")).collect();
+    let safe_name = sanitize_theorem_name(theorem_name, "rustmath_deriv");
+
+    let proof_body = if let Ok(expr) = crate::cas::mathlist_to_expr(&f_list) {
+        if let Some(term) = build_has_deriv_at_proof(&expr, var) {
+            format!("  convert {term} using 1\n  ring")
+        } else {
+            "  fun_prop".to_string()
+        }
+    } else {
+        "  fun_prop".to_string()
+    };
+
+    Ok(format!(
+        "import Mathlib\n\nopen Real\n\ntheorem {safe_name} {} :\n    HasDerivAt (fun {var} : ℝ => {f_lean}) ({df_lean}) {var} := by\n{proof_body}\n",
+        binders.join(" ")
+    ))
+}
+
+fn expr_contains_var(expr: &crate::cas::Expr, var: &str) -> bool {
+    use crate::cas::Expr;
+    match expr {
+        Expr::Num(_) | Expr::ExactInt(_) => false,
+        Expr::Var(v) => v == var,
+        Expr::Neg(a) | Expr::Abs(a) | Expr::Factorial(a) | Expr::Call(_, a) => {
+            expr_contains_var(a, var)
+        }
+        Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Div(a, b)
+        | Expr::Pow(a, b)
+        | Expr::Equation(a, b)
+        | Expr::Compare(a, _, b) => expr_contains_var(a, var) || expr_contains_var(b, var),
+        Expr::CallMulti(_, args) => args.iter().any(|a| expr_contains_var(a, var)),
+        _ => true,
+    }
+}
+
+fn expr_to_lean_inline(expr: &crate::cas::Expr) -> String {
+    to_lean4(&crate::cas::expr_to_mathlist(expr))
+}
+
+fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String> {
+    use crate::cas::Expr;
+    if !expr_contains_var(expr, var) {
+        let c = expr_to_lean_inline(expr);
+        return Some(format!("(hasDerivAt_const {var} ({c} : ℝ))"));
+    }
+    match expr {
+        Expr::Var(v) if v == var => Some(format!("(hasDerivAt_id' {var})")),
+        Expr::Neg(a) => Some(format!("({}).neg", build_has_deriv_at_proof(a, var)?)),
+        Expr::Add(a, b) => Some(format!(
+            "({}).add ({})",
+            build_has_deriv_at_proof(a, var)?,
+            build_has_deriv_at_proof(b, var)?
+        )),
+        Expr::Sub(a, b) => Some(format!(
+            "({}).sub ({})",
+            build_has_deriv_at_proof(a, var)?,
+            build_has_deriv_at_proof(b, var)?
+        )),
+        Expr::Mul(a, b) => Some(format!(
+            "({}).mul ({})",
+            build_has_deriv_at_proof(a, var)?,
+            build_has_deriv_at_proof(b, var)?
+        )),
+        Expr::Div(a, b) if !expr_contains_var(b, var) => {
+            let c = expr_to_lean_inline(b);
+            Some(format!(
+                "({}).div_const ({c} : ℝ)",
+                build_has_deriv_at_proof(a, var)?
+            ))
+        }
+        Expr::Pow(base, exp) => {
+            if let Expr::Num(n) = exp.as_ref()
+                && *n >= 1.0 && (n - n.round()).abs() < 1e-12 && *n <= 32.0 {
+                    let k = n.round() as u32;
+                    return Some(format!("({}).pow {k}", build_has_deriv_at_proof(base, var)?));
+                }
+            None
+        }
+        Expr::Call(name, u) => {
+            let pu = build_has_deriv_at_proof(u, var)?;
+            match name.as_str() {
+                "sin" => Some(format!("({pu}).sin")),
+                "cos" => Some(format!("({pu}).cos")),
+                "exp" => Some(format!("({pu}).exp")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Generate a Lean 4 theorem for an exact number-theory statement (e.g. `Nat.gcd 48 18 = 6`)
+/// verified by `decide` / `norm_num`.
+pub fn lean4_number_theory_theorem(statement: &str, theorem_name: &str) -> String {
+    let safe_name = sanitize_theorem_name(theorem_name, "rustmath_nt");
+    format!(
+        "import Mathlib\n\ntheorem {safe_name} :\n    {statement} := by\n  norm_num\n"
+    )
+}
+
+fn sanitize_theorem_name(name: &str, fallback: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        fallback.to_string()
+    } else {
+        safe
+    }
 }

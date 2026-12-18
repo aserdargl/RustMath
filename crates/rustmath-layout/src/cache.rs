@@ -95,9 +95,7 @@ struct CacheKey {
 
 /// High-throughput, OpenType `MATH`-backed SVG renderer with bounded in-memory caching.
 ///
-/// Designed specifically to replace heavyweight JS MathLive instances in read-only WebView
-/// surfaces (Datenburg Sheet cells, Calculations documents, Equation Plotter legends) while
-/// preserving 100% typographic parity with RustMath Studio & Definitions.
+/// Used for read-only worksheet cells and equation legends.
 pub struct SvgRenderCache {
     ot_font: Option<OpenTypeMathFont>,
     capacity: usize,
@@ -199,11 +197,10 @@ impl SvgRenderCache {
         if let Some(cached) = self.entries.get(&key).cloned() {
             self.hits += 1;
             // True LRU: promote accessed key to most-recently-used position
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                if let Some(k) = self.order.remove(pos) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key)
+                && let Some(k) = self.order.remove(pos) {
                     self.order.push_back(k);
                 }
-            }
             let mut hit = cached;
             hit.id = id;
             hit.cache_hit = true;
@@ -270,11 +267,10 @@ impl SvgRenderCache {
             cache_hit: false,
         };
 
-        if self.entries.len() >= self.capacity {
-            if let Some(evict_key) = self.order.pop_front() {
+        if self.entries.len() >= self.capacity
+            && let Some(evict_key) = self.order.pop_front() {
                 self.entries.remove(&evict_key);
             }
-        }
         self.order.push_back(key.clone());
         self.entries.insert(key, result.clone());
 

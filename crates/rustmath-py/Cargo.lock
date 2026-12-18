@@ -223,17 +223,43 @@ name = "rustmath-core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
+]
+
+[[package]]
+name = "rustmath-editor"
+version = "0.1.0"
+dependencies = [
+ "rustmath-core",
+ "serde",
 ]
 
 [[package]]
 name = "rustmath-layout"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "rustmath-core",
  "serde",
  "tiny-skia",
  "ttf-parser",
+]
+
+[[package]]
+name = "rustmath-lean"
+version = "0.1.0"
+dependencies = [
+ "rustmath-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rustmath-plot"
+version = "0.1.0"
+dependencies = [
+ "rustmath-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -242,7 +268,10 @@ version = "0.1.0"
 dependencies = [
  "pyo3",
  "rustmath-core",
+ "rustmath-editor",
  "rustmath-layout",
+ "rustmath-lean",
+ "rustmath-plot",
  "serde_json",
 ]
 

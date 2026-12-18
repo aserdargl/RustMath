@@ -146,6 +146,61 @@ pub fn diagnose_latex(input: &str) -> Vec<FormulaDiagnostic> {
         });
     }
 
+    // Dimensional / unit consistency check when syntax is valid and units appear
+    if diags.is_empty()
+        && (input.contains("\\SI")
+            || input.contains("\\qty")
+            || input.contains("\\unit")
+            || input.contains("\\text{")
+            || input.contains("\\mathrm{"))
+    {
+        let ast = crate::parser::parse_latex(input);
+        if let Ok(expr) = crate::cas::mathlist_to_expr(&ast)
+            && let Err(err) = crate::units::eval_quantity(&expr, &std::collections::HashMap::new()) {
+                let lower = err.to_lowercase();
+                if lower.contains("dimension")
+                    || lower.contains("incompatible")
+                    || lower.contains("boyut")
+                    || lower.contains("unit")
+                {
+                    diags.push(FormulaDiagnostic {
+                        start: 0,
+                        end: input.len(),
+                        severity: DiagnosticSeverity::Error,
+                        message: format!("Birim / boyut tutarsızlığı: {err}"),
+                        suggestion: Some("Toplanan veya karşılaştırılan terimlerin aynı fiziksel boyutta olduğundan emin olun".into()),
+                    });
+                }
+            }
+    }
+
+    // Semantic disambiguation: single-letter `f(...)` could mean function call or `f * (...)`
+    if diags.is_empty() {
+        let mut idx = 0usize;
+        while idx + 1 < bytes.len() {
+            if bytes[idx].is_ascii_alphabetic() && bytes[idx + 1] == b'(' {
+                let prev_is_ident_or_cmd = idx > 0
+                    && (bytes[idx - 1].is_ascii_alphabetic() || bytes[idx - 1] == b'\\');
+                if !prev_is_ident_or_cmd {
+                    let ch = bytes[idx] as char;
+                    diags.push(FormulaDiagnostic {
+                        start: idx,
+                        end: idx + 2,
+                        severity: DiagnosticSeverity::Warning,
+                        message: format!(
+                            "Anlamsal belirsizlik: `{ch}(...)` fonksiyon çağrısı mı yoksa `{ch} · (...)` çarpımı mı?"
+                        ),
+                        suggestion: Some(format!(
+                            "Çarpım ise `{ch} \\cdot (...)` yazın; fonksiyon ise `{ch}` tanımlı olmalı"
+                        )),
+                    });
+                    break;
+                }
+            }
+            idx += 1;
+        }
+    }
+
     diags
 }
 

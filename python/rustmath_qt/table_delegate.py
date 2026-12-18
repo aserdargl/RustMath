@@ -1,7 +1,7 @@
-"""WebView-free `QStyledItemDelegate` for rendering & editing 2D RustMath equations in Qt tables.
+"""Native `QStyledItemDelegate` for rendering & editing 2D RustMath equations in Qt tables.
 
 Designed for Datenburg's Equation Plotter tables, Sheet spreadsheets, and Definitions grids:
-- Zero WebView / MathLive overhead — renders crisp 2D fractions, roots, integrals, matrices,
+- Renders crisp 2D fractions, roots, integrals, matrices,
   and multi-branch `cases` directly via `QPainter` using cached Rust OpenType `MATH` layouts.
 - Double-clicking (or pressing Enter/F2) opens an inline native `RustMathCanvas` editor right
   inside the cell with instant commit (`Enter`) and cancel (`Esc`).

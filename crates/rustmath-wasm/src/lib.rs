@@ -87,7 +87,7 @@ pub fn diagnose_json(input: &str) -> String {
     serde_json::to_string(&diags).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Return interactive `SlotHitBox` geometry as JSON for click/hover highlighting in WebView/browser.
+/// Return interactive `SlotHitBox` geometry as JSON for click/hover highlighting in browser.
 #[wasm_bindgen]
 pub fn hit_boxes_json(input: &str, font_size: f32, display: bool) -> String {
     let ast = parse_auto(input);
@@ -98,6 +98,34 @@ pub fn hit_boxes_json(input: &str, font_size: f32, display: bool) -> String {
     };
     let layout = layout_math_styled(&ast, &DefaultMetrics, font_size, style, None, false, &[]);
     serde_json::to_string(&layout.hit_boxes).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Simplify a formula symbolically (polynomial/rational/trig/radical) and return LaTeX.
+#[wasm_bindgen]
+pub fn simplify_formula_latex(input: &str) -> Result<String, JsValue> {
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input))
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(rustmath_core::expr_to_latex(&rustmath_core::simplify(&expr)))
+}
+
+/// Solve an equation or inequality step-by-step and return JSON `StepSolution`.
+#[wasm_bindgen]
+pub fn solve_steps_json(input: &str, var: &str) -> Result<String, JsValue> {
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input))
+        .map_err(|e| JsValue::from_str(&e))?;
+    let sol = match expr {
+        rustmath_core::Expr::Compare(_, _, _) => rustmath_core::solve_inequality_steps(&expr, var),
+        _ => rustmath_core::solve_equation_steps(&expr, var),
+    }
+    .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&sol).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Generate a Lean 4 `ring` / `field_simp; ring` identity theorem for `lhs = rhs`.
+#[wasm_bindgen]
+pub fn lean4_identity_theorem_wasm(lhs: &str, rhs: &str, name: &str) -> Result<String, JsValue> {
+    rustmath_core::lean4_identity_theorem(lhs, rhs, name)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Translate LaTeX / formula into Lean 4 / Mathlib expression syntax.
@@ -120,4 +148,143 @@ pub fn render_lean4_svg(lean_input: &str, font_size: f32) -> String {
     let mut opts = SvgRenderOptions::inline();
     opts.aria_label = Some(to_speech_en(&ast));
     render_svg_with_font(&layout, None, &opts).svg
+}
+
+/// Interactive WYSIWYG formula editor for browser / WASM playgrounds.
+#[wasm_bindgen]
+pub struct WasmMathEditor {
+    inner: rustmath_editor::MathEditor,
+}
+
+#[wasm_bindgen]
+impl WasmMathEditor {
+    #[wasm_bindgen(constructor)]
+    pub fn new(initial: Option<String>) -> Self {
+        let inner = match initial {
+            Some(s) if !s.trim().is_empty() => rustmath_editor::MathEditor::from_auto(&s),
+            _ => rustmath_editor::MathEditor::new(),
+        };
+        Self { inner }
+    }
+
+    pub fn set_latex(&mut self, latex: &str) {
+        self.inner.set_latex(latex);
+    }
+
+    pub fn to_latex(&self) -> String {
+        self.inner.to_latex()
+    }
+
+    pub fn insert_char(&mut self, ch: &str) {
+        if let Some(c) = ch.chars().next() {
+            self.inner.insert_char(c);
+        }
+    }
+
+    pub fn insert_command(&mut self, name: &str) -> bool {
+        self.inner.insert_command(name)
+    }
+
+    pub fn insert_template_latex(&mut self, latex: &str) {
+        self.inner.insert_template_latex(latex);
+    }
+
+    pub fn backspace(&mut self) {
+        self.inner.backspace();
+    }
+
+    pub fn delete_forward(&mut self) {
+        self.inner.delete_forward();
+    }
+
+    pub fn move_left(&mut self, extend_selection: bool) {
+        self.inner.move_left(extend_selection);
+    }
+
+    pub fn move_right(&mut self, extend_selection: bool) {
+        self.inner.move_right(extend_selection);
+    }
+
+    pub fn move_up(&mut self) {
+        self.inner.move_up();
+    }
+
+    pub fn move_down(&mut self) {
+        self.inner.move_down();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.inner.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.inner.redo()
+    }
+
+    pub fn render_svg(&self, font_size: f32) -> String {
+        let sel = rustmath_core::Selection::collapsed(self.inner.cursor().clone());
+        let layout = layout_math_styled(
+            &self.inner.root,
+            &DefaultMetrics,
+            font_size,
+            MathStyle::Display,
+            Some(&sel),
+            false,
+            &self.inner.known_aliases,
+        );
+        let mut opts = SvgRenderOptions::inline();
+        opts.aria_label = Some(to_speech_en(&self.inner.root));
+        render_svg_with_font(&layout, None, &opts).svg
+    }
+
+    pub fn evaluate(&self) -> String {
+        let latex = self.inner.to_latex();
+        match rustmath_core::evaluate_latex(&latex, &std::collections::HashMap::new()) {
+            Ok(v) => v.to_string(),
+            Err(e) => format!("Err: {e}"),
+        }
+    }
+}
+
+/// Sample a 2D curve with optional parameter map (`params_json`, e.g. `{"a":2.0}`) and return JSON.
+#[wasm_bindgen]
+pub fn sample_plot_2d_json(
+    formula: &str,
+    var: &str,
+    x_min: f64,
+    x_max: f64,
+    samples: usize,
+    params_json: &str,
+) -> Result<String, JsValue> {
+    let params: std::collections::HashMap<String, f64> = if params_json.trim().is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        serde_json::from_str(params_json).map_err(|e| JsValue::from_str(&e.to_string()))?
+    };
+    let data = rustmath_plot::sample_plot_curve(formula, var, x_min, x_max, samples, params, &[])
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&data).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Sample a 3D surface `z = f(x, y)` on `[x_min, x_max] × [y_min, y_max]` and return JSON.
+#[wasm_bindgen]
+pub fn sample_plot_3d_json(
+    formula: &str,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    nx: usize,
+    ny: usize,
+) -> Result<String, JsValue> {
+    let sampler = rustmath_plot::SurfaceSampler::compile(
+        formula,
+        "x",
+        "y",
+        std::collections::HashMap::new(),
+        &[],
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    let mesh = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
+    serde_json::to_string(&mesh).map_err(|e| JsValue::from_str(&e.to_string()))
 }

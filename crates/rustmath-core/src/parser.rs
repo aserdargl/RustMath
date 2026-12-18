@@ -28,6 +28,9 @@ pub fn parse_auto(input: &str) -> MathList {
     if trimmed.is_empty() {
         return MathList::new();
     }
+    if trimmed.contains('∫') {
+        return parse_latex(&trimmed.replace('∫', r"\int "));
+    }
     if trimmed.contains('\\') || trimmed.contains("^{") || trimmed.contains("_{") {
         parse_latex(trimmed)
     } else {
@@ -39,7 +42,14 @@ pub fn parse_auto(input: &str) -> MathList {
 /// `array([[1, 2], [3, 4]])`, `det(array(...))`, `piecewise(x >= 0, x**2, -x)`,
 /// `integral(x**2, x, 0, 3)`, `sum(1/n**2, n, 1, 10)`) into full 2D structural `MathList` AST.
 pub fn parse_datenburg_formula(input: &str) -> MathList {
-    let mut parser = FormulaParser::new(input);
+    parse_datenburg_formula_depth(input, 0)
+}
+
+fn parse_datenburg_formula_depth(input: &str, depth: usize) -> MathList {
+    if depth >= MAX_PARSE_DEPTH {
+        return MathList::new();
+    }
+    let mut parser = FormulaParser::new_with_depth(input, depth);
     let mut out = parser.parse_equation();
     // Never silently drop unconsumed trailing characters
     parser.skip_ws();
@@ -103,14 +113,17 @@ enum StopCondition {
     EndEnv,
 }
 
+const MAX_PARSE_DEPTH: usize = 128;
+
 struct LatexParser<'a> {
     src: &'a str,
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> LatexParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self { src, pos: 0, depth: 0 }
     }
 
     fn rest(&self) -> &'a str {
@@ -153,13 +166,12 @@ impl<'a> LatexParser<'a> {
     fn read_command_name(&mut self) -> String {
         // Assumes leading `\` already consumed
         let mut name = String::new();
-        if let Some(c) = self.peek() {
-            if !c.is_ascii_alphabetic() {
+        if let Some(c) = self.peek()
+            && !c.is_ascii_alphabetic() {
                 self.bump();
                 name.push(c);
                 return name;
             }
-        }
         while let Some(c) = self.peek() {
             if c.is_ascii_alphabetic() {
                 self.bump();
@@ -172,6 +184,9 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_group(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
         self.skip_ws();
         if self.peek() == Some('{') {
             self.bump();
@@ -212,6 +227,10 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_list(&mut self, stop: StopCondition) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
+        self.depth += 1;
         let mut nodes: Vec<Node> = Vec::new();
         loop {
             self.skip_ws();
@@ -248,6 +267,7 @@ impl<'a> LatexParser<'a> {
                 self.bump();
             }
         }
+        self.depth -= 1;
         MathList::from_nodes(nodes)
     }
 
@@ -299,9 +319,25 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_atom(&mut self) -> Option<Node> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return None;
+        }
         self.skip_ws();
         let c = self.peek()?;
         match c {
+            '□' => {
+                self.bump();
+                Some(Node::Placeholder)
+            }
+            '≔' => {
+                self.bump();
+                Some(Node::symbol("≔", "\\coloneqq", SymbolClass::Relation))
+            }
+            '#' if self.starts_with("#@") || self.starts_with("#?") => {
+                self.bump();
+                self.bump();
+                Some(Node::Placeholder)
+            }
             '\\' => {
                 self.bump();
                 let cmd = self.read_command_name();
@@ -373,16 +409,22 @@ impl<'a> LatexParser<'a> {
     }
 
     fn try_parse_delimited(&mut self, closing: char) -> Option<MathList> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return None;
+        }
+        self.depth += 1;
         let mut nodes = Vec::new();
-        loop {
+        let res = loop {
             self.skip_ws();
-            let c = self.peek()?;
+            let Some(c) = self.peek() else {
+                break None;
+            };
             if c == closing {
                 self.bump();
-                return Some(MathList::from_nodes(nodes));
+                break Some(MathList::from_nodes(nodes));
             }
             if c == '}' || self.starts_with("\\end{") || self.starts_with("\\right") {
-                return None;
+                break None;
             }
             if c == '^' || c == '_' {
                 let is_sup = c == '^';
@@ -394,9 +436,11 @@ impl<'a> LatexParser<'a> {
             if let Some(node) = self.parse_atom() {
                 nodes.push(node);
             } else {
-                return None;
+                break None;
             }
-        }
+        };
+        self.depth -= 1;
+        res
     }
 
     fn parse_command(&mut self, cmd: &str) -> Option<Node> {
@@ -725,7 +769,18 @@ impl<'a> LatexParser<'a> {
                     rows,
                 })
             }
-            "square" | "placeholder" => Some(Node::Placeholder),
+            "coloneq" | "coloneqq" => Some(Node::symbol("≔", "\\coloneqq", SymbolClass::Relation)),
+            "square" => Some(Node::Placeholder),
+            "placeholder" => {
+                self.skip_ws();
+                if self.peek() == Some('[') {
+                    while self.bump().is_some_and(|ch| ch != ']') {}
+                }
+                if self.peek() == Some('{') {
+                    self.parse_raw_braced_text();
+                }
+                Some(Node::Placeholder)
+            }
             "{" => Some(Node::symbol("{", "\\{", SymbolClass::Open)),
             "}" => Some(Node::symbol("}", "\\}", SymbolClass::Close)),
             "|" => Some(Node::symbol("‖", "\\|", SymbolClass::Ordinary)),
@@ -844,14 +899,20 @@ impl<'a> LatexParser<'a> {
 struct FormulaParser<'a> {
     src: &'a str,
     pos: usize,
+    depth: usize,
     errors: Vec<String>,
 }
 
 impl<'a> FormulaParser<'a> {
     fn new(src: &'a str) -> Self {
+        Self::new_with_depth(src, 0)
+    }
+
+    fn new_with_depth(src: &'a str, depth: usize) -> Self {
         Self {
             src,
             pos: 0,
+            depth,
             errors: Vec::new(),
         }
     }
@@ -898,10 +959,18 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_equation(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            self.record_error("İfade iç içe derinlik sınırını aştı");
+            return MathList::new();
+        }
+        self.depth += 1;
         let mut nodes = self.parse_comparison().nodes;
         loop {
             self.skip_ws();
-            if self.peek() == Some('=') && !self.starts_with("==") {
+            if self.consume_str(":=") || self.consume_str("≔") {
+                nodes.push(Node::symbol("≔", "\\coloneqq", SymbolClass::Relation));
+                nodes.extend(self.parse_comparison().nodes);
+            } else if self.peek() == Some('=') && !self.starts_with("==") {
                 self.bump();
                 nodes.push(Node::char_symbol('='));
                 nodes.extend(self.parse_comparison().nodes);
@@ -909,12 +978,19 @@ impl<'a> FormulaParser<'a> {
                 break;
             }
         }
+        self.depth -= 1;
         MathList::from_nodes(nodes)
     }
 
     fn parse_comparison(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
         let mut nodes = self.parse_additive().nodes;
         loop {
+            if self.depth >= MAX_PARSE_DEPTH {
+                break;
+            }
             self.skip_ws();
             let op = if self.consume_str("<=") {
                 Some(lookup_symbol_node("leq").unwrap())
@@ -948,8 +1024,14 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_additive(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
         let mut nodes = self.parse_multiplicative().nodes;
         loop {
+            if self.depth >= MAX_PARSE_DEPTH {
+                break;
+            }
             self.skip_ws();
             match self.peek() {
                 Some('+') => {
@@ -969,9 +1051,16 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_multiplicative(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
         let mut left = self.parse_unary();
         loop {
+            if self.depth >= MAX_PARSE_DEPTH {
+                break;
+            }
             self.skip_ws();
+            let pos_before = self.pos;
             if self.starts_with("//") {
                 self.pos += 2;
                 self.record_error("Desteklenmeyen tamsayı bölme operatörü: '//'");
@@ -1013,9 +1102,15 @@ impl<'a> FormulaParser<'a> {
             {
                 // Implicit multiplication (e.g. `15 kg`, `2x`, `12 m/s`, `0.005 m^2`)
                 let right = self.parse_unary();
+                if self.pos == pos_before {
+                    break;
+                }
                 left.nodes.push(Node::symbol("·", "\\cdot", SymbolClass::Binary));
                 left.nodes.extend(right.nodes);
             } else {
+                break;
+            }
+            if self.pos == pos_before {
                 break;
             }
         }
@@ -1023,17 +1118,26 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_unary(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            self.record_error("İfade iç içe derinlik sınırını aştı");
+            return MathList::new();
+        }
         self.skip_ws();
         match self.peek() {
             Some('-') => {
                 self.bump();
+                self.depth += 1;
                 let mut inner = self.parse_unary();
+                self.depth -= 1;
                 inner.nodes.insert(0, Node::char_symbol('-'));
                 inner
             }
             Some('+') => {
                 self.bump();
-                self.parse_unary()
+                self.depth += 1;
+                let inner = self.parse_unary();
+                self.depth -= 1;
+                inner
             }
             _ => self.parse_power(),
         }
@@ -1056,8 +1160,14 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_postfix(&mut self) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return MathList::new();
+        }
         let mut expr = self.parse_primary();
         loop {
+            if self.depth >= MAX_PARSE_DEPTH {
+                break;
+            }
             self.skip_ws();
             if self.peek() == Some('[') {
                 self.bump(); // consume `[`
@@ -1099,6 +1209,10 @@ impl<'a> FormulaParser<'a> {
         let Some(c) = self.peek() else {
             return MathList::new();
         };
+
+        if self.consume_str("□") || (c == '#' && (self.consume_str("#@") || self.consume_str("#?"))) {
+            return MathList::single(Node::Placeholder);
+        }
 
         if c == '(' {
             self.bump();
@@ -1211,6 +1325,11 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_function_call(&mut self, name: &str) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            self.record_error("İfade iç içe derinlik sınırını aştı");
+            return MathList::new();
+        }
+        let next_depth = self.depth + 1;
         let args = self.parse_call_args();
         let lower = name.to_lowercase();
 
@@ -1218,7 +1337,7 @@ impl<'a> FormulaParser<'a> {
             "sqrt" => {
                 let rad = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 MathList::single(Node::Radical {
                     radicand: rad,
@@ -1228,7 +1347,7 @@ impl<'a> FormulaParser<'a> {
             "abs" => {
                 let body = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 MathList::single(Node::Delimiter {
                     kind: DelimiterKind::Abs,
@@ -1238,7 +1357,7 @@ impl<'a> FormulaParser<'a> {
             "floor" => {
                 let body = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 MathList::single(Node::Delimiter {
                     kind: DelimiterKind::Floor,
@@ -1248,7 +1367,7 @@ impl<'a> FormulaParser<'a> {
             "ceil" => {
                 let body = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 MathList::single(Node::Delimiter {
                     kind: DelimiterKind::Ceil,
@@ -1257,7 +1376,7 @@ impl<'a> FormulaParser<'a> {
             }
             "array" | "matrix" => {
                 if let Some(arg) = args.first() {
-                    let mut sub = FormulaParser::new(arg);
+                    let mut sub = FormulaParser::new_with_depth(arg, next_depth);
                     sub.parse_bracket_matrix(MatrixKind::Paren)
                 } else {
                     MathList::new()
@@ -1270,10 +1389,10 @@ impl<'a> FormulaParser<'a> {
                         .strip_prefix("array(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        let mut sub = FormulaParser::new(inner);
+                        let mut sub = FormulaParser::new_with_depth(inner, next_depth);
                         return sub.parse_bracket_matrix(MatrixKind::Pipe);
                     }
-                    let body = parse_datenburg_formula(trimmed);
+                    let body = parse_datenburg_formula_depth(trimmed, next_depth);
                     return MathList::from_nodes(vec![
                         Node::function("det"),
                         Node::Delimiter {
@@ -1291,10 +1410,10 @@ impl<'a> FormulaParser<'a> {
                         .strip_prefix("array(")
                         .and_then(|s| s.strip_suffix(')'))
                     {
-                        let mut sub = FormulaParser::new(inner);
+                        let mut sub = FormulaParser::new_with_depth(inner, next_depth);
                         return sub.parse_bracket_matrix(MatrixKind::DoublePipe);
                     }
-                    let body = parse_datenburg_formula(trimmed);
+                    let body = parse_datenburg_formula_depth(trimmed, next_depth);
                     return MathList::single(Node::Delimiter {
                         kind: DelimiterKind::Norm,
                         body,
@@ -1307,12 +1426,12 @@ impl<'a> FormulaParser<'a> {
                 let mut i = 0;
                 while i < args.len() {
                     if i + 1 < args.len() {
-                        let cond = parse_datenburg_formula(&args[i]);
-                        let val = parse_datenburg_formula(&args[i + 1]);
+                        let cond = parse_datenburg_formula_depth(&args[i], next_depth);
+                        let val = parse_datenburg_formula_depth(&args[i + 1], next_depth);
                         rows.push(vec![val, cond]);
                         i += 2;
                     } else {
-                        let val = parse_datenburg_formula(&args[i]);
+                        let val = parse_datenburg_formula_depth(&args[i], next_depth);
                         let otherwise = parse_latex(r"\text{otherwise}");
                         rows.push(vec![val, otherwise]);
                         i += 1;
@@ -1330,11 +1449,11 @@ impl<'a> FormulaParser<'a> {
                 // integral(expr, x) or integral(expr, x, a, b)
                 let body = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 let var = args.get(1).map(|s| s.trim()).unwrap_or("x");
-                let lower = args.get(2).map(|a| parse_datenburg_formula(a));
-                let upper = args.get(3).map(|a| parse_datenburg_formula(a));
+                let lower = args.get(2).map(|a| parse_datenburg_formula_depth(a, next_depth));
+                let upper = args.get(3).map(|a| parse_datenburg_formula_depth(a, next_depth));
                 let mut nodes = vec![Node::BigOp {
                     kind: crate::ast::BigOpKind::Integral,
                     lower,
@@ -1355,12 +1474,12 @@ impl<'a> FormulaParser<'a> {
                 };
                 let body = args
                     .first()
-                    .map(|a| parse_datenburg_formula(a))
+                    .map(|a| parse_datenburg_formula_depth(a, next_depth))
                     .unwrap_or_default();
                 let var = args.get(1).map(|s| s.trim()).unwrap_or("n");
                 let start = args.get(2).map(|s| s.trim()).unwrap_or("1");
-                let upper = args.get(3).map(|a| parse_datenburg_formula(a));
-                let lower_list = parse_datenburg_formula(&format!("{} = {}", var, start));
+                let upper = args.get(3).map(|a| parse_datenburg_formula_depth(a, next_depth));
+                let lower_list = parse_datenburg_formula_depth(&format!("{} = {}", var, start), next_depth);
                 let mut nodes = vec![Node::BigOp {
                     kind,
                     lower: Some(lower_list),
@@ -1382,7 +1501,7 @@ impl<'a> FormulaParser<'a> {
                     if i > 0 {
                         arg_nodes.push(Node::char_symbol(','));
                     }
-                    arg_nodes.extend(parse_datenburg_formula(a).nodes);
+                    arg_nodes.extend(parse_datenburg_formula_depth(a, next_depth).nodes);
                 }
                 // Always preserve function calls (built-in AND user/domain functions like
                 // `x_at_y(2)`, `y_at_x(2)`, `atan2(y, x)`) as `Node::Function` so they never
@@ -1398,6 +1517,11 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_bracket_matrix(&mut self, kind: MatrixKind) -> MathList {
+        if self.depth >= MAX_PARSE_DEPTH {
+            self.record_error("İfade iç içe derinlik sınırını aştı");
+            return MathList::new();
+        }
+        let next_depth = self.depth + 1;
         self.skip_ws();
         if self.peek() != Some('[') {
             return MathList::new();
@@ -1434,7 +1558,7 @@ impl<'a> FormulaParser<'a> {
                     .unwrap_or(rt);
                 let cells = split_top_level(inner, ',')
                     .into_iter()
-                    .map(|c| parse_datenburg_formula(&c))
+                    .map(|c| parse_datenburg_formula_depth(&c, next_depth))
                     .collect();
                 rows.push(cells);
             }
@@ -1442,7 +1566,7 @@ impl<'a> FormulaParser<'a> {
             // 1D row vector `[1, 2, 3]`
             let cells = row_strs
                 .into_iter()
-                .map(|c| parse_datenburg_formula(&c))
+                .map(|c| parse_datenburg_formula_depth(&c, next_depth))
                 .collect();
             rows.push(cells);
         }
@@ -1486,15 +1610,14 @@ fn split_top_level(s: &str, sep: char) -> Vec<String> {
 }
 
 fn unwrap_outer_parens(list: MathList) -> MathList {
-    if list.nodes.len() == 1 {
-        if let Node::Delimiter {
+    if list.nodes.len() == 1
+        && let Node::Delimiter {
             kind: DelimiterKind::Paren,
             body,
         } = &list.nodes[0]
         {
             return body.clone();
         }
-    }
     list
 }
 
@@ -1507,8 +1630,8 @@ fn ident_to_mathlist(ident: &str) -> MathList {
     }
     // Convert `Force_max` / `Area_0` / `sigma_x` into proper visual subscript while keeping
     // both head and tail atomic (NEVER splitting `Force` into `F * o * r * c * e`!).
-    if let Some((head, tail)) = ident.split_once('_') {
-        if !head.is_empty() && !tail.is_empty() {
+    if let Some((head, tail)) = ident.split_once('_')
+        && !head.is_empty() && !tail.is_empty() {
             let base = ident_to_mathlist(head);
             let sub_node = if tail.chars().count() == 1 {
                 Node::char_symbol(tail.chars().next().unwrap())
@@ -1525,7 +1648,6 @@ fn ident_to_mathlist(ident: &str) -> MathList {
                 sub: Some(MathList::single(sub_node)),
             });
         }
-    }
     // Keep contiguous multi-character programming identifiers atomic (`Force`, `Area`, `x1`, `kg`)
     if ident.chars().count() > 1 {
         return MathList::single(Node::Symbol {
@@ -1849,7 +1971,7 @@ pub fn expand_latex_macros(input: &str) -> String {
     }
 
     // Sort longest macro names first so `\RR` matches before `\R`
-    macros.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    macros.sort_by_key(|m| std::cmp::Reverse(m.0.len()));
 
     let mut current = body;
     for _pass in 0..8 {

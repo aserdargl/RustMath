@@ -1,0 +1,12 @@
+[package]
+name = "rustmath-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI math formula converter, code generator, SVG renderer, and CAS evaluator."
+
+[dependencies]
+rustmath-core = { path = "../../crates/rustmath-core" }
+rustmath-layout = { path = "../../crates/rustmath-layout" }
+rustmath-lean = { path = "../../crates/rustmath-lean" }
+serde_json.workspace = true

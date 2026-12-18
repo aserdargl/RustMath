@@ -139,11 +139,10 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
     }
 
     // 1. Direct matrix / piecewise cases translation
-    if list.nodes.len() == 1 {
-        if let Node::Matrix { kind, rows } = &list.nodes[0] {
+    if list.nodes.len() == 1
+        && let Node::Matrix { kind, rows } = &list.nodes[0] {
             return matrix_to_code(*kind, rows, lang);
         }
-    }
 
     // 2. Check for `LHS = Matrix / Cases` (e.g. `f(x) = \begin{cases} ... \end{cases}` or `A = \begin{pmatrix} ...`)
     if let Some(eq_pos) = list
@@ -153,8 +152,8 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
     {
         let lhs_list = MathList::from_nodes(list.nodes[..eq_pos].to_vec());
         let rhs_list = MathList::from_nodes(list.nodes[eq_pos + 1..].to_vec());
-        if rhs_list.nodes.len() == 1 {
-            if let Node::Matrix { kind, rows } = &rhs_list.nodes[0] {
+        if rhs_list.nodes.len() == 1
+            && let Node::Matrix { kind, rows } = &rhs_list.nodes[0] {
                 let lhs_str = sanitize_lhs(&lhs_list, lang);
                 let rhs_str = matrix_to_code(*kind, rows, lang);
                 return match lang {
@@ -166,7 +165,6 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
                     _ => format!("{} = {}", lhs_str, rhs_str),
                 };
             }
-        }
     }
 
     // 3. Standard algebraic / calculus expression translation
@@ -485,18 +483,14 @@ fn cases_to_code(rows: &[Vec<MathList>], lang: TargetLang) -> String {
     }
 }
 
-fn translate_condition(list: &MathList, lang: TargetLang) -> String {
+fn translate_condition(list: &MathList, _lang: TargetLang) -> String {
     let raw = to_asciimath(list);
     let normalized = raw
         .replace('≤', "<=")
         .replace('≥', ">=")
         .replace('≠', "!=")
         .replace('−', "-");
-    if lang == TargetLang::Wolfram {
-        normalized.replace("==", "==").trim().to_string()
-    } else {
-        normalized.trim().to_string()
-    }
+    normalized.trim().to_string()
 }
 
 fn format_num_for_lang(v: f64, lang: TargetLang) -> String {

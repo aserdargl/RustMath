@@ -812,8 +812,8 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
     }
 
     // Simple transcendental equations: f(x) = c
-    if let (Expr::Call(fname, arg), Expr::Num(val)) = (simplify(&lhs), simplify(&rhs)) {
-        if matches!(arg.as_ref(), Expr::Var(v) if v == var) {
+    if let (Expr::Call(fname, arg), Expr::Num(val)) = (simplify(&lhs), simplify(&rhs))
+        && matches!(arg.as_ref(), Expr::Var(v) if v == var) {
             let solved = match fname.as_str() {
                 "ln" => Some(("Üstel Ters İşlem", format!("{} = e^{{{}}} \\approx {}", var, fmt_clean(val), fmt_clean(val.exp())))),
                 "exp" if val > 0.0 => Some(("Doğal Logaritma", format!("{} = \\ln({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.ln())))),
@@ -832,7 +832,113 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 });
             }
         }
-    }
+
+    // Higher-degree univariate polynomial: Rational Root Theorem + Cubic Cardano
+    if let Some(poly) = crate::poly::UniPoly::from_expr(&standard, var)
+        && poly.degree() >= 3 {
+            let rat_roots = poly.rational_roots();
+            if !rat_roots.is_empty() {
+                let mut cur_poly = poly.clone();
+                let mut found_latex = Vec::new();
+                for r in rat_roots {
+                    loop {
+                        let factor = crate::poly::UniPoly::from_coeffs(vec![
+                            -r,
+                            crate::rational::Rational::from_int(1),
+                        ]);
+                        if let Some((quot, rem)) = cur_poly.div_rem(&factor)
+                            && rem.is_zero() {
+                                found_latex.push(r.to_latex());
+                                push_step(
+                                    &mut steps,
+                                    "Rasyonel Kök Teoremi",
+                                    format!("{} = {} köktür; polinom ({} - {}) ile bölünür.", var, r, var, r),
+                                    format!("{} = {}", var, r.to_latex()),
+                                );
+                                cur_poly = quot;
+                                continue;
+                            }
+                        break;
+                    }
+                }
+                if cur_poly.degree() == 0 {
+                    let res = format!("{} \\in \\left\\{{ {} \\right\\}}", var, found_latex.join(",\\; "));
+                    return Ok(StepSolution {
+                        title: format!("Adım Adım Polinom Denklem Çözümü ({})", var),
+                        steps,
+                        result_latex: res,
+                    });
+                } else if cur_poly.degree() <= 2
+                    && let Ok(sub_sol) = solve_equation_steps(&cur_poly.to_expr(var), var) {
+                        for s in sub_sol.steps.into_iter().skip(2) {
+                            steps.push(s);
+                        }
+                        let res = format!(
+                            "{} \\in \\left\\{{ {} \\right\\}} \\;\\text{{ve}}\\; {}",
+                            var,
+                            found_latex.join(",\\; "),
+                            sub_sol.result_latex
+                        );
+                        return Ok(StepSolution {
+                            title: format!("Adım Adım Polinom Denklem Çözümü ({})", var),
+                            steps,
+                            result_latex: res,
+                        });
+                    }
+            }
+
+            // Cubic closed-form (Cardano / trigonometric)
+            if poly.degree() == 3 {
+                let a3 = poly.coeffs[3].to_f64();
+                let a2 = poly.coeffs[2].to_f64() / a3;
+                let a1 = poly.coeffs[1].to_f64() / a3;
+                let a0 = poly.coeffs[0].to_f64() / a3;
+                // Depressed cubic: t^3 + p*t + q = 0 with x = t - a2/3
+                let p = a1 - a2 * a2 / 3.0;
+                let q = (2.0 * a2 * a2 * a2) / 27.0 - (a2 * a1) / 3.0 + a0;
+                let disc = 0.25 * q * q + (p * p * p) / 27.0;
+                push_step(
+                    &mut steps,
+                    "Cardano İndirgenmiş Kübik",
+                    "x = t - b/(3a) dönüşümü ile t³ + p·t + q = 0 elde edilir.",
+                    format!("p = {},\\; q = {},\\; \\Delta_3 = {}", fmt_clean(p), fmt_clean(q), fmt_clean(disc)),
+                );
+                let shift = -a2 / 3.0;
+                let res = if disc > 1e-12 {
+                    let s = disc.sqrt();
+                    let t = (-0.5 * q + s).cbrt() + (-0.5 * q - s).cbrt();
+                    format!("{} = {}", var, fmt_clean(t + shift))
+                } else if disc.abs() <= 1e-12 {
+                    let t1 = 2.0 * (-0.5 * q).cbrt();
+                    let t2 = -(-0.5 * q).cbrt();
+                    format!("{}_{{1}} = {},\\; {}_{{2,3}} = {}", var, fmt_clean(t1 + shift), var, fmt_clean(t2 + shift))
+                } else {
+                    let r = (-p / 3.0).sqrt();
+                    let theta = ((-q / 2.0) / (r * r * r)).clamp(-1.0, 1.0).acos();
+                    let mut roots = [
+                        2.0 * r * (theta / 3.0).cos() + shift,
+                        2.0 * r * ((theta + 2.0 * std::f64::consts::PI) / 3.0).cos() + shift,
+                        2.0 * r * ((theta + 4.0 * std::f64::consts::PI) / 3.0).cos() + shift,
+                    ];
+                    roots.sort_by(|u, v| u.partial_cmp(v).unwrap_or(std::cmp::Ordering::Equal));
+                    format!(
+                        "{}_{{1}} = {},\\; {}_{{2}} = {},\\; {}_{{3}} = {}",
+                        var,
+                        fmt_clean(roots[0]),
+                        var,
+                        fmt_clean(roots[1]),
+                        var,
+                        fmt_clean(roots[2])
+                    )
+                };
+                push_step(&mut steps, "Kübik Kökler", "Cardano formülü ile reel kökler hesaplanır.", res.clone());
+                return Ok(StepSolution {
+                    title: format!("Adım Adım Kübik Denklem Çözümü ({})", var),
+                    steps,
+                    result_latex: res,
+                });
+            }
+        }
 
     // Fallback: Newton-Raphson numeric roots
     let roots = crate::cas::find_roots(expr, var, &std::collections::HashMap::new());
@@ -857,4 +963,120 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
             result_latex: res,
         })
     }
+}
+
+/// Solve a linear or quadratic inequality `lhs <op> rhs` step by step and return interval notation.
+pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    use crate::cas::CmpOp;
+    let Expr::Compare(lhs, op, rhs) = expr else {
+        return Err("Eşitsizlik bekleniyor (<, ≤, >, ≥)".into());
+    };
+    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+        return Err("Eşitsizlik çözümü için <, ≤, > veya ≥ kullanın".into());
+    }
+
+    let mut steps = Vec::new();
+    push_step(
+        &mut steps,
+        "Eşitsizlik",
+        format!("Eşitsizlik {} değişkenine göre çözülür.", var),
+        format!("{} {} {}", expr_to_latex(lhs), op.latex(), expr_to_latex(rhs)),
+    );
+
+    let standard = simplify(&Expr::Sub(lhs.clone(), rhs.clone()));
+    push_step(
+        &mut steps,
+        "Standart Biçim",
+        "Tüm terimler sol tarafa toplanır.",
+        format!("{} {} 0", expr_to_latex(&standard), op.latex()),
+    );
+
+    let (a, b, c) = extract_quadratic_coeffs(&standard, var)
+        .ok_or_else(|| "Şu an yalnızca doğrusal ve ikinci dereceden eşitsizlikler destekleniyor".to_string())?;
+
+    let strict = matches!(op, CmpOp::Lt | CmpOp::Gt);
+    let want_pos = matches!(op, CmpOp::Gt | CmpOp::Ge);
+    let (l_br, r_br) = if strict { ("(", ")") } else { ("[", "]") };
+
+    let res = if a.abs() < 1e-12 {
+        // Linear: b*x + c <op> 0
+        if b.abs() < 1e-12 {
+            let holds = match op {
+                CmpOp::Lt => c < 0.0,
+                CmpOp::Le => c <= 0.0,
+                CmpOp::Gt => c > 0.0,
+                CmpOp::Ge => c >= 0.0,
+                _ => false,
+            };
+            if holds {
+                format!("{} \\in (-\\infty, \\infty)", var)
+            } else {
+                "\\emptyset".into()
+            }
+        } else {
+            let bound = -c / b;
+            let greater = (b > 0.0) == want_pos;
+            if greater {
+                format!("{} \\in {}{}, \\infty)", var, l_br, fmt_clean(bound))
+            } else {
+                format!("{} \\in (-\\infty, {}{}", var, fmt_clean(bound), r_br)
+            }
+        }
+    } else {
+        // Quadratic: a*x^2 + b*x + c <op> 0
+        let disc = b * b - 4.0 * a * c;
+        let same_sign_as_a = (a > 0.0) == want_pos;
+        if disc < -1e-12 {
+            if same_sign_as_a {
+                format!("{} \\in (-\\infty, \\infty)", var)
+            } else {
+                "\\emptyset".into()
+            }
+        } else if disc.abs() <= 1e-12 {
+            let r = -b / (2.0 * a);
+            if same_sign_as_a {
+                if strict {
+                    format!("{} \\in \\mathbb{{R}} \\setminus \\{{{}\\}}", var, fmt_clean(r))
+                } else {
+                    format!("{} \\in (-\\infty, \\infty)", var)
+                }
+            } else if strict {
+                "\\emptyset".into()
+            } else {
+                format!("{} \\in \\{{{}\\}}", var, fmt_clean(r))
+            }
+        } else {
+            let s = disc.sqrt();
+            let mut r1 = (-b - s) / (2.0 * a);
+            let mut r2 = (-b + s) / (2.0 * a);
+            if r1 > r2 {
+                std::mem::swap(&mut r1, &mut r2);
+            }
+            push_step(
+                &mut steps,
+                "Kritik Kökler",
+                "İşaret tablosu için kökler bulunur.",
+                format!("{}_{{1}} = {},\\; {}_{{2}} = {}", var, fmt_clean(r1), var, fmt_clean(r2)),
+            );
+            if same_sign_as_a {
+                format!(
+                    "{} \\in (-\\infty, {}{} \\cup {}{}, \\infty)",
+                    var,
+                    fmt_clean(r1),
+                    r_br,
+                    l_br,
+                    fmt_clean(r2)
+                )
+            } else {
+                format!("{} \\in {}{}, {}{}", var, l_br, fmt_clean(r1), fmt_clean(r2), r_br)
+            }
+        }
+    };
+
+    push_step(&mut steps, "Çözüm Aralığı", "İşaret analizi tamamlanır.", res.clone());
+    Ok(StepSolution {
+        title: format!("Adım Adım Eşitsizlik Çözümü ({})", var),
+        steps,
+        result_latex: res,
+    })
 }

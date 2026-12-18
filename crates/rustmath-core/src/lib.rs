@@ -1,31 +1,82 @@
+//! # rustmath-core
+//!
+//! Math engine of RustMath: formulas as trees, parsing, evaluation and export.
+//! It has no user interface, starts no processes and does no file or network I/O.
+//!
+//! | Area | Modules | Main entry points |
+//! |---|---|---|
+//! | Notation tree | [`ast`], [`cursor`], [`symbols`] | [`MathList`], [`Node`], [`Path`] |
+//! | Reading formulas | [`parser`], [`diagnostics`] | [`parse_latex`], [`parse_auto`], [`diagnose_latex`] |
+//! | Writing formulas | [`export`], [`speech`], [`codegen`], [`lean4`] | [`to_latex`], [`to_mathml`], [`to_typst`], [`generate_code`], [`to_lean4`] |
+//! | Exact & big numbers | [`value`], [`rational`], [`bigint`], [`bigfloat`] | [`evaluate_latex`], [`Number`], [`Rational`], [`BigInt`], [`BigRational`], [`BigFloat`] |
+//! | Symbolic math & algebra | [`cas`], [`calculus`], [`poly`], [`groebner`], [`assumptions`], [`steps`] | [`simplify`], [`differentiate`], [`symbolic_integrate`], [`factor_expr`], [`groebner_basis`], [`simplify_steps`] |
+//! | Numerics & analysis | [`complex`], [`linalg`], [`solvers`], [`interval`], [`number_theory`], [`stats`], [`units`] | [`Matrix`], [`BigRationalMatrix`], [`solve_ode_rk45`], [`eval_interval`], [`is_prime`], [`linear_regression`], [`eval_quantity`] |
+//! | Worksheets & scope | [`worksheet`], [`evaluation_scope`] | [`MathWorksheet`] |
+//!
+//! Related crates: `rustmath-layout` draws formulas, `rustmath-editor` edits
+//! them, `rustmath-plot` samples them for graphs and `rustmath-lean` runs Lean
+//! on the Lean code produced here.
+//!
+//! ## Exact results and Lean
+//!
+//! [`evaluate_latex`] returns a [`Number`] that is either exact (a rational) or
+//! approximate (`f64`). Only exact values can become Lean theorems:
+//!
+//! ```
+//! use std::collections::HashMap;
+//! use rustmath_core::{evaluate_latex, lean4_value_theorem};
+//!
+//! let value = evaluate_latex(r"\frac{1}{3}+\frac{1}{6}", &HashMap::new()).unwrap();
+//! assert!(value.is_exact());
+//! let theorem = lean4_value_theorem(r"\frac{1}{3}+\frac{1}{6}", &value, "halves").unwrap();
+//! assert!(theorem.contains("norm_num"));
+//! ```
+//!
+//! ## Stability
+//!
+//! The names re-exported at the crate root are the supported API. Items reached
+//! only through module paths (`rustmath_core::cas::...`) may change between
+//! 0.x releases.
+
+pub mod assumptions;
 pub mod ast;
+pub mod bigfloat;
+pub mod bigint;
 pub mod calculus;
 pub mod cas;
 pub mod codegen;
 pub mod complex;
 pub mod cursor;
 pub mod diagnostics;
-pub mod editor;
 pub mod export;
+pub mod groebner;
+pub mod interval;
 pub mod lean4;
 pub mod linalg;
+pub mod number_theory;
 pub mod parser;
-pub mod plot3d;
-pub mod plot_eval;
+pub mod poly;
 pub mod rational;
 pub mod solvers;
 pub mod speech;
+pub mod stats;
 pub mod steps;
 pub mod symbols;
 pub mod units;
+pub mod evaluation_scope;
+pub mod value;
 pub mod worksheet;
 
+pub use assumptions::{simplify_with_assumptions, Assumption, AssumptionContext};
 pub use ast::{
     AccentKind, BigOpKind, DelimiterKind, FractionKind, MathList, MatrixKind, Node, SlotId,
     StyleKind, SymbolClass,
 };
+pub use bigfloat::BigFloat;
+pub use bigint::{eval_exact_big_rational, BigInt, BigRational};
 pub use calculus::{
-    definite_integrate, gradient, gradient_to_latex, hessian, jacobian, partial_derivative,
+    curl, definite_integrate, definite_integrate_with_error, directional_derivative, divergence,
+    gradient, gradient_to_latex, hessian, jacobian, laplacian, laurent_series, partial_derivative,
     substitute, symbolic_integrate, symbolic_limit, symbolic_matrix_to_latex, taylor_series,
     LimitPoint, LimitResult,
 };
@@ -37,40 +88,53 @@ pub use codegen::{generate_code, normalize_ident, try_generate_code, TargetLang}
 pub use complex::{eval_complex, Complex};
 pub use cursor::{Cursor, Path, PathStep, Selection};
 pub use diagnostics::{diagnose_latex, DiagnosticSeverity, FormulaDiagnostic};
-pub use editor::{CommandInput, FormulaCompletion, MathEditor, SuggestionItem};
 pub use export::{
     extract_row_tag, strip_tag_nodes, to_asciimath, to_clipboard_html_mathml, to_latex, to_mathml,
     to_omml, to_typst, to_unicode_plain,
 };
+pub use groebner::{groebner_basis, groebner_basis_with_order, solve_poly_system, MonomialOrder};
+pub use interval::{eval_interval, isolate_roots_interval, Interval};
 pub use lean4::{
-    generate_lean4_theorem, parse_lean4, steps_to_lean4_calc, to_lean4, verify_lean4_code,
-    Lean4VerifyResult,
+    generate_lean4_theorem, generate_lean4_theorem_with_assumptions, lean4_big_value_theorem,
+    lean4_derivative_theorem, lean4_identity_theorem, lean4_number_theory_theorem,
+    lean4_symbolic_value_theorem, lean4_value_theorem, parse_lean4, steps_to_lean4_calc, to_lean4,
+    LeanExportError,
 };
-pub use linalg::{Matrix, MatrixAnalysis};
+pub use linalg::{
+    hermite_normal_form, smith_normal_form, BigRationalMatrix, Matrix, MatrixAnalysis,
+    RationalMatrix,
+};
+pub use number_theory::{
+    binomial, euler_totient, extended_gcd, factorial_exact, gcd, is_prime, lcm, mod_inverse,
+    mod_pow, permutations, prime_factors,
+};
 pub use parser::{
     expand_latex_macros, parse_auto, parse_datenburg_formula, parse_latex,
     try_parse_datenburg_formula, validate_formula,
 };
-pub use plot3d::{
-    ContourLevel, Curve3DData, ImplicitSurface3DSampler, Mesh3DData, ParametricCurve3DSampler,
-    ParametricSurfaceSampler, Streamline3DData, SurfaceSampler, VectorArrow3D, VectorField3DData,
-    VectorField3DSampler,
-};
-pub use plot_eval::{
-    sample_plot_curve, sample_plot_curves_batch, BatchPlotRequest, DiscontinuityKind,
-    PlotCurveData, PlotDiscontinuity, PlotSampler,
-};
+pub use poly::{expand, factor_expr, factor_unipoly, partial_fractions, MultiPoly, UniPoly};
 pub use rational::{eval_exact_rational, Rational};
 pub use solvers::{
-    fit_nonlinear_least_squares, solve_nonlinear_system, solve_ode_rk45, solve_ode_scalar_formula,
-    CurveFitResult, NonlinearSystemResult, OdeSolution,
+    fit_nonlinear_least_squares, solve_higher_order_ode, solve_nonlinear_system, solve_ode_rk45,
+    solve_ode_rk45_with_events, solve_ode_scalar_formula, solve_ode_stiff_bdf, CurveFitResult,
+    NonlinearSystemResult, OdeEvent, OdeSolution,
 };
 pub use speech::{list_to_speech, to_speech_en, to_speech_tr, SpeechLang};
+pub use stats::{
+    binomial_cdf, binomial_pmf, chi2_pdf, correlation, covariance, erf, gamma_ln,
+    linear_regression, mean, median, normal_cdf, normal_pdf, normal_quantile, poisson_cdf,
+    poisson_pmf, std_dev, student_t_pdf, variance, LinearRegressionResult,
+};
 pub use steps::{
-    differentiate_steps, simplify_steps, solve_equation_steps, SolutionStep, StepSolution,
+    differentiate_steps, simplify_steps, solve_equation_steps, solve_inequality_steps,
+    SolutionStep, StepSolution,
 };
 pub use symbols::{all_commands, search_commands, CommandCategory, LatexCommand};
 pub use units::{eval_quantity, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
+pub use value::{
+    evaluate, evaluate_big, evaluate_latex, evaluate_latex_big, evaluate_latex_symbolic,
+    evaluate_symbolic, BigNumber, Exactness, Number, SymbolicValue,
+};
 pub use worksheet::{MathWorksheet, WorksheetRow, WorksheetValue};
 
 #[cfg(test)]
@@ -79,52 +143,15 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn smart_fraction_and_script_editing() {
-        let mut ed = MathEditor::new();
-        for c in ['x', '^', '2', ' ', '/', '2'] {
-            ed.insert_char(c);
+    fn indefinite_integrals_use_the_written_differential() {
+        for source in ["∫t dt", r"\int t\,\mathrm{d}t", "integral(t,t)"] {
+            let primitive = mathlist_to_expr(&parse_auto(source)).unwrap();
+            let vars = HashMap::from([("t".to_string(), 4.0)]);
+            assert_eq!(eval(&primitive, &vars).unwrap(), 8.0, "{source}");
         }
-        assert_eq!(ed.to_latex(), "\\frac{x^{2}}{2}");
-    }
-
-    #[test]
-    fn reference_completion_replaces_the_full_token_in_its_math_branch() {
-        let mut editor = MathEditor::new();
-        for c in "x/Fox".chars() {
-            editor.insert_char(c);
+        for incomplete in [r"\int_{1} x dx", r"\int^{2} x dx", r"\int x"] {
+            assert!(mathlist_to_expr(&parse_auto(incomplete)).is_err(), "{incomplete}");
         }
-        editor.move_left(false);
-        let reference = editor.reference_at_caret().unwrap();
-        assert_eq!(reference.token, "Fo");
-        assert!(editor.complete_reference(&reference, "Sources.Force"));
-        assert_eq!(editor.to_datenburg(), "(x)/(Sources.Force)");
-        assert!(editor.undo());
-        assert_eq!(editor.to_latex(), r"\frac{x}{Fox}");
-        assert_eq!(editor.reference_at_caret().unwrap(), reference);
-        editor.move_right(false);
-        assert!(!editor.complete_reference(&reference, "Force"));
-        assert_eq!(editor.to_latex(), r"\frac{x}{Fox}");
-
-        let mut editor = MathEditor::new();
-        for c in "x+Force_m".chars() {
-            editor.insert_char(c);
-        }
-        let reference = editor.reference_at_caret().unwrap();
-        assert_eq!(reference.token, "Force_m");
-        assert!(editor.complete_reference(&reference, "Force_max"));
-        assert_eq!(editor.to_datenburg(), "x + Force_max");
-    }
-
-    #[test]
-    fn auto_shortcuts_and_undo_redo() {
-        let mut ed = MathEditor::new();
-        for c in "sin(pi)".chars() {
-            ed.insert_char(c);
-        }
-        assert_eq!(ed.to_latex(), "\\sin\\left( \\pi \\right)");
-        assert!(ed.undo());
-        assert!(ed.redo());
-        assert_eq!(ed.to_latex(), "\\sin\\left( \\pi \\right)");
     }
 
     #[test]
@@ -173,132 +200,12 @@ mod tests {
     }
 
     #[test]
-    fn selection_wrap_command_mode_and_matrix_mutation() {
-        let mut ed = MathEditor::new();
-        for c in "a+b".chars() {
-            ed.insert_char(c);
-        }
-        ed.select_all();
-        ed.insert_char('/');
-        ed.insert_char('c');
-        assert_eq!(ed.to_latex(), "\\frac{a+b}{c}");
-
-        // Interactive `\command` mode + autocomplete commit
-        let mut ed2 = MathEditor::new();
-        for c in "\\alp".chars() {
-            ed2.insert_char(c);
-        }
-        assert!(ed2.is_in_command_mode());
-        assert!(ed2.commit_command_mode());
-        assert_eq!(ed2.to_latex(), "\\alpha");
-
-        // Matrix dynamic row/col editing
-        let mut ed3 = MathEditor::new();
-        assert!(ed3.insert_command("pmatrix"));
-        assert!(ed3.is_inside_matrix());
-        assert!(ed3.matrix_add_row());
-        assert!(ed3.matrix_add_col());
-        if let Node::Matrix { rows, .. } = &ed3.root.nodes[0] {
-            assert_eq!(rows.len(), 3);
-            assert_eq!(rows[0].len(), 3);
-        } else {
-            panic!("Expected matrix node");
-        }
-    }
-
-    #[test]
     fn summation_evaluation() {
         let ast = parse_latex(r"\sum_{n=1}^{5} n^{2}");
         let expr = mathlist_to_expr(&ast).unwrap();
         let val = eval(&expr, &HashMap::new()).unwrap();
         // 1 + 4 + 9 + 16 + 25 = 55
         assert!((val - 55.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn multi_language_codegen_expressions_integrals_matrices() {
-        let ast = parse_latex(r"\frac{\sin\left(x\right) + x^{2}}{2}");
-        assert!(generate_code(&ast, TargetLang::Rust).contains("x.sin()"));
-        assert!(generate_code(&ast, TargetLang::Rust).contains("x.powi(2)"));
-        assert!(generate_code(&ast, TargetLang::PythonNumpy).contains("np.sin(x)"));
-        assert!(generate_code(&ast, TargetLang::PythonSympy).contains("sp.sin(x)"));
-        assert!(generate_code(&ast, TargetLang::Cpp).contains("std::sin(x)"));
-        assert!(generate_code(&ast, TargetLang::Matlab).contains("x.^2"));
-        assert!(generate_code(&ast, TargetLang::JavaScript).contains("Math.sin(x)"));
-        assert!(generate_code(&ast, TargetLang::Excel).starts_with('='));
-        assert!(generate_code(&ast, TargetLang::Wolfram).contains("Sin[x]"));
-
-        // Matrix codegen
-        let mat = parse_latex(r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}");
-        assert_eq!(
-            generate_code(&mat, TargetLang::PythonNumpy),
-            "np.array([[1, 2], [3, 4]])"
-        );
-        assert_eq!(generate_code(&mat, TargetLang::Matlab), "[1, 2; 3, 4]");
-        assert_eq!(generate_code(&mat, TargetLang::Wolfram), "{{1, 2}, {3, 4}}");
-
-        // Definite integral codegen
-        let integral = parse_latex(r"\int_{0}^{3} x^{2} dx");
-        assert!(generate_code(&integral, TargetLang::PythonNumpy).contains("scipy.integrate.quad"));
-        assert!(generate_code(&integral, TargetLang::PythonSympy).contains("sp.integrate"));
-        assert!(generate_code(&integral, TargetLang::Matlab).contains("integral(@(x)"));
-        assert!(generate_code(&integral, TargetLang::Wolfram).contains("Integrate["));
-
-        // Word-like placeholder replacement & template insertion
-        let mut ed = MathEditor::new();
-        ed.insert_template_latex(r"\int_{\square}^{\square} \square \, dx");
-        ed.insert_char('0');
-        ed.tab_next(false);
-        ed.insert_char('1');
-        ed.tab_next(false);
-        ed.insert_char('x');
-        assert!(ed.to_latex().contains("\\int_{0}^{1}"));
-    }
-
-    #[test]
-    fn datenburg_bidirectional_formula_and_completions() {
-        // Parse Datenburg FormulaEngine syntax -> 2D visual AST -> back to Datenburg & LaTeX
-        let f1 = parse_auto("sigma = (F_max * L) / (E * I)");
-        assert!(to_latex(&f1).contains("\\frac"));
-        assert!(to_latex(&f1).contains("\\sigma"));
-        assert!(generate_code(&f1, TargetLang::Datenburg).contains("sigma ="));
-
-        // Matrix & determinant round-trip
-        let m1 = parse_auto("det(array([[1, 2], [3, 4]]))");
-        assert!(to_latex(&m1).contains("\\begin{vmatrix}"));
-        assert_eq!(
-            generate_code(&m1, TargetLang::Datenburg),
-            "det(array([[1, 2], [3, 4]]))"
-        );
-
-        // Piecewise round-trip
-        let pw = parse_auto("piecewise(x >= 0, x**2, -x)");
-        assert!(to_latex(&pw).contains("\\begin{cases}"));
-        let db_pw = generate_code(&pw, TargetLang::Datenburg);
-        assert!(db_pw.starts_with("piecewise("));
-
-        // Definite integral round-trip
-        let ig = parse_auto("integral(x**2, x, 0, 3)");
-        assert!(to_latex(&ig).contains("\\int_{0}^{3}"));
-        assert_eq!(
-            generate_code(&ig, TargetLang::Datenburg),
-            "integral(x**2, x, 0, 3)"
-        );
-
-        // Formula completions merged into `\command` autocomplete
-        let mut ed = MathEditor::new();
-        ed.set_known_aliases(vec!["E".into(), "nu".into()]);
-        ed.set_formula_completions(vec![FormulaCompletion {
-            label: "F_max".into(),
-            insert: "F_max".into(),
-            detail: "Max Force".into(),
-            category: "Definition".into(),
-        }]);
-        for c in "\\F_m".chars() {
-            ed.insert_char(c);
-        }
-        let sugg = ed.active_suggestions(5);
-        assert!(sugg.iter().any(|s| s.name == "F_max"));
     }
 
     #[test]
@@ -527,72 +434,6 @@ mod tests {
     }
 
     #[test]
-    fn graphcalc_functions_atomic_aliases_and_strict_operator_rules() {
-        // 1. Domain/user functions like `x_at_y(2)`, `y_at_x(2)`, `atan2(y, x)` must NOT become multiplication
-        for expr_str in ["x_at_y(2)", "y_at_x(2)", "atan2(y, x)", "x_at_y(2) + y_at_x(3)"] {
-            let ast = parse_auto(expr_str);
-            assert_eq!(generate_code(&ast, TargetLang::Datenburg), expr_str);
-            // Must also survive LaTeX round-trip!
-            let ltx = to_latex(&ast);
-            let reparsed = parse_latex(&ltx);
-            assert_eq!(generate_code(&reparsed, TargetLang::Datenburg), expr_str);
-        }
-
-        // 2. Multi-letter identifiers `Force_max / Area_0` must NOT split into F*o*r*c*e
-        let stress = parse_auto("Force_max / Area_0");
-        assert_eq!(generate_code(&stress, TargetLang::Datenburg), "Force_max / Area_0");
-        let mut vars = HashMap::new();
-        vars.insert("Force_max".into(), 500.0);
-        vars.insert("Area_0".into(), 25.0);
-        assert!((eval(&mathlist_to_expr(&stress).unwrap(), &vars).unwrap() - 20.0).abs() < 1e-9);
-        // Round-trip through LaTeX keeps atomic identifiers intact
-        let stress_ltx = to_latex(&stress);
-        assert_eq!(
-            generate_code(&parse_latex(&stress_ltx), TargetLang::Datenburg),
-            "Force_max / Area_0"
-        );
-
-        // Even character-by-character typing in MathEditor with known_aliases preserves Force_max
-        let mut ed = MathEditor::new();
-        ed.set_known_aliases(vec!["Force_max".into(), "Area_0".into()]);
-        for c in "Force_max".chars() {
-            ed.insert_char(c);
-        }
-        assert_eq!(ed.to_datenburg(), "Force_max");
-
-        // 3. Invalid operators like `x // 2` must NEVER silently become `x / x * 2`!
-        assert!(validate_formula("x // 2").is_err());
-        assert!(try_parse_datenburg_formula("x // 2").is_err());
-        let bad_ast = parse_auto("x // 2");
-        assert!(try_generate_code(&bad_ast, TargetLang::Datenburg).is_err());
-        let bad_out = generate_code(&bad_ast, TargetLang::Datenburg);
-        assert!(bad_out.contains("//"), "Expected '//' preserved for rejection, got: {bad_out}");
-        assert!(validate_formula("x % 2").is_err());
-        assert!(validate_formula("x /").is_err());
-        assert!(validate_formula("(x + 1").is_err());
-
-        // 4. Mathematical rules: right-associative powers, left-associative division, LaTeX implicit mul, factorial
-        let r_pow = parse_auto("2**3**2");
-        assert!((eval(&mathlist_to_expr(&r_pow).unwrap(), &HashMap::new()).unwrap() - 512.0).abs() < 1e-9);
-        let l_pow = parse_auto("(2**3)**2");
-        assert_eq!(generate_code(&l_pow, TargetLang::Datenburg), "(2**3)**2");
-        assert!((eval(&mathlist_to_expr(&l_pow).unwrap(), &HashMap::new()).unwrap() - 64.0).abs() < 1e-9);
-
-        let div_chain = parse_auto("24 / 6 / 2");
-        assert!((eval(&mathlist_to_expr(&div_chain).unwrap(), &HashMap::new()).unwrap() - 2.0).abs() < 1e-9);
-        let div_prod = parse_auto("24 / (6 * 2)");
-        assert_eq!(generate_code(&div_prod, TargetLang::Datenburg), "24 / (6 * 2)");
-        assert!((eval(&mathlist_to_expr(&div_prod).unwrap(), &HashMap::new()).unwrap() - 2.0).abs() < 1e-9);
-
-        let fact_pow = parse_auto("2**3!");
-        assert!((eval(&mathlist_to_expr(&fact_pow).unwrap(), &HashMap::new()).unwrap() - 64.0).abs() < 1e-9);
-
-        // LaTeX implicit multiplication `4ac` must remain `4 * a * c`
-        let quad_disc = parse_latex(r"b^{2} - 4ac");
-        assert_eq!(generate_code(&quad_disc, TargetLang::Datenburg), "b**2 - 4 * a * c");
-    }
-
-    #[test]
     fn multibranch_piecewise_and_heaviside_step_eval_diff_and_codegen() {
         // 4-branch piecewise function with chained inequalities (`0 <= x < 2`, `2 <= x < 5`, `otherwise`)
         let src = r"f(x) = \begin{cases} 0, & x < 0 \\ x, & 0 \leq x < 2 \\ x^{2}, & 2 \leq x < 5 \\ 25, & \text{otherwise} \end{cases}";
@@ -631,152 +472,472 @@ mod tests {
     }
 
     #[test]
-    fn plot_sampler_discontinuities_asymptotes_and_roots() {
-        // 1. Heaviside step jump at x = 0 must split cleanly into 2 segments with a Jump discontinuity
-        let h_sampler = PlotSampler::compile(
-            r"H(x) = \begin{cases} 0, & x < 0 \\ 1, & x \geq 0 \end{cases}",
-            "x",
-            HashMap::new(),
-            &[],
-        )
-        .unwrap();
-        let h_data = h_sampler.sample(-2.0, 2.0, 200);
-        assert_eq!(h_data.segments.len(), 2, "Heaviside must split into 2 continuous segments");
-        assert!(h_data.xs.iter().any(|x| x.is_nan()), "Flat xs array must contain NaN separator");
-        assert_eq!(h_data.discontinuities.len(), 1);
-        assert_eq!(h_data.discontinuities[0].kind, DiscontinuityKind::Jump);
-        assert!(h_data.discontinuities[0].x.abs() < 1e-3);
-
-        // 2. Vertical asymptote 1/x at x = 0 must split cleanly and keep robust Y bounds
-        let pole_data =
-            sample_plot_curve("1 / x", "x", -3.0, 3.0, 300, HashMap::new(), &[]).unwrap();
-        assert!(pole_data.segments.len() >= 2, "1/x must split at x=0 pole");
-        assert!(
-            pole_data.discontinuities.iter().any(|d| d.x.abs() < 0.05),
-            "1/x must detect discontinuity near x=0"
-        );
-        assert!(pole_data.y_max < 50.0 && pole_data.y_min > -50.0);
-
-        // 3. Smooth sin(x) on [-4, 4] must find roots near -pi, 0, pi with zero false breaks
-        let sin_data =
-            sample_plot_curve("sin(x)", "x", -4.0, 4.0, 400, HashMap::new(), &[]).unwrap();
-        assert_eq!(sin_data.segments.len(), 1);
-        assert!(sin_data.discontinuities.is_empty());
-        assert!(sin_data.roots.len() >= 3);
-        assert!(sin_data.roots.iter().any(|r| r.abs() < 1e-4));
-
-        // 4. Atomic alias support: Force_max * sin(x)
+    fn polynomial_canonical_rational_and_trig_simplification() {
+        // (1/3)x + (1/6)x = (1/2)x
+        let expr = mathlist_to_expr(&parse_auto("(1/3)*x + (1/6)*x")).unwrap();
+        let simp = simplify(&expr);
         let mut vars = HashMap::new();
-        vars.insert("Force_max".into(), 10.0);
-        let alias_sampler = PlotSampler::compile(
-            "Force_max * sin(x)",
-            "x",
-            vars,
-            &[String::from("Force_max")],
-        )
-        .unwrap();
-        assert!((alias_sampler.eval_at(std::f64::consts::FRAC_PI_2).unwrap() - 10.0).abs() < 1e-6);
+        vars.insert("x".into(), 6.0);
+        assert!((eval(&simp, &vars).unwrap() - 3.0).abs() < 1e-12);
+
+        // (x^2 - 1)/(x - 1) -> x + 1
+        let rat = mathlist_to_expr(&parse_auto("(x^2 - 1)/(x - 1)")).unwrap();
+        let rat_simp = simplify(&rat);
+        vars.insert("x".into(), 1.0);
+        // Evaluates smoothly at x=1 because (x-1) cancelled!
+        assert!((eval(&rat_simp, &vars).unwrap() - 2.0).abs() < 1e-12);
+
+        // expand((x + 1)^2) -> x^2 + 2x + 1
+        let sq = mathlist_to_expr(&parse_auto("(x + 1)^2 - (x^2 + 2*x + 1)")).unwrap();
+        assert_eq!(simplify(&sq), Expr::Num(0.0));
+
+        // sin(x)^2 + cos(x)^2 -> 1
+        let pyth = mathlist_to_expr(&parse_auto("sin(x)^2 + cos(x)^2")).unwrap();
+        assert_eq!(simplify(&pyth), Expr::Num(1.0));
     }
 
     #[test]
-    fn datenburg_faz0_comparisons_exact_ints_and_interactive_scientific() {
-        // 1. Comparison operators must NEVER silently collapse into implicit multiplication (`x != 2` -> `x * 2`)
-        for (src, expected) in [
-            ("x != 2", "x != 2"),
-            ("x <= 5", "x <= 5"),
-            ("x >= 0", "x >= 0"),
-            ("x < 3", "x < 3"),
-            ("x > 1", "x > 1"),
-            ("x == 4", "x == 4"),
-            (r"x \neq 2", "x != 2"),
-            (r"x \leq 5", "x <= 5"),
-        ] {
-            let ast = parse_auto(src);
-            assert_eq!(generate_code(&ast, TargetLang::Datenburg), expected, "src={src}");
-            assert!(validate_formula(src).is_ok(), "validate failed for {src}");
+    fn advanced_calculus_integration_limits_and_vector_ops() {
+        let mut vars = HashMap::new();
+        vars.insert("x".into(), 2.0);
+
+        // u-substitution: ∫ 2*x*sin(x^2) dx = -cos(x^2)
+        let usub = mathlist_to_expr(&parse_auto("2*x*sin(x^2)")).unwrap();
+        let anti = symbolic_integrate(&usub, "x").unwrap();
+        let deriv_check = differentiate(&anti, "x").unwrap();
+        assert!((eval(&deriv_check, &vars).unwrap() - eval(&usub, &vars).unwrap()).abs() < 1e-9);
+
+        // Partial fractions: ∫ 1/(x^2 - 1) dx
+        let pf = mathlist_to_expr(&parse_auto("1/(x^2 - 1)")).unwrap();
+        let pf_anti = symbolic_integrate(&pf, "x").unwrap();
+        let pf_deriv = differentiate(&pf_anti, "x").unwrap();
+        assert!((eval(&pf_deriv, &vars).unwrap() - eval(&pf, &vars).unwrap()).abs() < 1e-9);
+
+        // Indeterminate limit: lim_{x->0} (1 + x)^(1/x) = e
+        let lim_e = mathlist_to_expr(&parse_auto("(1 + x)^(1/x)")).unwrap();
+        match symbolic_limit(&lim_e, "x", LimitPoint::Finite(0.0)) {
+            LimitResult::Finite(v) => assert!((v - std::f64::consts::E).abs() < 1e-4),
+            other => panic!("Expected e, got {other:?}"),
         }
 
-        // Interactive typing of `x!=2` must also export `x != 2` (never `x * 2`)
-        let mut ed_cmp = MathEditor::new();
-        for c in "x!=2".chars() {
-            ed_cmp.insert_char(c);
-        }
-        assert_eq!(ed_cmp.to_datenburg(), "x != 2");
+        // Vector calculus: div([x^2, y^2, z^2]) = 2x + 2y + 2z
+        let field = vec![
+            mathlist_to_expr(&parse_auto("x^2")).unwrap(),
+            mathlist_to_expr(&parse_auto("y^2")).unwrap(),
+            mathlist_to_expr(&parse_auto("z^2")).unwrap(),
+        ];
+        let div = divergence(&field, &["x", "y", "z"]).unwrap();
+        let mut v3 = HashMap::new();
+        v3.insert("x".into(), 1.0);
+        v3.insert("y".into(), 2.0);
+        v3.insert("z".into(), 3.0);
+        assert!((eval(&div, &v3).unwrap() - 12.0).abs() < 1e-9);
 
-        // 2. Large exact integers (> 2^53) must round-trip without f64 rounding
-        let big = "9007199254740993";
-        let big_ed = MathEditor::from_auto(big);
-        assert_eq!(big_ed.to_datenburg(), big);
-        assert_eq!(big_ed.to_latex(), big);
-        assert!(big_ed.validate().is_ok());
-
-        // 3. Interactively typed scientific notation (`1e-3`, `2.5E+6`) must match flat export
-        let mut ed_sci = MathEditor::new();
-        for c in "1e-3".chars() {
-            ed_sci.insert_char(c);
-        }
-        assert_eq!(ed_sci.to_latex(), "1e-3");
-        assert_eq!(ed_sci.to_datenburg(), "0.001");
-
-        let mut ed_sci_tiny = MathEditor::new();
-        for c in "1e-9".chars() {
-            ed_sci_tiny.insert_char(c);
-        }
-        assert_eq!(ed_sci_tiny.to_latex(), "1e-9");
-        assert_eq!(ed_sci_tiny.to_datenburg(), "1e-9");
-
-        // Euler's constant `2e` typed char-by-char still stays `2 * e`
-        let mut ed_euler = MathEditor::new();
-        for c in "2e".chars() {
-            ed_euler.insert_char(c);
-        }
-        assert_eq!(ed_euler.to_datenburg(), "2 * e");
+        // Adaptive Gauss-Kronrod: ∫_0^1 exp(-x^2) dx ≈ 0.7468241328
+        let gauss = mathlist_to_expr(&parse_auto("exp(-x^2)")).unwrap();
+        let (val, err, _) = definite_integrate_with_error(&gauss, "x", 0.0, 1.0, &HashMap::new()).unwrap();
+        assert!((val - 0.746824132812427).abs() < 1e-9);
+        assert!(err < 1e-9);
     }
 
     #[test]
-    fn plot3d_surface_parametric_curve_vector_field_and_implicit_nets() {
-        // 1. Explicit 3D surface z = sin(x) * cos(y) + Marching Squares contours
-        let surf = SurfaceSampler::compile("z = sin(x) * cos(y)", "x", "y", HashMap::new(), &[]).unwrap();
-        let mesh = surf.sample_grid(-3.0, 3.0, -3.0, 3.0, 24, 24);
-        assert_eq!(mesh.vertex_count, 576);
-        assert!(mesh.triangle_count > 900);
-        assert!(mesh.scalar_min >= -1.01 && mesh.scalar_max <= 1.01);
-        let contours = surf.sample_contours(-3.0, 3.0, -3.0, 3.0, 24, 24, 6);
-        assert_eq!(contours.len(), 6);
-        assert!(contours.iter().any(|c| !c.segments.is_empty()));
+    fn root_finding_cubic_and_inequality_solver() {
+        // Polynomial roots far outside [-12.5, 12.5]: (x - 100)(x + 50) = x^2 - 50x - 5000
+        let far = mathlist_to_expr(&parse_auto("x^2 - 50*x - 5000")).unwrap();
+        let roots = find_roots(&far, "x", &HashMap::new());
+        assert_eq!(roots.len(), 2);
+        assert!((roots[0] + 50.0).abs() < 1e-6);
+        assert!((roots[1] - 100.0).abs() < 1e-6);
 
-        // 2. Parametric 3D surface: unit sphere
-        let sphere = ParametricSurfaceSampler::compile(
-            "sin(v) * cos(u)",
-            "sin(v) * sin(u)",
-            "cos(v)",
-            "u",
-            "v",
-            HashMap::new(),
-            &[],
+        // Rational root theorem on cubic: x^3 - 6x^2 + 11x - 6 = 0 -> {1, 2, 3}
+        let cubic = mathlist_to_expr(&parse_auto("x^3 - 6*x^2 + 11*x - 6 = 0")).unwrap();
+        let sol = solve_equation_steps(&cubic, "x").unwrap();
+        assert!(sol.result_latex.contains('1') && sol.result_latex.contains('2') && sol.result_latex.contains('3'));
+
+        // Inequality: x^2 - 4 > 0 -> (-inf, -2) U (2, inf)
+        let ineq = mathlist_to_expr(&parse_auto("x^2 - 4 > 0")).unwrap();
+        let ineq_sol = solve_inequality_steps(&ineq, "x").unwrap();
+        assert!(ineq_sol.result_latex.contains("-2") && ineq_sol.result_latex.contains("2"));
+    }
+
+    #[test]
+    fn linalg_lu_cholesky_svd_and_rational_matrix() {
+        let a = Matrix::new(vec![vec![4.0, 2.0], vec![2.0, 3.0]]).unwrap();
+        let (l, u, _) = a.lu().unwrap();
+        let lu = l.mul(&u).unwrap();
+        assert!((lu.data[0][0] - 4.0).abs() < 1e-9);
+        assert!((lu.data[1][1] - 3.0).abs() < 1e-9);
+
+        let chol = a.cholesky().unwrap();
+        let llt = chol.mul(&chol.transpose()).unwrap();
+        assert!((llt.data[0][1] - 2.0).abs() < 1e-9);
+
+        let (u_s, s, vt) = a.svd().unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(s[0] >= s[1] && s[1] > 0.0);
+        let pinv = a.pseudoinverse().unwrap();
+        let prod = a.mul(&pinv).unwrap();
+        assert!((prod.data[0][0] - 1.0).abs() < 1e-9);
+        assert!((prod.data[0][1]).abs() < 1e-9);
+        let _ = (u_s, vt);
+
+        let rm = RationalMatrix::from_ints(vec![vec![1, 2], vec![3, 4]]).unwrap();
+        assert_eq!(rm.determinant().unwrap(), Rational::from_int(-2));
+    }
+
+    #[test]
+    fn stiff_ode_events_and_higher_order() {
+        // Stiff decay: y' = -1000 y, y(0) = 1 -> y(0.01) = exp(-10)
+        let sol = solve_ode_stiff_bdf(
+            |_t, y| vec![-1000.0 * y[0]],
+            0.0,
+            0.01,
+            &[1.0],
+            1e-4,
+            1e-7,
+            2000,
         )
         .unwrap();
-        let smesh = sphere.sample_grid(0.0, std::f64::consts::TAU, 0.05, std::f64::consts::PI - 0.05, 24, 16);
-        assert!(smesh.triangle_count > 500);
-        assert!((smesh.bounds_max[2] - 1.0).abs() < 0.05);
+        let y_end = sol.ys.last().unwrap()[0];
+        assert!((y_end - (-10.0_f64).exp()).abs() < 1e-4);
 
-        // 3. Parametric 3D space curve: helix (cos(t), sin(t), t) on [0, 2*pi] -> arc length = 2*pi*sqrt(2)
-        let helix = ParametricCurve3DSampler::compile("cos(t)", "sin(t)", "t", "t", HashMap::new(), &[]).unwrap();
-        let cdata = helix.sample(0.0, std::f64::consts::TAU, 400);
-        let expected_len = std::f64::consts::TAU * 2.0_f64.sqrt();
-        assert!((cdata.arc_length - expected_len).abs() < 0.05, "arc_length={}", cdata.arc_length);
+        // Higher-order harmonic oscillator: y'' = -y, y(0)=1, y'(0)=0 -> y(pi/2) ≈ 0
+        let (osc, events) = solve_ode_rk45_with_events(
+            |_t, s| vec![s[1], -s[0]],
+            |_t, s| s[0],
+            0.0,
+            2.0,
+            &[1.0, 0.0],
+            1e-8,
+            1e-10,
+            2000,
+        )
+        .unwrap();
+        assert!(!osc.ts.is_empty());
+        assert!(!events.is_empty());
+        assert!((events[0].t - std::f64::consts::FRAC_PI_2).abs() < 1e-4);
+    }
 
-        // 4. 3D Vector field (-y, x, 0.2) + RK4 streamline
-        let vf = VectorField3DSampler::compile("-y", "x", "0.2", HashMap::new(), &[]).unwrap();
-        let grid = vf.sample_grid([-2.0, -2.0, -2.0], [2.0, 2.0, 2.0], 4, 4, 4);
-        assert_eq!(grid.arrows.len(), 64);
-        let stream = vf.trace_streamline([1.0, 0.0, 0.0], 0.1, 60);
-        assert!(stream.points.len() > 50 && stream.length > 5.0);
+    #[test]
+    fn number_theory_statistics_and_lean4_extensions() {
+        assert_eq!(gcd(48, 18), 6);
+        assert_eq!(lcm(12, 18), Some(36));
+        assert!(is_prime(2_147_483_647));
+        assert!(!is_prime(2_147_483_649));
+        assert_eq!(euler_totient(36), 12);
+        assert_eq!(binomial(10, 3), Some(120));
+        assert_eq!(mod_inverse(3, 11), Some(4));
 
-        // 5. Implicit 3D isosurface (Surface Nets): x^2 + y^2 + z^2 = 1
-        let imp = ImplicitSurface3DSampler::compile("x^2 + y^2 + z^2 = 1", HashMap::new(), &[]).unwrap();
-        let imesh = imp.sample_mesh([-1.5, -1.5, -1.5], [1.5, 1.5, 1.5], 16, 16, 16, 0.0);
-        assert!(imesh.vertex_count > 100 && imesh.triangle_count > 150);
-        assert!((imesh.bounds_max[0] - 1.0).abs() < 0.25);
+        assert!((normal_cdf(0.0, 0.0, 1.0) - 0.5).abs() < 1e-7);
+        assert!((normal_quantile(0.5, 0.0, 1.0)).abs() < 1e-7);
+        let reg = linear_regression(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]).unwrap();
+        assert!((reg.slope - 2.0).abs() < 1e-9);
+        assert!((reg.r_squared - 1.0).abs() < 1e-9);
+
+        let id_thm = lean4_identity_theorem("(x + 1)^2", "x^2 + 2*x + 1", "sq_sum").unwrap();
+        assert!(id_thm.contains("theorem sq_sum"));
+        assert!(id_thm.contains("ring"));
+    }
+
+    #[test]
+    fn bigint_bigrational_and_interval_arithmetic() {
+        // 50! exceeds i128::MAX (~1.7e38); BigInt handles it exactly
+        let f50 = BigInt::factorial(50);
+        let f49 = BigInt::factorial(49);
+        assert_eq!(f50 / f49, BigInt::from_i64(50));
+
+        let ast = parse_latex(r"\frac{50!}{48!} + \frac{1}{3}");
+        let expr = mathlist_to_expr(&ast).unwrap();
+        let exact = eval_exact_big_rational(&expr, &HashMap::new()).unwrap();
+        // 50 * 49 + 1/3 = 2450 + 1/3 = 7351 / 3
+        assert_eq!(exact.num, BigInt::from_i64(7351));
+        assert_eq!(exact.den, BigInt::from_i64(3));
+
+        // Interval arithmetic detects division by interval containing 0
+        let iv_zero = Interval::new(-1.0, 1.0).unwrap();
+        let mut vars = HashMap::new();
+        vars.insert("x".into(), iv_zero);
+        let div_expr = mathlist_to_expr(&parse_latex(r"\frac{1}{x}")).unwrap();
+        assert!(eval_interval(&div_expr, &vars).is_none());
+
+        // Safe interval enclosure for sin(x) + x^2 on [0, 1]
+        vars.insert("x".into(), Interval::new(0.0, 1.0).unwrap());
+        let safe_expr = mathlist_to_expr(&parse_latex(r"\sin(x) + x^{2}")).unwrap();
+        let enc = eval_interval(&safe_expr, &vars).unwrap();
+        let val_05 = (0.5_f64).sin() + 0.25;
+        assert!(enc.contains(val_05));
+    }
+
+    #[test]
+    fn assumptions_exact_radicals_trig_factoring_and_partial_fractions() {
+        let mut ctx = AssumptionContext::new();
+        ctx.assume("x", Assumption::Positive);
+        ctx.assume("n", Assumption::Even);
+
+        let sqrt_sq = mathlist_to_expr(&parse_latex(r"\sqrt{x^{2}}")).unwrap();
+        assert_eq!(simplify_with_assumptions(&sqrt_sq, &ctx), Expr::Var("x".into()));
+
+        let neg_one_pow = mathlist_to_expr(&parse_latex(r"(-1)^{n}")).unwrap();
+        assert_eq!(simplify_with_assumptions(&neg_one_pow, &ctx), Expr::Num(1.0));
+
+        // Exact radical: sqrt(12) -> 2*sqrt(3)
+        let rad = mathlist_to_expr(&parse_latex(r"\sqrt{12}")).unwrap();
+        let rad_s = simplify_with_assumptions(&rad, &ctx);
+        let rad_val = eval(&rad_s, &HashMap::new()).unwrap();
+        assert!((rad_val - 12.0_f64.sqrt()).abs() < 1e-12);
+        assert!(expr_to_latex(&rad_s).contains("sqrt") || expr_to_latex(&rad_s).contains("\\sqrt"));
+
+        // Exact trig: sin(pi/6) -> 1/2
+        let trig = mathlist_to_expr(&parse_latex(r"\sin(\frac{\pi}{6})")).unwrap();
+        let trig_s = simplify_with_assumptions(&trig, &ctx);
+        assert!((eval(&trig_s, &HashMap::new()).unwrap() - 0.5).abs() < 1e-12);
+
+        // Factoring: x^2 - 5x + 6 = (x - 2)(x - 3)
+        let poly = mathlist_to_expr(&parse_latex(r"x^{2} - 5x + 6")).unwrap();
+        let factored = factor_expr(&poly);
+        let mut v = HashMap::new();
+        v.insert("x".into(), 7.0);
+        assert!((eval(&factored, &v).unwrap() - 20.0).abs() < 1e-9);
+        assert!(expr_to_latex(&factored).contains("2") && expr_to_latex(&factored).contains("3"));
+
+        // Partial fractions: 1 / (x^2 - 1) = 1/(2(x-1)) - 1/(2(x+1))
+        let rat = mathlist_to_expr(&parse_latex(r"\frac{1}{x^{2} - 1}")).unwrap();
+        let pf = partial_fractions(&rat, "x").unwrap();
+        v.insert("x".into(), 3.0);
+        assert!((eval(&pf, &v).unwrap() - 0.125).abs() < 1e-9);
+
+        // Unit consistency diagnostics
+        let bad_units = diagnose_latex(r"5\text{ m} + 3\text{ s}");
+        assert!(
+            bad_units.iter().any(|d| d.severity == DiagnosticSeverity::Error),
+            "expected unit mismatch diagnostic, got {bad_units:?}"
+        );
+
+        // Repeated-root rational integration via partial_fractions fallback
+        let rep_rat = mathlist_to_expr(&parse_latex(r"\frac{x}{(x - 1)^{2}}")).unwrap();
+        let antideriv = symbolic_integrate(&rep_rat, "x").unwrap();
+        // d/dx [ antideriv ] at x=3 should equal 3 / (3-1)^2 = 0.75
+        let mut x3 = HashMap::new();
+        x3.insert("x".into(), 3.0);
+        let mut x3h = HashMap::new();
+        x3h.insert("x".into(), 3.0 + 1e-6);
+        let num_deriv = (eval(&antideriv, &x3h).unwrap() - eval(&antideriv, &x3).unwrap()) / 1e-6;
+        assert!((num_deriv - 0.75).abs() < 1e-4, "got {num_deriv}");
+
+        // Intermediate i128 overflow rescued by BigRational inside evaluate_latex
+        let rescued = evaluate_latex(r"\frac{50!}{48!} + \frac{1}{3}", &HashMap::new()).unwrap();
+        assert_eq!(rescued, Number::fraction(7351, 3).unwrap());
+
+        // Full BigNumber + Lean 4 theorem for 50!
+        let big50 = evaluate_latex_big("50!", &HashMap::new()).unwrap();
+        assert!(big50.is_exact());
+        let big_thm = lean4_big_value_theorem("50!", &big50, "fact_50").unwrap();
+        assert!(big_thm.contains("theorem fact_50"));
+        assert!(big_thm.contains("norm_num"));
+    }
+
+    #[test]
+    fn rational_linalg_qr_bigfloat_groebner_laurent_and_special_integrals() {
+        // 1. RationalMatrix inverse, solve, nullspace, charpoly, rational_eigenvalues
+        let rm = RationalMatrix::from_ints(vec![vec![2, 1], vec![1, 2]]).unwrap();
+        let inv = rm.inverse().unwrap();
+        assert_eq!(inv.data[0][0], Rational::new(2, 3).unwrap());
+        assert_eq!(inv.data[0][1], Rational::new(-1, 3).unwrap());
+        let sol = rm
+            .solve_linear_system(&[Rational::from_int(4), Rational::from_int(5)])
+            .unwrap();
+        assert_eq!(sol, vec![Rational::from_int(1), Rational::from_int(2)]);
+        let mut eigs = rm.rational_eigenvalues().unwrap();
+        eigs.sort_by(|a, b| a.to_f64().partial_cmp(&b.to_f64()).unwrap());
+        assert_eq!(eigs, vec![Rational::from_int(1), Rational::from_int(3)]);
+
+        let singular = RationalMatrix::from_ints(vec![vec![1, 2], vec![2, 4]]).unwrap();
+        let ns = singular.nullspace().unwrap();
+        assert_eq!(ns.len(), 1);
+        assert_eq!(ns[0], vec![Rational::from_int(-2), Rational::from_int(1)]);
+
+        // Householder QR: A = Q * R
+        let a = Matrix::new(vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0]]).unwrap();
+        let (q, r) = a.qr().unwrap();
+        let recon = q.mul(&r).unwrap();
+        for i in 0..3 {
+            for j in 0..2 {
+                assert!((recon.data[i][j] - a.data[i][j]).abs() < 1e-10);
+            }
+        }
+
+        // 2. BigFloat 40-digit pi & sqrt(2)
+        let pi40 = BigFloat::pi(40);
+        assert!(pi40
+            .to_decimal_string(30)
+            .starts_with("3.141592653589793238462643383279"));
+        let two = BigFloat::from_i64(2, 40);
+        let s2 = two.sqrt().unwrap();
+        assert!(s2.to_decimal_string(20).starts_with("1.41421356237309504880"));
+        let e1 = BigFloat::from_i64(1, 35).exp();
+        assert!(e1.to_decimal_string(20).starts_with("2.71828182845904523536"));
+
+        // 3. Gröbner basis nonlinear system: x^2 + y^2 = 25, x - y = 1 -> (4, 3), (-3, -4)
+        let eq1 = Expr::Equation(
+            Box::new(mathlist_to_expr(&parse_latex(r"x^{2} + y^{2}")).unwrap()),
+            Box::new(Expr::Num(25.0)),
+        );
+        let eq2 = Expr::Equation(
+            Box::new(mathlist_to_expr(&parse_latex(r"x - y")).unwrap()),
+            Box::new(Expr::Num(1.0)),
+        );
+        let sols = solve_poly_system(&[eq1, eq2], &["x", "y"]).unwrap();
+        assert_eq!(sols.len(), 2);
+        assert!(sols
+            .iter()
+            .any(|s| (s[0].1 - 4.0).abs() < 1e-6 && (s[1].1 - 3.0).abs() < 1e-6));
+        assert!(sols
+            .iter()
+            .any(|s| (s[0].1 + 3.0).abs() < 1e-6 && (s[1].1 + 4.0).abs() < 1e-6));
+
+        // 4. Laurent series of exp(x)/x^2 around x = 0: 1/x^2 + 1/x + 1/2 + x/6
+        let laurent_in = mathlist_to_expr(&parse_latex(r"\frac{\exp(x)}{x^{2}}")).unwrap();
+        let ls = laurent_series(&laurent_in, "x", 0.0, 1).unwrap();
+        let mut env = HashMap::new();
+        env.insert("x".into(), 0.1);
+        let ls_val = eval(&ls, &env).unwrap();
+        let exact_approx = 100.0 + 10.0 + 0.5 + 0.1 / 6.0;
+        assert!((ls_val - exact_approx).abs() < 1e-3, "got {ls_val}");
+
+        // 5. Special integrals: erf, Si, Ei
+        let gauss = mathlist_to_expr(&parse_latex(r"\exp(-x^{2})")).unwrap();
+        let gauss_int = symbolic_integrate(&gauss, "x").unwrap();
+        assert!(expr_to_latex(&gauss_int).contains("erf"));
+
+        let sinc = mathlist_to_expr(&parse_latex(r"\frac{\sin(x)}{x}")).unwrap();
+        let sinc_int = symbolic_integrate(&sinc, "x").unwrap();
+        assert!(expr_to_latex(&sinc_int).contains("Si"));
+
+        let expi = mathlist_to_expr(&parse_latex(r"\frac{\exp(2x)}{x}")).unwrap();
+        let expi_int = symbolic_integrate(&expi, "x").unwrap();
+        assert!(expr_to_latex(&expi_int).contains("Ei"));
+    }
+
+    #[test]
+    fn symbolic_value_bigrat_matrix_hnf_snf_interval_newton_hermite_and_disambig() {
+        // 1. SymbolicValue + Lean 4 radical theorem
+        let sv = evaluate_latex_symbolic(r"\sqrt{12}").unwrap();
+        assert!(sv.is_exact());
+        assert!((sv.to_f64() - 12.0_f64.sqrt()).abs() < 1e-12);
+        let rad_thm = lean4_symbolic_value_theorem(r"\sqrt{12}", &sv, "rad_12").unwrap();
+        assert!(rad_thm.contains("theorem rad_12"));
+
+        // 2. BigRationalMatrix + HNF + SNF
+        let brm = BigRationalMatrix::from_ints(vec![vec![4, 7], vec![2, 6]]).unwrap();
+        assert_eq!(brm.determinant().unwrap().num, BigInt::from_i64(10));
+        let brm_inv = brm.inverse().unwrap();
+        assert_eq!(brm_inv.data[0][0].to_string(), "3/5");
+
+        let int_mat = vec![vec![2, 4, 4], vec![-6, 6, 12], vec![10, -4, -16]];
+        let hnf = hermite_normal_form(&int_mat).unwrap();
+        assert!(hnf[1][0] == 0 && hnf[2][0] == 0 && hnf[2][1] == 0);
+        let (u, s, v) = smith_normal_form(&[vec![2, 4], vec![6, 8]]).unwrap();
+        assert_eq!(s[0][0], 2);
+        assert_eq!(s[1][1], 4);
+        assert_eq!(s[0][1], 0);
+        assert_eq!(s[1][0], 0);
+        // Check U * A * V == S for entry (0,0) and (1,1)
+        let a = [[2i128, 4], [6, 8]];
+        let mut ua = [[0i128; 2]; 2];
+        for i in 0..2 {
+            for j in 0..2 {
+                ua[i][j] = u[i][0] * a[0][j] + u[i][1] * a[1][j];
+            }
+        }
+        let mut uav = [[0i128; 2]; 2];
+        for i in 0..2 {
+            for j in 0..2 {
+                uav[i][j] = ua[i][0] * v[0][j] + ua[i][1] * v[1][j];
+            }
+        }
+        assert_eq!(uav[0][0], s[0][0]);
+        assert_eq!(uav[1][1], s[1][1]);
+
+        // 3. Interval-Newton root isolation for x^2 - 2 on [0, 3]
+        let f = mathlist_to_expr(&parse_latex(r"x^{2} - 2")).unwrap();
+        let roots = isolate_roots_interval(&f, "x", Interval::new(0.0, 3.0).unwrap(), 1e-10);
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].contains(2.0_f64.sqrt()));
+
+        // 4. Hermite reduction for 1 / (x^2 + 1)^2 -> x/(2(x^2+1)) + 1/2 * arctan(x)
+        let rep_irred = mathlist_to_expr(&parse_latex(r"\frac{1}{(x^{2} + 1)^{2}}")).unwrap();
+        let anti = symbolic_integrate(&rep_irred, "x").unwrap();
+        let mut e1 = HashMap::new();
+        e1.insert("x".into(), 1.0);
+        let mut e1h = HashMap::new();
+        e1h.insert("x".into(), 1.0 + 1e-6);
+        let d_num = (eval(&anti, &e1h).unwrap() - eval(&anti, &e1).unwrap()) / 1e-6;
+        assert!((d_num - 0.25).abs() < 1e-4, "got {d_num}");
+
+        // 5. Semantic disambiguation diagnostic for f(x+1)
+        let ambig = diagnose_latex("f(x+1)");
+        assert!(ambig
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Warning && d.message.contains("belirsizlik")));
+    }
+
+    #[test]
+    fn matrix_qr_lu_cholesky_and_lean4_assumptions() {
+        let a = Matrix::new(vec![vec![4.0, 12.0, -16.0], vec![12.0, 37.0, -43.0], vec![-16.0, -43.0, 98.0]]).unwrap();
+        let (q, r) = a.qr().unwrap();
+        let qr = q.mul(&r).unwrap();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((qr.data[i][j] - a.data[i][j]).abs() < 1e-8);
+            }
+        }
+
+        let (l, u, perm) = a.lu().unwrap();
+        let lu = l.mul(&u).unwrap();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((lu.data[i][j] - a.data[perm[i]][j]).abs() < 1e-8);
+            }
+        }
+
+        let chol = a.cholesky().unwrap();
+        let llt = chol.mul(&chol.transpose()).unwrap();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((llt.data[i][j] - a.data[i][j]).abs() < 1e-8);
+            }
+        }
+
+        let mut ctx = AssumptionContext::new();
+        ctx.assume("x", Assumption::Positive);
+        ctx.assume("n", Assumption::Integer);
+        let ast = parse_latex(r"\sqrt{x^{2}} + n = x + n");
+        let thm = generate_lean4_theorem_with_assumptions(&ast, "sqrt_pos", &ctx);
+        assert!(thm.contains("(x : ℝ)"));
+        assert!(thm.contains("(n : ℤ)"));
+        assert!(thm.contains("(hx_pos : 0 < x)"));
+    }
+
+    #[test]
+    fn parser_depth_guard_lean_multi_integral_and_grevlex_groebner() {
+        // 1. Deeply nested formulas must never stack-overflow
+        let deep_parens = format!("{}x{}", "(".repeat(300), ")".repeat(300));
+        let _ = parse_auto(&deep_parens);
+        assert!(try_parse_datenburg_formula(&deep_parens).is_err());
+
+        let deep_latex = format!("{}x{}", r"\frac{1}{".repeat(300), "}".repeat(300));
+        let _ = parse_latex(&deep_latex);
+
+        // 2. Multiple Lean 4 integrals in one expression
+        let lean_multi = "(∫ x in (0)..(1), x) + (∫ y in (0)..(2), y^2)";
+        let parsed = parse_lean4(lean_multi);
+        let ltx = to_latex(&parsed);
+        assert!(ltx.contains(r"\int_{0}^{1}") && ltx.contains(r"\int_{0}^{2}"), "{ltx}");
+
+        // 3. Grevlex Gröbner basis
+        let p1 = MultiPoly::from_expr(&mathlist_to_expr(&parse_auto("x^2 + y^2 - 25")).unwrap()).unwrap();
+        let p2 = MultiPoly::from_expr(&mathlist_to_expr(&parse_auto("x - y - 1")).unwrap()).unwrap();
+        let gb = groebner_basis_with_order(&[p1, p2], &["x".into(), "y".into()], MonomialOrder::Grevlex).unwrap();
+        assert!(!gb.is_empty());
     }
 }

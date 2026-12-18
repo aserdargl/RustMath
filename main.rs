@@ -1,5 +1,8 @@
-//! RustMath Studio — Ana giriş noktası (`cargo run` veya RustRover'da ▶ Run).
+//! RustMath Studio kök başlatıcısı (RustRover'da doğrudan ▶ Run ile çalıştırabilirsiniz).
 
-fn main() -> eframe::Result<()> {
-    rustmath_app::run()
+fn main() {
+    if let Err(err) = rustmath_qt::run() {
+        eprintln!("RustMath Qt başlatma hatası: {}", err);
+        std::process::exit(1);
+    }
 }

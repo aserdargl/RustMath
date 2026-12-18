@@ -32,6 +32,10 @@ impl Rational {
     }
 
     /// Convert a terminating decimal `f64` (up to 9 decimal places) into an exact `Rational`.
+    ///
+    /// Meant for literals the user typed (`0.25`, `1.5`). Do not use it on computed
+    /// results: it rounds within `1e-12`, so `8.9999999999999` would come back as `9`
+    /// and an approximate answer would look exact. Use [`crate::Number`] instead.
     pub fn from_f64_exact(v: f64) -> Option<Self> {
         if !v.is_finite() {
             return None;
@@ -165,6 +169,7 @@ fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
 pub fn eval_exact_rational(expr: &Expr, vars: &HashMap<String, Rational>) -> Option<Rational> {
     match expr {
         Expr::Num(v) => Rational::from_f64_exact(*v),
+        Expr::ExactInt(digits) => digits.parse::<i128>().ok().map(Rational::from_int),
         Expr::Var(name) => vars.get(name).copied(),
         Expr::Neg(inner) => Some(-eval_exact_rational(inner, vars)?),
         Expr::Add(a, b) => eval_exact_rational(a, vars)? + eval_exact_rational(b, vars)?,
@@ -216,10 +221,6 @@ fn integer_sqrt(n: u128) -> Option<u128> {
         }
         x = next;
     }
-    for cand in x.saturating_sub(1)..=x.saturating_add(1) {
-        if cand.checked_mul(cand) == Some(n) {
-            return Some(cand);
-        }
-    }
-    None
+    (x.saturating_sub(1)..=x.saturating_add(1))
+        .find(|&cand| cand.checked_mul(cand) == Some(n))
 }

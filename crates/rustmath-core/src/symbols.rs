@@ -644,7 +644,7 @@ pub fn build_command_template(name: &str, wrapped_body: Option<MathList>) -> Opt
     }
 }
 
-/// Auto-replace shortcuts while typing plain characters (Desmos / MathLive UX).
+/// Auto-replace shortcuts while typing plain characters (Desmos / legacy UX).
 /// Tuple: `(trigger_suffix, command_name)`.
 pub fn auto_shortcuts() -> &'static [(&'static str, &'static str)] {
     &[

@@ -39,6 +39,7 @@ impl Dimension {
         *self == Self::DIMENSIONLESS
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, rhs: Self) -> Self {
         Self {
             mass: self.mass + rhs.mass,
@@ -51,6 +52,7 @@ impl Dimension {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn div(self, rhs: Self) -> Self {
         Self {
             mass: self.mass - rhs.mass,
@@ -242,11 +244,10 @@ impl Quantity {
 
     /// Format nicely in canonical SI (or requested display unit if set).
     pub fn format_pretty(&self) -> String {
-        if let Some(ref u) = self.display_unit {
-            if let Ok(v) = self.convert_to(u) {
+        if let Some(ref u) = self.display_unit
+            && let Ok(v) = self.convert_to(u) {
                 return format!("{} {}", fmt_qty(v), u);
             }
-        }
         let sym = self.dimension.canonical_si_symbol();
         if sym.is_empty() {
             fmt_qty(self.si_value)
@@ -485,23 +486,20 @@ pub fn eval_quantity(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Qu
             // Recombine adjacent single/multi-letter symbol chains into compound unit symbols
             // (e.g., `k * g` -> `kg`, `M * P * a` -> `MPa`, `k * N` -> `kN`),
             // UNLESS any individual variable in the chain is already defined (e.g., `m * g` != `mg`).
-            if let Some(combined) = flatten_var_chain(expr) {
-                if !vars.contains_key(&combined) && !any_var_defined(expr, vars) {
-                    if let Some(u) = lookup_atomic_unit(&combined) {
+            if let Some(combined) = flatten_var_chain(expr)
+                && !vars.contains_key(&combined) && !any_var_defined(expr, vars)
+                    && let Some(u) = lookup_atomic_unit(&combined) {
                         return Ok(Quantity {
                             si_value: u.to_si,
                             dimension: u.dimension,
                             display_unit: Some(u.symbol),
                         });
                     }
-                }
-            }
             // Also check `expr * (k * g)` pattern when right-associated or left-associated
-            if !any_var_defined(b, vars) {
-                if let Some(q) = try_eval_mul_with_unit_merge(a, b, vars) {
+            if !any_var_defined(b, vars)
+                && let Some(q) = try_eval_mul_with_unit_merge(a, b, vars) {
                     return q;
                 }
-            }
             Ok(eval_quantity(a, vars)?.mul(&eval_quantity(b, vars)?))
         }
         Expr::Div(a, b) => eval_quantity(a, vars)?.div(&eval_quantity(b, vars)?),
@@ -615,18 +613,17 @@ fn try_eval_mul_with_unit_merge(
 
         if matches!(factors[i], Expr::Var(_)) {
             let mut acc = String::new();
-            for j in i..factors.len().min(i + 5) {
-                if let Expr::Var(s) = factors[j] {
+            for (j, fac) in factors.iter().enumerate().take(factors.len().min(i + 5)).skip(i) {
+                if let Expr::Var(s) = fac {
                     if vars.contains_key(s) {
                         break;
                     }
                     acc.push_str(s);
-                    if j > i && !vars.contains_key(&acc) {
-                        if let Some(u) = lookup_atomic_unit(&acc) {
+                    if j > i && !vars.contains_key(&acc)
+                        && let Some(u) = lookup_atomic_unit(&acc) {
                             matched_len = j - i + 1;
                             matched_unit = Some(u);
                         }
-                    }
                 } else {
                     break;
                 }

@@ -272,24 +272,21 @@ pub fn layout_math_wrapped<M: FontMetrics>(
                     0.0
                 };
                 cur_x += g + boxes[j].width;
-                if j > line_start {
-                    if let Some(p) = break_penalty_before(atom_classes[j - 1], atom_classes[j]) {
-                        if best_break.map(|(_, bp)| p <= bp).unwrap_or(true) {
+                if j > line_start
+                    && let Some(p) = break_penalty_before(atom_classes[j - 1], atom_classes[j])
+                        && best_break.map(|(_, bp)| p <= bp).unwrap_or(true) {
                             best_break = Some((j, p));
                         }
-                    }
-                }
             }
         } else {
             cur_x += next_w;
-            if i > line_start {
-                if let Some(p) = break_penalty_before(atom_classes[i - 1], atom_classes[i]) {
+            if i > line_start
+                && let Some(p) = break_penalty_before(atom_classes[i - 1], atom_classes[i]) {
                     // Prefer lower penalty; ties go to the rightmost break point
                     if best_break.map(|(_, bp)| p <= bp).unwrap_or(true) {
                         best_break = Some((i, p));
                     }
                 }
-            }
         }
     }
     if line_start < boxes.len() {
@@ -312,11 +309,9 @@ pub fn layout_math_wrapped<M: FontMetrics>(
         let x_offset = if line_idx == 0 { 0.0 } else { indent };
         let mut line_asc = size * 0.78;
         let mut line_desc = size * 0.24;
-        for j in start..end {
-            if let Some(ref b) = box_opts[j] {
-                line_asc = line_asc.max(b.ascent);
-                line_desc = line_desc.max(b.descent);
-            }
+        for b in box_opts[start..end].iter().flatten() {
+            line_asc = line_asc.max(b.ascent);
+            line_desc = line_desc.max(b.descent);
         }
         if line_idx == 0 {
             first_ascent = line_asc;
@@ -380,10 +375,10 @@ fn resolve_symbol_face(display: &str, class: SymbolClass, face_override: Option<
 
 /// Inspect the rightmost symbol/function of a `MathList` so scripts can query italic correction
 /// and 4-corner OpenType `MATH` cut-in kerning.
-fn trailing_symbol_info<'a>(
-    list: &'a MathList,
+fn trailing_symbol_info(
+    list: &MathList,
     face_override: Option<FontFace>,
-) -> Option<(&'a str, FontFace)> {
+) -> Option<(&str, FontFace)> {
     let last = list.nodes.last()?;
     match last {
         Node::Symbol { display, class, .. } => {
@@ -407,10 +402,10 @@ fn trailing_symbol_info<'a>(
 
 /// If a `MathList` consists of a single symbol, return its text and resolved `FontFace`
 /// (used for OpenType `MATH` `top_accent_attachments`).
-fn single_symbol_info<'a>(
-    list: &'a MathList,
+fn single_symbol_info(
+    list: &MathList,
     face_override: Option<FontFace>,
-) -> Option<(&'a str, FontFace)> {
+) -> Option<(&str, FontFace)> {
     if list.nodes.len() != 1 {
         return None;
     }
@@ -460,8 +455,8 @@ fn layout_list<M: FontMetrics>(
             });
         }
         let caret_x = if path.is_root() { 1.0 } else { box_w * 0.5 };
-        if let Some(sel) = ctx.selection {
-            if sel.focus.path == *path {
+        if let Some(sel) = ctx.selection
+            && sel.focus.path == *path {
                 let yt = -default_ascent * 0.92;
                 let yb = default_descent * 0.85;
                 out.items.push(DrawItem::Caret {
@@ -471,7 +466,6 @@ fn layout_list<M: FontMetrics>(
                 });
                 out.caret_pos = Some((caret_x, yt, yb));
             }
-        }
         out.hit_boxes.push(SlotHitBox {
             path: path.clone(),
             x: 0.0,
@@ -515,9 +509,9 @@ fn layout_list<M: FontMetrics>(
     let mut out = LayoutBox::new(x.max(size * 0.25), max_ascent, max_descent);
 
     // Selection highlight behind glyphs if this list has an active selection range
-    if let Some(sel) = ctx.selection {
-        if let Some((sel_path, start, end)) = sel.same_list_range() {
-            if sel_path == path {
+    if let Some(sel) = ctx.selection
+        && let Some((sel_path, start, end)) = sel.same_list_range()
+            && sel_path == path {
                 let x0 = caret_xs.get(start).copied().unwrap_or(0.0);
                 let x1 = caret_xs.get(end).copied().unwrap_or(x);
                 out.items.push(DrawItem::SelectionRect {
@@ -527,16 +521,14 @@ fn layout_list<M: FontMetrics>(
                     h: max_ascent + max_descent,
                 });
             }
-        }
-    }
 
     for (cx, child) in child_boxes {
         out.merge(child, cx, 0.0);
     }
 
     // Caret line if cursor sits directly in this list
-    if let Some(sel) = ctx.selection {
-        if sel.focus.path == *path {
+    if let Some(sel) = ctx.selection
+        && sel.focus.path == *path {
             let cx = caret_xs.get(sel.focus.offset).copied().unwrap_or(x);
             let yt = -default_ascent * 0.95;
             let yb = default_descent * 0.9;
@@ -547,7 +539,6 @@ fn layout_list<M: FontMetrics>(
             });
             out.caret_pos = Some((cx, yt, yb));
         }
-    }
 
     out.hit_boxes.push(SlotHitBox {
         path: path.clone(),
@@ -1338,7 +1329,7 @@ fn layout_node<M: FontMetrics>(
 
             let col_gap_for = |c: usize| -> f32 {
                 if kind.is_aligned_columns() {
-                    if c % 2 == 0 {
+                    if c.is_multiple_of(2) {
                         size * 0.14
                     } else {
                         size * 0.90
@@ -1473,8 +1464,8 @@ fn layout_node<M: FontMetrics>(
             // Augmented matrix (`\begin{array}{cc|c}`): draw vertical divider before the last column
             if *kind == MatrixKind::Augmented && ncols >= 2 {
                 let mut bar_x = lw;
-                for c in 0..(ncols - 1) {
-                    bar_x += col_widths[c];
+                for (c, &w) in col_widths.iter().enumerate().take(ncols - 1) {
+                    bar_x += w;
                     if c + 1 < ncols - 1 {
                         bar_x += col_gap_for(c);
                     } else {
@@ -2074,8 +2065,8 @@ fn build_stretchy_delimiter<M: FontMetrics>(
     } else {
         kind.right_char()
     };
-    if let Some(ch) = delim_str.chars().next() {
-        if let Some(sg) = metrics.stretchy_vertical_glyph(ch, size, h) {
+    if let Some(ch) = delim_str.chars().next()
+        && let Some(sg) = metrics.stretchy_vertical_glyph(ch, size, h) {
             // Vertically center the assembled/variant glyph inside [y_top, y_top + h]
             let dy_center = y_top + (h - sg.height) * 0.5;
             let items: Vec<DrawItem> = sg
@@ -2092,7 +2083,6 @@ fn build_stretchy_delimiter<M: FontMetrics>(
                 .collect();
             return (sg.width, items);
         }
-    }
 
     // Fallback: smooth vector geometry
     let w = (size * 0.36).max(8.5);

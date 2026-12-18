@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RustMath WASM Playground</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #3b82f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1100px; margin: 0 auto; display: grid; gap: 18px; }
+    h1 { margin: 0; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+    .badge { font-size: 12px; background: #1d4ed8; padding: 3px 8px; border-radius: 999px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
+    button { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+    button:hover { background: #475569; }
+    button.primary { background: var(--accent); border-color: #2563eb; }
+    textarea, input[type="text"] { width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, monospace; font-size: 13px; }
+    .preview { min-height: 120px; background: #ffffff; color: #0f172a; border-radius: 8px; padding: 16px; display: flex; align-items: center; justify-content: center; overflow-x: auto; }
+    .out-box { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; color: #cbd5e1; max-height: 200px; overflow-y: auto; }
+    .slider-row { display: grid; grid-template-columns: 60px 1fr 56px; align-items: center; gap: 8px; font-size: 13px; }
+    svg#plotSvg { width: 100%; height: 280px; background: #0f172a; border: 1px solid var(--border); border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>RustMath Web Playground <span class="badge">WASM + Editor + Plot</span></h1>
+
+    <div class="grid">
+      <div class="card">
+        <strong>Görsel Formül Editörü</strong>
+        <div class="toolbar">
+          <button onclick="cmd('frac')">a/b</button>
+          <button onclick="cmd('sqrt')">√x</button>
+          <button onclick="cmd('int')">∫</button>
+          <button onclick="cmd('sum')">∑</button>
+          <button onclick="tpl('^')">xⁿ</button>
+          <button onclick="tpl('_')">xₙ</button>
+          <button onclick="edUndo()">Geri Al</button>
+          <button onclick="edRedo()">Yinele</button>
+        </div>
+        <div id="editorPreview" class="preview" tabindex="0" title="Tıklayıp klavyeyle yazabilirsiniz"></div>
+        <input id="latexInput" type="text" placeholder="LaTeX..." oninput="syncFromLatex(this.value)" />
+        <div class="out-box" id="evalOut">Sonuç: —</div>
+      </div>
+
+      <div class="card">
+        <strong>Parametrik 2D Grafik &amp; Kaydırıcılar</strong>
+        <input id="plotFormula" type="text" value="a * sin(b * x) + c" oninput="drawPlot()" />
+        <div class="slider-row">
+          <label>a =</label>
+          <input id="sl_a" type="range" min="-5" max="5" step="0.1" value="1.5" oninput="drawPlot()" />
+          <span id="val_a">1.5</span>
+        </div>
+        <div class="slider-row">
+          <label>b =</label>
+          <input id="sl_b" type="range" min="0.2" max="5" step="0.1" value="2.0" oninput="drawPlot()" />
+          <span id="val_b">2.0</span>
+        </div>
+        <div class="slider-row">
+          <label>c =</label>
+          <input id="sl_c" type="range" min="-3" max="3" step="0.1" value="0.0" oninput="drawPlot()" />
+          <span id="val_c">0.0</span>
+        </div>
+        <svg id="plotSvg" viewBox="0 0 500 280"></svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>Sembolik Sadeleştirme &amp; Lean 4 Çıktısı</strong>
+      <div class="toolbar">
+        <button class="primary" onclick="runCasAndLean()">Sadeleştir &amp; Lean 4 Üret</button>
+      </div>
+      <div class="out-box" id="leanOut">Hazır.</div>
+    </div>
+  </div>
+
+  <script type="module">
+    // Build first with: wasm-pack build crates/rustmath-wasm --target web --out-dir playground/pkg
+    import init, {
+      WasmMathEditor,
+      simplify_formula_latex,
+      to_lean4_theorem,
+      sample_plot_2d_json,
+      speech_tr
+    } from "./pkg/rustmath_wasm.js";
+
+    let editor;
+
+    async function boot() {
+      await init();
+      editor = new WasmMathEditor("\\frac{1}{3} + \\frac{1}{6}");
+      refreshEditor();
+      drawPlot();
+
+      const pv = document.getElementById("editorPreview");
+      pv.addEventListener("keydown", (e) => {
+        if (e.key === "Backspace") { e.preventDefault(); editor.backspace(); }
+        else if (e.key === "Delete") { e.preventDefault(); editor.delete_forward(); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); editor.move_left(e.shiftKey); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); editor.move_right(e.shiftKey); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); editor.move_up(); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); editor.move_down(); }
+        else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          editor.insert_char(e.key);
+        } else return;
+        refreshEditor();
+      });
+    }
+
+    window.refreshEditor = () => {
+      document.getElementById("editorPreview").innerHTML = editor.render_svg(28);
+      document.getElementById("latexInput").value = editor.to_latex();
+      document.getElementById("evalOut").textContent =
+        "Değer: " + editor.evaluate() + "  |  Okunuş: " + speech_tr(editor.to_latex());
+    };
+    window.syncFromLatex = (val) => { editor.set_latex(val); refreshEditor(); };
+    window.cmd = (name) => { editor.insert_command(name); refreshEditor(); };
+    window.tpl = (ch) => { editor.insert_char(ch); refreshEditor(); };
+    window.edUndo = () => { editor.undo(); refreshEditor(); };
+    window.edRedo = () => { editor.redo(); refreshEditor(); };
+
+    window.runCasAndLean = () => {
+      const ltx = editor.to_latex();
+      let simp = "";
+      try { simp = simplify_formula_latex(ltx); } catch (e) { simp = String(e); }
+      const lean = to_lean4_theorem(ltx, "playground_thm");
+      document.getElementById("leanOut").textContent =
+        "Sadeleştirilmiş LaTeX: " + simp + "\n\n" + lean;
+    };
+
+    window.drawPlot = () => {
+      const a = parseFloat(document.getElementById("sl_a").value);
+      const b = parseFloat(document.getElementById("sl_b").value);
+      const c = parseFloat(document.getElementById("sl_c").value);
+      document.getElementById("val_a").textContent = a.toFixed(1);
+      document.getElementById("val_b").textContent = b.toFixed(1);
+      document.getElementById("val_c").textContent = c.toFixed(1);
+
+      const svg = document.getElementById("plotSvg");
+      try {
+        const formula = document.getElementById("plotFormula").value;
+        const json = sample_plot_2d_json(formula, "x", -6.28, 6.28, 220, JSON.stringify({ a, b, c }));
+        const data = JSON.parse(json);
+        const xs = data.xs || [];
+        const ys = data.ys || [];
+        const W = 500, H = 280, yMin = -5, yMax = 5;
+        let d = "";
+        let pen = false;
+        for (let i = 0; i < xs.length; i++) {
+          const y = ys[i];
+          if (y === null || !Number.isFinite(y)) { pen = false; continue; }
+          const px = ((xs[i] + 6.28) / 12.56) * W;
+          const py = H - ((y - yMin) / (yMax - yMin)) * H;
+          d += (pen ? "L" : "M") + px.toFixed(1) + "," + py.toFixed(1) + " ";
+          pen = true;
+        }
+        svg.innerHTML =
+          `<line x1="0" y1="${H/2}" x2="${W}" y2="${H/2}" stroke="#334155" stroke-width="1"/>` +
+          `<line x1="${W/2}" y1="0" x2="${W/2}" y2="${H}" stroke="#334155" stroke-width="1"/>` +
+          `<path d="${d}" fill="none" stroke="#38bdf8" stroke-width="2.2"/>`;
+      } catch (e) {
+        svg.innerHTML = `<text x="16" y="30" fill="#f87171" font-size="13">${String(e)}</text>`;
+      }
+    };
+
+    boot().catch((e) => {
+      document.getElementById("leanOut").textContent =
+        "WASM modülü yüklenemedi (önce wasm-pack build çalıştırın): " + e;
+    });
+  </script>
+</body>
+</html>

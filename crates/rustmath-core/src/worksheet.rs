@@ -214,11 +214,10 @@ impl MathWorksheet {
             // Fast-path: literal physical quantity `<number> <unit>` (e.g. `12 m/s`, `15 kg`, `0.005 m^2`)
             // so user variables like `m` (mass), `s` (displacement), `A` (area) never shadow units!
             if let Some(mut q) = try_parse_literal_quantity(rhs_str) {
-                if let Some(ref u) = effective_unit {
-                    if q.convert_to(u).is_ok() {
+                if let Some(ref u) = effective_unit
+                    && q.convert_to(u).is_ok() {
                         q.display_unit = Some(u.clone());
                     }
-                }
                 if let Some(ref name) = lhs_name {
                     qty_vars.insert(name.clone(), q.clone());
                     scalar_vars.insert(name.clone(), q.si_value);
@@ -232,8 +231,8 @@ impl MathWorksheet {
             }
 
             // Check if RHS is a matrix literal
-            if rhs_ast.nodes.len() == 1 {
-                if let Node::Matrix { rows: mrows, .. } = &rhs_ast.nodes[0] {
+            if rhs_ast.nodes.len() == 1
+                && let Node::Matrix { rows: mrows, .. } = &rhs_ast.nodes[0] {
                     match Matrix::from_mathlist_rows(mrows, &scalar_vars) {
                         Ok(mat) => {
                             if let Some(ref name) = lhs_name {
@@ -251,7 +250,6 @@ impl MathWorksheet {
                         }
                     }
                 }
-            }
 
             // Parse RHS expression and inline any user-defined function calls `f(arg)`
             match mathlist_to_expr(&rhs_ast) {
@@ -286,11 +284,10 @@ impl MathWorksheet {
                     // Standard unit-aware quantity evaluation
                     match eval_quantity(&expanded, &qty_vars) {
                         Ok(mut q) => {
-                            if let Some(ref u) = effective_unit {
-                                if q.convert_to(u).is_ok() {
+                            if let Some(ref u) = effective_unit
+                                && q.convert_to(u).is_ok() {
                                     q.display_unit = Some(u.clone());
                                 }
-                            }
                             if let Some(ref name) = lhs_name {
                                 qty_vars.insert(name.clone(), q.clone());
                                 scalar_vars.insert(name.clone(), q.si_value);
@@ -303,13 +300,12 @@ impl MathWorksheet {
                         }
                         Err(e) => {
                             // Check if it's a matrix reference name
-                            if let Expr::Var(ref mname) = expanded {
-                                if let Some(m) = matrix_vars.get(mname) {
+                            if let Expr::Var(ref mname) = expanded
+                                && let Some(m) = matrix_vars.get(mname) {
                                     row.value = WorksheetValue::Matrix(m.clone());
                                     row.display_result = row.value.display_string(None);
                                     continue;
                                 }
-                            }
                             row.value = WorksheetValue::Error(e);
                             row.display_result = row.value.display_string(None);
                         }
@@ -428,13 +424,12 @@ fn expand_user_functions(
         ),
         Expr::Mul(a, b) => {
             // Parser often parses `f(x)` for unknown `f` as `Mul(Var("f"), arg)`!
-            if let Expr::Var(fname) = a.as_ref() {
-                if let Some((param, body)) = funcs.get(fname) {
+            if let Expr::Var(fname) = a.as_ref()
+                && let Some((param, body)) = funcs.get(fname) {
                     let expanded_arg = expand_user_functions(b, funcs, depth + 1);
                     let inlined = substitute(body, param, &expanded_arg);
                     return expand_user_functions(&inlined, funcs, depth + 1);
                 }
-            }
             Expr::Mul(
                 Box::new(expand_user_functions(a, funcs, depth + 1)),
                 Box::new(expand_user_functions(b, funcs, depth + 1)),

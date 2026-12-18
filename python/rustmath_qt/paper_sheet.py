@@ -1,6 +1,6 @@
-"""WebView-free Block-Based Paper Sheet & Reactive Calculations Canvas for PyQt6/PySide6.
+"""Native Block-Based Paper Sheet & Reactive Calculations Canvas for PyQt6/PySide6.
 
-Provides a clean, modern native replacement for WebView-hosted Sheet, Calculations, and
+Provides a clean, modern native replacement for legacy Sheet, Calculations, and
 Equation Plotter pages:
 - **Text blocks** (headings / engineering notes)
 - **Reactive Math blocks** (2D `RustMathCanvas` + cascading unit-aware `rustmath_py.MathWorksheet` results)
@@ -120,7 +120,7 @@ QPushButton#rustmathBlockTinyBtn:hover {
 
 
 class NativeRustPlotWidget(QWidget):
-    """Crisp WebView-free QPainter fallback plot powered by `rustmath_py.PlotSampler`.
+    """Crisp Native QPainter fallback plot powered by `rustmath_py.PlotSampler`.
 
     Renders anti-aliased curve segments, exact discontinuity jump markers (`○`/`●`),
     dashed crimson vertical asymptotes (`1/x`), and emerald root markers (`f(x) = 0`).
@@ -644,7 +644,7 @@ class _PaperTableBlock(_PaperBlockBase):
         known_aliases: Iterable[str] | None = None,
         parent: QWidget | None = None,
     ):
-        super().__init__("table", "Matematik Tablosu (WebView’siz)", parent)
+        super().__init__("table", "Matematik Tablosu", parent)
         self.table = QTableWidget(max(1, rows), max(1, cols), self)
         self.delegate = RustMathTableDelegate(
             self.table, font_size=15.5, known_aliases=known_aliases
@@ -675,7 +675,7 @@ class _PaperTableBlock(_PaperBlockBase):
 
 
 class RustMathPaperSheet(QWidget):
-    """WebView-free Block-Based Engineering Paper Sheet & Calculations Widget.
+    """Native Block-Based Engineering Paper Sheet & Calculations Widget.
 
     Combines native `RustMathCanvas` blocks, cascading unit-aware `rustmath_py.MathWorksheet`
     recalculation, `RustMathTableDelegate` formula tables, and pluggable Rust **CarbonPlot**

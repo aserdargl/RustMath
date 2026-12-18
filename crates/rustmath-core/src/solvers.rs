@@ -44,7 +44,7 @@ where
 
     let dir = (t1 - t0).signum();
     let span = (t1 - t0).abs();
-    let mut h = (span / 50.0).min(0.1).max(1e-6) * dir;
+    let mut h = (span / 50.0).clamp(1e-6, 0.1) * dir;
     let h_min = span * 1e-12;
 
     let mut t = t0;
@@ -377,8 +377,8 @@ where
                 }
             }
         }
-        for c in 0..p {
-            a[c][c] += lambda * a[c][c].max(1e-6);
+        for (c, row) in a.iter_mut().enumerate().take(p) {
+            row[c] += lambda * row[c].max(1e-6);
         }
 
         let Some(dp) = solve_linear_system(a, b) else {
@@ -428,9 +428,10 @@ fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>
     for col in 0..n {
         let mut pivot = col;
         let mut max_val = a[col][col].abs();
-        for row in (col + 1)..n {
-            if a[row][col].abs() > max_val {
-                max_val = a[row][col].abs();
+        for (row, r_vec) in a.iter().enumerate().skip(col + 1) {
+            let val = r_vec[col].abs();
+            if val > max_val {
+                max_val = val;
                 pivot = row;
             }
         }
@@ -459,4 +460,293 @@ fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>
         x[i] = sum / a[i][i];
     }
     Some(x)
+}
+
+/// Solve a stiff ODE system `dy/dt = f(t, y)` on `[t0, t1]` using an adaptive
+/// **TR-BDF2 (Trapezoidal + BDF2)** L-stable implicit method with Newton-Raphson iteration.
+pub fn solve_ode_stiff_bdf<F>(
+    mut f: F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+) -> Result<OdeSolution, String>
+where
+    F: FnMut(f64, &[f64]) -> Vec<f64>,
+{
+    let n = y0.len();
+    if n == 0 {
+        return Err("Boş başlangıç durum vektörü".into());
+    }
+    if (t1 - t0).abs() < 1e-15 {
+        return Ok(OdeSolution {
+            ts: vec![t0],
+            ys: vec![y0.to_vec()],
+            accepted_steps: 0,
+            rejected_steps: 0,
+        });
+    }
+
+    // L-stable TR-BDF2: gamma = 2 - sqrt(2)
+    let gamma = 2.0 - std::f64::consts::SQRT_2;
+    let dir = (t1 - t0).signum();
+    let span = (t1 - t0).abs();
+    let mut h = (span / 50.0).clamp(1e-6, 0.1) * dir;
+    let h_min = span * 1e-12;
+
+    let mut t = t0;
+    let mut y = y0.to_vec();
+    let mut ts = vec![t];
+    let mut ys = vec![y.clone()];
+    let mut accepted = 0usize;
+    let mut rejected = 0usize;
+
+    let fd_jacobian = |f_fn: &mut F, tj: f64, yj: &[f64], fj: &[f64]| -> Vec<Vec<f64>> {
+        let mut jac = vec![vec![0.0; n]; n];
+        let mut y_pert = yj.to_vec();
+        for j in 0..n {
+            let eps = 1e-7 * (1.0 + yj[j].abs());
+            y_pert[j] = yj[j] + eps;
+            let fp = f_fn(tj, &y_pert);
+            y_pert[j] = yj[j];
+            for i in 0..n {
+                jac[i][j] = (fp[i] - fj[i]) / eps;
+            }
+        }
+        jac
+    };
+
+    for _ in 0..max_steps {
+        if dir * (t - t1) >= -1e-13 {
+            break;
+        }
+        if dir * (t + h - t1) > 0.0 {
+            h = t1 - t;
+        }
+
+        let fn_t = f(t, &y);
+        // Stage 1: Trapezoidal step to t + gamma*h
+        let t_g = t + gamma * h;
+        let half_gh = 0.5 * gamma * h;
+        let mut y_g = y.clone();
+        let mut ok1 = false;
+        for _ in 0..10 {
+            let fg = f(t_g, &y_g);
+            let mut res = vec![0.0; n];
+            let mut norm = 0.0;
+            for i in 0..n {
+                res[i] = y_g[i] - y[i] - half_gh * (fn_t[i] + fg[i]);
+                let sc = atol + rtol * y_g[i].abs().max(y[i].abs());
+                norm += (res[i] / sc).powi(2);
+            }
+            if (norm / n as f64).sqrt() < 1e-3 {
+                ok1 = true;
+                break;
+            }
+            let jac = fd_jacobian(&mut f, t_g, &y_g, &fg);
+            let mut mat = vec![vec![0.0; n]; n];
+            for i in 0..n {
+                for j in 0..n {
+                    mat[i][j] = (if i == j { 1.0 } else { 0.0 }) - half_gh * jac[i][j];
+                }
+            }
+            let rhs: Vec<f64> = res.iter().map(|r| -r).collect();
+            let Some(delta) = solve_linear_system(mat, rhs) else {
+                break;
+            };
+            for i in 0..n {
+                y_g[i] += delta[i];
+            }
+        }
+        if !ok1 {
+            rejected += 1;
+            h *= 0.5;
+            if h.abs() < h_min {
+                return Err("Sert ODE çözücüsü minimum adım boyutunun altına düştü".into());
+            }
+            continue;
+        }
+
+        // Stage 2: BDF2 step from (y, y_g) to t + h
+        let t_next = t + h;
+        let w1 = (1.0 - gamma) / (2.0 - gamma);
+        let a_g = 1.0 / (gamma * (2.0 - gamma));
+        let a_0 = (1.0 - gamma).powi(2) / (gamma * (2.0 - gamma));
+        let mut y_next = y_g.clone();
+        let mut ok2 = false;
+        for _ in 0..10 {
+            let f_next = f(t_next, &y_next);
+            let mut res = vec![0.0; n];
+            let mut norm = 0.0;
+            for i in 0..n {
+                res[i] = y_next[i] - a_g * y_g[i] + a_0 * y[i] - w1 * h * f_next[i];
+                let sc = atol + rtol * y_next[i].abs().max(y[i].abs());
+                norm += (res[i] / sc).powi(2);
+            }
+            if (norm / n as f64).sqrt() < 1e-3 {
+                ok2 = true;
+                break;
+            }
+            let jac = fd_jacobian(&mut f, t_next, &y_next, &f_next);
+            let mut mat = vec![vec![0.0; n]; n];
+            for i in 0..n {
+                for j in 0..n {
+                    mat[i][j] = (if i == j { 1.0 } else { 0.0 }) - w1 * h * jac[i][j];
+                }
+            }
+            let rhs: Vec<f64> = res.iter().map(|r| -r).collect();
+            let Some(delta) = solve_linear_system(mat, rhs) else {
+                break;
+            };
+            for i in 0..n {
+                y_next[i] += delta[i];
+            }
+        }
+        if !ok2 {
+            rejected += 1;
+            h *= 0.5;
+            if h.abs() < h_min {
+                return Err("Sert ODE çözücüsü BDF2 aşamasında yakınsamadı".into());
+            }
+            continue;
+        }
+
+        // Embedded 2nd/1st-order error estimate using y_next vs linear extrapolation
+        let fg = f(t_g, &y_g);
+        let f_next = f(t_next, &y_next);
+        let k_err = (3.0 * gamma * gamma - 4.0 * gamma + 2.0) / (6.0 * (2.0 - gamma));
+        let mut err_sq = 0.0;
+        for i in 0..n {
+            let err_i = h * k_err * (fn_t[i] - fg[i] / gamma + (1.0 - gamma) * f_next[i] / gamma);
+            let sc = atol + rtol * y[i].abs().max(y_next[i].abs());
+            err_sq += (err_i / sc).powi(2);
+        }
+        let err = (err_sq / n as f64).sqrt();
+        if err <= 1.0 || h.abs() <= h_min * 1.1 {
+            t = t_next;
+            y = y_next;
+            ts.push(t);
+            ys.push(y.clone());
+            accepted += 1;
+            let fac = if err < 1e-12 {
+                2.5
+            } else {
+                0.9 * err.powf(-1.0 / 3.0)
+            };
+            h *= fac.clamp(0.2, 2.5);
+        } else {
+            rejected += 1;
+            let fac = (0.9 * err.powf(-1.0 / 3.0)).clamp(0.1, 0.5);
+            h *= fac;
+        }
+    }
+
+    Ok(OdeSolution {
+        ts,
+        ys,
+        accepted_steps: accepted,
+        rejected_steps: rejected,
+    })
+}
+
+/// Detected zero-crossing event during ODE integration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OdeEvent {
+    pub t: f64,
+    pub y: Vec<f64>,
+}
+
+/// Solve an ODE with RK45 and detect zero-crossings of `event_fn(t, y) = 0`.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_ode_rk45_with_events<F, E>(
+    f: F,
+    mut event_fn: E,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+) -> Result<(OdeSolution, Vec<OdeEvent>), String>
+where
+    F: FnMut(f64, &[f64]) -> Vec<f64>,
+    E: FnMut(f64, &[f64]) -> f64,
+{
+    let sol = solve_ode_rk45(f, t0, t1, y0, rtol, atol, max_steps)?;
+    let mut events = Vec::new();
+    if sol.ts.len() < 2 {
+        return Ok((sol, events));
+    }
+    let mut prev_e = event_fn(sol.ts[0], &sol.ys[0]);
+    for idx in 1..sol.ts.len() {
+        let cur_e = event_fn(sol.ts[idx], &sol.ys[idx]);
+        if prev_e * cur_e <= 0.0 && (prev_e.abs() > 1e-15 || cur_e.abs() > 1e-15) {
+            // Linear/bisection interpolation on the step
+            let mut a_t = sol.ts[idx - 1];
+            let mut b_t = sol.ts[idx];
+            let a_y = &sol.ys[idx - 1];
+            let b_y = &sol.ys[idx];
+            let mut fa = prev_e;
+            let mut mid_t = 0.5 * (a_t + b_t);
+            let mut mid_y = vec![0.0; y0.len()];
+            for _ in 0..32 {
+                mid_t = 0.5 * (a_t + b_t);
+                let alpha = (mid_t - sol.ts[idx - 1]) / (sol.ts[idx] - sol.ts[idx - 1]);
+                for j in 0..y0.len() {
+                    mid_y[j] = a_y[j] + alpha * (b_y[j] - a_y[j]);
+                }
+                let fm = event_fn(mid_t, &mid_y);
+                if fm.abs() < 1e-12 || (b_t - a_t).abs() < 1e-12 {
+                    break;
+                }
+                if fa * fm <= 0.0 {
+                    b_t = mid_t;
+                } else {
+                    a_t = mid_t;
+                    fa = fm;
+                }
+            }
+            events.push(OdeEvent { t: mid_t, y: mid_y });
+        }
+        prev_e = cur_e;
+    }
+    Ok((sol, events))
+}
+
+/// Solve an `n`-th order scalar ODE `y^(n) = f(t, [y, y', ..., y^(n-1)])` on `[t0, t1]`
+/// with initial state `y0 = [y(t0), y'(t0), ..., y^(n-1)(t0)]`.
+pub fn solve_higher_order_ode<F>(
+    mut rhs: F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+) -> Result<OdeSolution, String>
+where
+    F: FnMut(f64, &[f64]) -> f64,
+{
+    let n = y0.len();
+    if n == 0 {
+        return Err("Yüksek mertebe ODE için başlangıç koşulları boş olamaz".into());
+    }
+    solve_ode_rk45(
+        move |t, state| {
+            let mut dy = Vec::with_capacity(n);
+            for i in 0..(n - 1) {
+                dy.push(state[i + 1]);
+            }
+            dy.push(rhs(t, state));
+            dy
+        },
+        t0,
+        t1,
+        y0,
+        rtol,
+        atol,
+        max_steps,
+    )
 }

@@ -1,4 +1,6 @@
 target/
+dist/
+.idea/
 *.svg
 __pycache__/
 *.pyc

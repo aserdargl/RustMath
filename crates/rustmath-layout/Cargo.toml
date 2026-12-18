@@ -3,6 +3,8 @@ name = "rustmath-layout"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "TeX-inspired 2D mathematical typesetting layout engine, hit-testing, and SVG renderer."
 
 [features]

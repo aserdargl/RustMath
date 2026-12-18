@@ -112,11 +112,10 @@ fn render_pixmap(
 
                 if let Some(f) = active_font {
                     let mut skia_builder = SkiaOutlineBuilder(PathBuilder::new());
-                    if f.outline_text(text, *size, *face, gx, gy, &mut skia_builder) {
-                        if let Some(path) = skia_builder.0.finish() {
+                    if f.outline_text(text, *size, *face, gx, gy, &mut skia_builder)
+                        && let Some(path) = skia_builder.0.finish() {
                             pixmap.fill_path(&path, &paint, FillRule::Winding, xf, None);
                         }
-                    }
                 } else {
                     // Fallback vector bar when running headless with zero fonts installed
                     let w = (text.chars().count() as f32 * size * 0.5).max(size * 0.35);
@@ -154,7 +153,7 @@ fn render_pixmap(
 
                 if let Some(f) = active_font {
                     let mut skia_builder = SkiaOutlineBuilder(PathBuilder::new());
-                    if f.outline_glyph_id(*glyph_id, *size, gx, gy, &mut skia_builder)
+                    if (f.outline_glyph_id(*glyph_id, *size, gx, gy, &mut skia_builder)
                         || f.outline_text(
                             fallback_text,
                             *size,
@@ -162,12 +161,10 @@ fn render_pixmap(
                             gx,
                             gy,
                             &mut skia_builder,
-                        )
-                    {
-                        if let Some(path) = skia_builder.0.finish() {
+                        ))
+                        && let Some(path) = skia_builder.0.finish() {
                             pixmap.fill_path(&path, &paint, FillRule::Winding, xf, None);
                         }
-                    }
                 }
             }
             DrawItem::Circle { cx, cy, r, color } => {
@@ -284,15 +281,14 @@ pub(crate) fn parse_color(spec: &str, fallback: Color) -> Color {
             ) {
                 return Color::from_rgba8(r, g, b, 255);
             }
-        } else if hex.len() == 3 {
-            if let (Ok(r), Ok(g), Ok(b)) = (
+        } else if hex.len() == 3
+            && let (Ok(r), Ok(g), Ok(b)) = (
                 u8::from_str_radix(&hex[0..1], 16),
                 u8::from_str_radix(&hex[1..2], 16),
                 u8::from_str_radix(&hex[2..3], 16),
             ) {
                 return Color::from_rgba8(r * 17, g * 17, b * 17, 255);
             }
-        }
     }
     match s.to_lowercase().as_str() {
         "white" => Color::WHITE,

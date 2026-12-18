@@ -2,17 +2,20 @@ use std::collections::HashMap;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use rustmath_core::editor::ReferenceCompletionRange;
+use rustmath_editor::ReferenceCompletionRange;
 use rustmath_core::{
     analyze_mathlist, coalesce_known_aliases, differentiate, differentiate_steps, eval_complex,
     eval_quantity, expr_to_latex, find_roots, generate_code, gradient, gradient_to_latex,
-    parse_auto, sample_plot_curve, sample_plot_curves_batch, simplify, simplify_steps,
-    solve_equation_steps, symbolic_integrate, symbolic_limit, taylor_series, to_asciimath,
-    to_clipboard_html_mathml, to_latex, to_mathml, to_omml, to_typst, try_generate_code,
-    try_parse_datenburg_formula, validate_formula, BatchPlotRequest, DelimiterKind,
-    FormulaCompletion, ImplicitSurface3DSampler, LimitPoint, MathEditor, MathWorksheet, Matrix,
-    MatrixKind, Mesh3DData, Node, ParametricCurve3DSampler, ParametricSurfaceSampler, PlotSampler,
-    SurfaceSampler, TargetLang, VectorField3DSampler,
+    parse_auto, simplify, simplify_steps, solve_equation_steps, symbolic_integrate, symbolic_limit,
+    taylor_series, to_asciimath, to_clipboard_html_mathml, to_latex, to_mathml, to_omml, to_typst,
+    try_generate_code, try_parse_datenburg_formula, validate_formula, DelimiterKind, LimitPoint,
+    MathWorksheet, Matrix, MatrixKind, Node, TargetLang,
+};
+use rustmath_editor::{FormulaCompletion, MathEditor};
+use rustmath_plot::{
+    BatchPlotRequest, ImplicitSurface3DSampler, Mesh3DData, ParametricCurve3DSampler,
+    ParametricSurfaceSampler, PlotSampler, SurfaceSampler, VectorField3DSampler, sample_plot_curve,
+    sample_plot_curves_batch,
 };
 use rustmath_layout::{
     layout_math_with_aliases, render_inline_svg, render_pdf, render_png, render_svg,
@@ -142,6 +145,16 @@ impl PyMathEditor {
         render_svg(&layout, fg, bg, 12.0)
     }
 
+    /// Jupyter / IPython rich SVG representation.
+    fn _repr_svg_(&self) -> String {
+        self.to_svg(28.0, "currentColor", None)
+    }
+
+    /// Jupyter / IPython rich LaTeX representation.
+    fn _repr_latex_(&self) -> String {
+        format!("$${}$$", self.to_latex())
+    }
+
     #[pyo3(signature = (font_size = 18.0, fg = "currentColor", padding = 2.0))]
     fn to_inline_svg_json(&self, font_size: f32, fg: &str, padding: f32) -> PyResult<String> {
         let ot = OpenTypeMathFont::load_system_math_font();
@@ -191,7 +204,7 @@ impl PyMathEditor {
         if trimmed.is_empty() {
             return;
         }
-        // Normalize MathLive `#@` / `#?` placeholders to `\square` for seamless Datenburg compatibility
+        // Normalize legacy `#@` / `#?` placeholders to `\square` for seamless Datenburg compatibility
         let normalized = trimmed
             .replace("#@", "\\square")
             .replace("#?", "\\square")
@@ -209,10 +222,8 @@ impl PyMathEditor {
             return;
         }
         if let Some(cmd) = trimmed.strip_prefix('\\') {
-            if !cmd.contains('{') && !cmd.contains(' ') {
-                if self.inner.insert_command(cmd) {
-                    return;
-                }
+            if !cmd.contains('{') && !cmd.contains(' ') && self.inner.insert_command(cmd) {
+                return;
             }
             self.inner.insert_template_latex(trimmed);
         } else if trimmed.chars().count() == 1 {
@@ -627,12 +638,12 @@ impl PyMathEditor {
     #[pyo3(signature = (vars = None))]
     fn analyze_matrix_json(&self, vars: Option<HashMap<String, f64>>) -> PyResult<String> {
         let map = vars.unwrap_or_default();
-        if self.inner.root.nodes.len() == 1 {
-            if let Node::Matrix { rows, .. } = &self.inner.root.nodes[0] {
-                let mat = Matrix::from_mathlist_rows(rows, &map).map_err(PyValueError::new_err)?;
-                return serde_json::to_string(&mat.analyze())
-                    .map_err(|e| PyValueError::new_err(e.to_string()));
-            }
+        if self.inner.root.nodes.len() == 1
+            && let Node::Matrix { rows, .. } = &self.inner.root.nodes[0]
+        {
+            let mat = Matrix::from_mathlist_rows(rows, &map).map_err(PyValueError::new_err)?;
+            return serde_json::to_string(&mat.analyze())
+                .map_err(|e| PyValueError::new_err(e.to_string()));
         }
         Err(PyValueError::new_err("Active expression is not a matrix"))
     }
@@ -684,6 +695,32 @@ impl PyMathWorksheet {
 
     fn to_json(&self) -> PyResult<String> {
         serde_json::to_string(&self.inner).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Jupyter / IPython rich HTML table representation of the worksheet.
+    fn _repr_html_(&self) -> String {
+        let mut html = String::from(
+            "<div style=\"font-family:system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden\">",
+        );
+        html.push_str(&format!(
+            "<div style=\"padding:8px 12px;background:#f8fafc;font-weight:600;border-bottom:1px solid #e2e8f0\">{}</div>",
+            self.inner.name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        ));
+        html.push_str("<table style=\"width:100%;border-collapse:collapse\">");
+        for row in &self.inner.rows {
+            let ast = parse_auto(&row.input);
+            let layout = layout_math_with_aliases(&ast, &DefaultMetrics, 20.0, None, false, &[]);
+            let svg = render_svg(&layout, "currentColor", None, 4.0);
+            let res_str = row.value.display_string(row.target_unit.as_deref());
+            let title_esc = row.title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let res_esc = res_str.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            html.push_str(&format!(
+                "<tr style=\"border-bottom:1px solid #f1f5f9\"><td style=\"padding:6px 12px;color:#475569;font-size:13px\">{}</td><td style=\"padding:6px 12px\">{}</td><td style=\"padding:6px 12px;font-family:monospace;font-weight:600;color:#2563eb\">{}</td></tr>",
+                title_esc, svg, res_esc
+            ));
+        }
+        html.push_str("</table></div>");
+        html
     }
 }
 
@@ -1076,7 +1113,7 @@ impl PyParametricSurfaceSampler {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (u_min = 0.0, u_max = 6.2831853, v_min = 0.0, v_max = 6.2831853, nu = 48, nv = 32))]
+    #[pyo3(signature = (u_min = 0.0, u_max = std::f64::consts::TAU, v_min = 0.0, v_max = std::f64::consts::TAU, nu = 48, nv = 32))]
     fn sample_buffers(
         &self,
         u_min: f64,
@@ -1089,7 +1126,7 @@ impl PyParametricSurfaceSampler {
         mesh_to_flat_buffers(self.inner.sample_grid(u_min, u_max, v_min, v_max, nu, nv))
     }
 
-    #[pyo3(signature = (u_min = 0.0, u_max = 6.2831853, v_min = 0.0, v_max = 6.2831853, nu = 48, nv = 32))]
+    #[pyo3(signature = (u_min = 0.0, u_max = std::f64::consts::TAU, v_min = 0.0, v_max = std::f64::consts::TAU, nu = 48, nv = 32))]
     fn sample_grid_json(
         &self,
         u_min: f64,
@@ -1402,7 +1439,7 @@ fn lean4_to_latex(lean_code: &str) -> String {
 
 #[pyfunction]
 fn verify_lean4_json(lean_code: &str) -> PyResult<String> {
-    let res = rustmath_core::verify_lean4_code(lean_code);
+    let res = rustmath_lean::verify_lean4_code(lean_code);
     serde_json::to_string(&res).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -1420,6 +1457,169 @@ fn formula_to_speech_en(text: &str) -> String {
 fn diagnose_formula_json(text: &str) -> PyResult<String> {
     let diags = rustmath_core::diagnose_latex(text);
     serde_json::to_string(&diags).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, var_name = "x"))]
+fn solve_inequality_steps_json(text: &str, var_name: &str) -> PyResult<String> {
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
+        .map_err(PyValueError::new_err)?;
+    let sol = rustmath_core::solve_inequality_steps(&expr, var_name)
+        .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&sol).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+fn vector_calculus_laplacian(text: &str, vars: Vec<String>) -> PyResult<String> {
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
+        .map_err(PyValueError::new_err)?;
+    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
+    let res = rustmath_core::laplacian(&expr, &vrefs).map_err(PyValueError::new_err)?;
+    Ok(expr_to_latex(&res))
+}
+
+#[pyfunction]
+fn vector_calculus_divergence(components: Vec<String>, vars: Vec<String>) -> PyResult<String> {
+    let exprs: Vec<_> = components
+        .iter()
+        .map(|c| rustmath_core::mathlist_to_expr(&parse_auto(c)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(PyValueError::new_err)?;
+    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
+    let res = rustmath_core::divergence(&exprs, &vrefs).map_err(PyValueError::new_err)?;
+    Ok(expr_to_latex(&res))
+}
+
+#[pyfunction]
+fn vector_calculus_curl(components: Vec<String>, vars: Vec<String>) -> PyResult<Vec<String>> {
+    let exprs: Vec<_> = components
+        .iter()
+        .map(|c| rustmath_core::mathlist_to_expr(&parse_auto(c)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(PyValueError::new_err)?;
+    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
+    let res = rustmath_core::curl(&exprs, &vrefs).map_err(PyValueError::new_err)?;
+    Ok(res.iter().map(expr_to_latex).collect())
+}
+
+#[pyfunction]
+fn matrix_svd_json(rows: Vec<Vec<f64>>) -> PyResult<String> {
+    let mat = Matrix::new(rows).map_err(PyValueError::new_err)?;
+    let (u, s, vt) = mat.svd().map_err(PyValueError::new_err)?;
+    let cond = mat.condition_number().unwrap_or(f64::INFINITY);
+    let payload = serde_json::json!({
+        "u": u.data,
+        "s": s,
+        "vt": vt.data,
+        "condition_number": cond,
+    });
+    serde_json::to_string(&payload).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+fn matrix_least_squares(rows: Vec<Vec<f64>>, b: Vec<f64>) -> PyResult<Vec<f64>> {
+    let mat = Matrix::new(rows).map_err(PyValueError::new_err)?;
+    mat.solve_least_squares(&b).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn number_theory_prime_factors(n: u64) -> Vec<(u64, u32)> {
+    rustmath_core::prime_factors(n)
+}
+
+#[pyfunction]
+fn number_theory_is_prime(n: u64) -> bool {
+    rustmath_core::is_prime(n)
+}
+
+#[pyfunction]
+fn number_theory_gcd(a: u128, b: u128) -> u128 {
+    rustmath_core::gcd(a, b)
+}
+
+#[pyfunction]
+fn stats_linear_regression_json(xs: Vec<f64>, ys: Vec<f64>) -> PyResult<String> {
+    let reg = rustmath_core::linear_regression(&xs, &ys)
+        .ok_or_else(|| PyValueError::new_err("Geçersiz regresyon verisi"))?;
+    serde_json::to_string(&reg).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (x, mu = 0.0, sigma = 1.0))]
+fn stats_normal_cdf(x: f64, mu: f64, sigma: f64) -> f64 {
+    rustmath_core::normal_cdf(x, mu, sigma)
+}
+
+#[pyfunction]
+#[pyo3(signature = (p, mu = 0.0, sigma = 1.0))]
+fn stats_normal_quantile(p: f64, mu: f64, sigma: f64) -> f64 {
+    rustmath_core::normal_quantile(p, mu, sigma)
+}
+
+#[pyfunction]
+#[pyo3(signature = (lhs, rhs, theorem_name = "rustmath_id"))]
+fn formula_to_lean4_identity(lhs: &str, rhs: &str, theorem_name: &str) -> PyResult<String> {
+    rustmath_core::lean4_identity_theorem(lhs, rhs, theorem_name)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, var_name = "x", deriv_text = None, theorem_name = "rustmath_deriv"))]
+fn formula_to_lean4_derivative(
+    text: &str,
+    var_name: &str,
+    deriv_text: Option<&str>,
+    theorem_name: &str,
+) -> PyResult<String> {
+    let deriv_str = match deriv_text {
+        Some(d) => d.to_string(),
+        None => {
+            let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
+                .map_err(PyValueError::new_err)?;
+            let d = differentiate(&expr, var_name).map_err(PyValueError::new_err)?;
+            expr_to_latex(&d)
+        }
+    };
+    rustmath_core::lean4_derivative_theorem(text, var_name, &deriv_str, theorem_name)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, var_name = "x", x_min = -10.0, x_max = 10.0, num_samples = 600, title = None))]
+fn sample_curve_carbonplot_json(
+    text: &str,
+    var_name: &str,
+    x_min: f64,
+    x_max: f64,
+    num_samples: usize,
+    title: Option<&str>,
+) -> PyResult<String> {
+    let curve = sample_plot_curve(text, var_name, x_min, x_max, num_samples, HashMap::new(), &[])
+        .map_err(PyValueError::new_err)?;
+    let req = rustmath_plot::to_carbonplot_2d_request(&[(&curve, text)], title);
+    serde_json::to_string(&req).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, x_var = "x", y_var = "y", x_min = -5.0, x_max = 5.0, y_min = -5.0, y_max = 5.0, nx = 40, ny = 40, name = "surface"))]
+#[allow(clippy::too_many_arguments)]
+fn sample_surface_carbonplot_json(
+    text: &str,
+    x_var: &str,
+    y_var: &str,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    nx: usize,
+    ny: usize,
+    name: &str,
+) -> PyResult<String> {
+    let sampler = SurfaceSampler::compile(text, x_var, y_var, HashMap::new(), &[])
+        .map_err(PyValueError::new_err)?;
+    let mesh = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
+    let req = rustmath_plot::to_carbonplot_3d_surface_request(&mesh, name);
+    serde_json::to_string(&req).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 #[pymodule]
@@ -1445,15 +1645,31 @@ fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_inline_svg_json, m)?)?;
     m.add_function(wrap_pyfunction!(formula_to_lean4, m)?)?;
     m.add_function(wrap_pyfunction!(formula_to_lean4_theorem, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_lean4_identity, m)?)?;
+    m.add_function(wrap_pyfunction!(formula_to_lean4_derivative, m)?)?;
     m.add_function(wrap_pyfunction!(lean4_to_latex, m)?)?;
     m.add_function(wrap_pyfunction!(verify_lean4_json, m)?)?;
     m.add_function(wrap_pyfunction!(formula_to_speech_tr, m)?)?;
     m.add_function(wrap_pyfunction!(formula_to_speech_en, m)?)?;
     m.add_function(wrap_pyfunction!(diagnose_formula_json, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_inequality_steps_json, m)?)?;
+    m.add_function(wrap_pyfunction!(vector_calculus_laplacian, m)?)?;
+    m.add_function(wrap_pyfunction!(vector_calculus_divergence, m)?)?;
+    m.add_function(wrap_pyfunction!(vector_calculus_curl, m)?)?;
+    m.add_function(wrap_pyfunction!(matrix_svd_json, m)?)?;
+    m.add_function(wrap_pyfunction!(matrix_least_squares, m)?)?;
+    m.add_function(wrap_pyfunction!(number_theory_prime_factors, m)?)?;
+    m.add_function(wrap_pyfunction!(number_theory_is_prime, m)?)?;
+    m.add_function(wrap_pyfunction!(number_theory_gcd, m)?)?;
+    m.add_function(wrap_pyfunction!(stats_linear_regression_json, m)?)?;
+    m.add_function(wrap_pyfunction!(stats_normal_cdf, m)?)?;
+    m.add_function(wrap_pyfunction!(stats_normal_quantile, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curve_xy, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curve_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_curves_batch_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_surface_json, m)?)?;
+    m.add_function(wrap_pyfunction!(sample_curve_carbonplot_json, m)?)?;
+    m.add_function(wrap_pyfunction!(sample_surface_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_formula, m)?)?;
     Ok(())
 }

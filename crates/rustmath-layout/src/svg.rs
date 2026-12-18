@@ -8,16 +8,16 @@ use crate::display::{DrawItem, LayoutResult};
 use crate::metrics::FontFace;
 use crate::opentype_math::OpenTypeMathFont;
 
-/// Configuration for publication-grade standalone or inline HTML/WebView SVG rendering.
+/// Configuration for publication-grade standalone or inline HTML SVG rendering.
 #[derive(Debug, Clone)]
 pub struct SvgRenderOptions {
-    /// Foreground color (`"currentColor"` recommended for inline WebView HTML so CSS themes apply automatically).
+    /// Foreground color (`"currentColor"` recommended for inline HTML so CSS themes apply automatically).
     pub fg_color: String,
     /// Optional background fill (`None` = transparent).
     pub bg_color: Option<String>,
     /// Outer padding in CSS pixels (`2.0` recommended for inline cells, `12.0` for standalone files).
     pub padding: f32,
-    /// Emit inline CSS `vertical-align` baseline shift + `class="rustmath-svg"` + compact markup for WebView DOM embedding.
+    /// Emit inline CSS `vertical-align` baseline shift + `class="rustmath-svg"` + compact markup for DOM embedding.
     pub inline_baseline: bool,
     /// Optional accessible label (`aria-label`).
     pub aria_label: Option<String>,
@@ -44,7 +44,7 @@ impl Default for SvgRenderOptions {
 }
 
 impl SvgRenderOptions {
-    /// Preset tailored for inline HTML / WebView embedding (Datenburg Sheet, Calculations, Equation Plotter).
+    /// Preset tailored for inline HTML embedding (Datenburg Sheet, Calculations, Equation Plotter).
     pub fn inline() -> Self {
         Self {
             fg_color: String::from("currentColor"),
@@ -97,7 +97,7 @@ pub fn render_svg(
     render_svg_detailed(layout, &opts).svg
 }
 
-/// Export a laid-out equation to a compact, baseline-aligned inline SVG for HTML/WebView cells.
+/// Export a laid-out equation to a compact, baseline-aligned inline SVG for HTML cells.
 pub fn render_inline_svg(
     layout: &LayoutResult,
     fg_color: &str,
@@ -185,8 +185,8 @@ pub fn render_svg_with_font(
                 color,
             } => {
                 let fill = color.as_deref().unwrap_or(&opts.fg_color);
-                if opts.outline_glyphs {
-                    if let (Some(ot), Some(ttf_face)) = (font, &face_opt) {
+                if opts.outline_glyphs
+                    && let (Some(ot), Some(ttf_face)) = (font, &face_opt) {
                         let scale = *size / upem;
                         let mut cursor_x = *x;
                         let mut emitted_any = false;
@@ -215,7 +215,6 @@ pub fn render_svg_with_font(
                             continue;
                         }
                     }
-                }
 
                 let (family, style, weight) = match face {
                     FontFace::MathItalic => (math_stack.as_str(), "italic", "normal"),
@@ -354,11 +353,10 @@ pub fn render_svg_with_font(
     out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\"");
     if opts.inline_baseline {
         out.push_str(" class=\"rustmath-svg\" role=\"math\" shape-rendering=\"geometricPrecision\"");
-        if let Some(ref label) = opts.aria_label {
-            if !label.is_empty() {
+        if let Some(ref label) = opts.aria_label
+            && !label.is_empty() {
                 let _ = write!(out, " aria-label=\"{}\"", escape_attr(label));
             }
-        }
         let _ = write!(
             out,
             " style=\"vertical-align:{:.2}px;display:inline-block;overflow:visible;\"",

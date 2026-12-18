@@ -1,0 +1,64 @@
+use std::collections::HashMap;
+
+use rustmath_core::{
+    evaluate_latex, lean4_derivative_theorem, lean4_identity_theorem, lean4_value_theorem,
+    parse_latex,
+};
+use rustmath_lean::{verify_lean4_code, verify_theorem};
+
+/// The verifier must never panic, whether or not Lean is installed.
+#[test]
+fn verifier_reports_missing_lean_instead_of_panicking() {
+    let res = verify_lean4_code("theorem t : 1 + 1 = 2 := rfl");
+    if !res.available {
+        assert!(!res.verified);
+        assert!(!res.messages.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires local Lean 4 + Mathlib project; run with `cargo test -p rustmath-lean -- --ignored`"]
+fn exact_value_theorem_is_accepted_when_lean_is_installed() {
+    let src = r"\frac{1}{3}+\frac{1}{6}";
+    let value = evaluate_latex(src, &HashMap::new()).unwrap();
+    let code = lean4_value_theorem(src, &value, "halves").unwrap();
+    let res = verify_lean4_code(&code);
+    if res.available {
+        assert!(res.verified, "Lean rejected:\n{code}\n{}", res.raw_output);
+    }
+}
+
+#[test]
+#[ignore = "requires local Lean 4 + Mathlib project; run with `cargo test -p rustmath-lean -- --ignored`"]
+fn verify_theorem_builds_and_checks_in_one_step() {
+    let res = verify_theorem(&parse_latex("x + x = 2 x"), "double");
+    if !res.available {
+        assert!(!res.verified);
+    }
+}
+
+#[test]
+fn incomplete_proof_never_verifies() {
+    let result = verify_lean4_code("theorem unfinished : False := by sorry\n");
+    assert!(!result.verified, "Lean accepted a proof containing sorry");
+}
+
+#[test]
+#[ignore = "requires local Lean 4 + Mathlib project; run with `cargo test -p rustmath-lean -- --ignored`"]
+fn identity_and_derivative_theorems_verify_when_lean_installed() {
+    let id_code = lean4_identity_theorem("(x + 1)^2", "x^2 + 2*x + 1", "sq_sum_id").unwrap();
+    let res_id = verify_lean4_code(&id_code);
+    if res_id.available {
+        assert!(res_id.verified, "Lean rejected identity:\n{id_code}\n{}", res_id.raw_output);
+    }
+
+    let deriv_code = lean4_derivative_theorem("x^3 + sin(x)", "x", "3*x^2 + cos(x)", "cubed_sin_deriv").unwrap();
+    let res_deriv = verify_lean4_code(&deriv_code);
+    if res_deriv.available {
+        assert!(
+            res_deriv.verified,
+            "Lean rejected derivative:\n{deriv_code}\n{}",
+            res_deriv.raw_output
+        );
+    }
+}

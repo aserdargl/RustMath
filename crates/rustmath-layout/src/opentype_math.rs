@@ -17,6 +17,8 @@ struct CachedGlyphMetrics {
     top_accent_em: Option<f32>,
 }
 
+type GlyphMetricsCache = Arc<RwLock<HashMap<(char, FontFace), Option<CachedGlyphMetrics>>>>;
+
 /// OpenType `MATH`-table backed math font metrics & vector outline provider.
 /// Supports STIX Two Math, Latin Modern Math, Cambria Math (`.ttc`), and standard OpenType fonts.
 #[derive(Clone)]
@@ -26,7 +28,7 @@ pub struct OpenTypeMathFont {
     constants: MathConstants,
     has_math_table: bool,
     font_name: String,
-    glyph_cache: Arc<RwLock<HashMap<(char, FontFace), Option<CachedGlyphMetrics>>>>,
+    glyph_cache: GlyphMetricsCache,
 }
 
 impl std::fmt::Debug for OpenTypeMathFont {
@@ -63,13 +65,12 @@ impl OpenTypeMathFont {
         let mut has_math = false;
 
         for idx in 0..count {
-            if let Ok(face) = Face::parse(&bytes, idx) {
-                if face.tables().math.is_some() {
+            if let Ok(face) = Face::parse(&bytes, idx)
+                && face.tables().math.is_some() {
                     chosen_index = idx;
                     has_math = true;
                     break;
                 }
-            }
         }
 
         let face = Face::parse(&bytes, chosen_index)
@@ -139,8 +140,8 @@ impl OpenTypeMathFont {
 
                 let mut fallback: Option<OpenTypeMathFont> = None;
                 for p in candidates {
-                    if Path::new(p).exists() {
-                        if let Ok(font) = Self::from_file(p) {
+                    if Path::new(p).exists()
+                        && let Ok(font) = Self::from_file(p) {
                             if font.has_math_table {
                                 return Some(font);
                             }
@@ -148,7 +149,6 @@ impl OpenTypeMathFont {
                                 fallback = Some(font);
                             }
                         }
-                    }
                 }
                 fallback
             })
@@ -295,8 +295,8 @@ impl OpenTypeMathFont {
         }
 
         // 2. If taller than all single variants, assemble from `GlyphAssembly` parts
-        if let Some(assembly) = construction.assembly {
-            if let Some(assembled) = assemble_vertical_parts(
+        if let Some(assembly) = construction.assembly
+            && let Some(assembled) = assemble_vertical_parts(
                 &face,
                 assembly,
                 variants.min_connector_overlap,
@@ -305,7 +305,6 @@ impl OpenTypeMathFont {
             ) {
                 return Some(assembled);
             }
-        }
 
         // 3. Fallback to largest single variant if assembly is not defined
         if let Some((gid, _)) = largest_variant {
@@ -335,8 +334,8 @@ impl OpenTypeMathFont {
         }
 
         // 2. Assemble horizontally from `GlyphAssembly` parts
-        if let Some(assembly) = construction.assembly {
-            if let Some(assembled) = assemble_horizontal_parts(
+        if let Some(assembly) = construction.assembly
+            && let Some(assembled) = assemble_horizontal_parts(
                 &face,
                 assembly,
                 variants.min_connector_overlap,
@@ -345,7 +344,6 @@ impl OpenTypeMathFont {
             ) {
                 return Some(assembled);
             }
-        }
 
         if let Some((gid, _)) = largest_variant {
             return single_glyph_stretchy(&face, math, gid, scale);
@@ -629,11 +627,10 @@ fn compute_assembly_span(
 fn eval_math_kern(kern: &ttf_parser::math::Kern<'_>, correction_height_du: f32) -> f32 {
     let count = kern.count();
     for i in 0..count {
-        if let Some(h) = kern.height(i) {
-            if correction_height_du < h.value as f32 {
+        if let Some(h) = kern.height(i)
+            && correction_height_du < h.value as f32 {
                 return kern.kern(i).map(|k| k.value as f32).unwrap_or(0.0);
             }
-        }
     }
     kern.kern(count).map(|k| k.value as f32).unwrap_or(0.0)
 }
@@ -642,11 +639,10 @@ impl OpenTypeMathFont {
     /// Fast cached lookup of per-glyph normalized em-metrics (`advance`, `ascent`, `descent`,
     /// `italic_correction`, `top_accent_attachment`), avoiding repeated `Face::parse` calls.
     fn cached_glyph_metrics(&self, ch: char, face_style: FontFace) -> Option<CachedGlyphMetrics> {
-        if let Ok(guard) = self.glyph_cache.read() {
-            if let Some(hit) = guard.get(&(ch, face_style)) {
+        if let Ok(guard) = self.glyph_cache.read()
+            && let Some(hit) = guard.get(&(ch, face_style)) {
                 return *hit;
             }
-        }
         let computed = (|| {
             let face = self.face()?;
             let upem = face.units_per_em().max(1) as f32;
@@ -877,7 +873,7 @@ fn extract_math_constants(face: &Face<'_>) -> MathConstants {
         mc.sub_superscript_gap_min = sub_sup_gap;
     }
     let space_after = em(c.space_after_script().value);
-    if space_after >= 0.0 && space_after < 0.3 {
+    if (0.0..0.3).contains(&space_after) {
         mc.space_after_script = space_after;
     }
     let up_lim = em(c.upper_limit_gap_min().value);

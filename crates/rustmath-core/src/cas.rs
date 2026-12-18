@@ -103,9 +103,9 @@ pub struct CasReport {
 /// Analyze a `MathList` with given variable bindings.
 pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasReport {
     // Special case: single numeric square matrix -> compute determinant!
-    if list.nodes.len() == 1 {
-        if let Node::Matrix { rows, .. } = &list.nodes[0] {
-            if let Some(det) = eval_matrix_determinant(rows, vars) {
+    if list.nodes.len() == 1
+        && let Node::Matrix { rows, .. } = &list.nodes[0]
+            && let Some(det) = eval_matrix_determinant(rows, vars) {
                 return CasReport {
                     expr: None,
                     variables: Vec::new(),
@@ -114,8 +114,6 @@ pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasRepo
                     error: None,
                 };
             }
-        }
-    }
 
     match mathlist_to_expr(list) {
         Ok(expr) => {
@@ -153,7 +151,7 @@ pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasRepo
     }
 }
 
-fn collect_vars(expr: &Expr, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_vars(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Num(_) | Expr::ExactInt(_) => {}
         Expr::Var(v) => {
@@ -305,18 +303,17 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     }
                     // Coalesce interactively typed scientific notation (`1`, `e`, `-`, `3` -> `1e-3`)
                     // when `e`/`E` is followed by optional `+`/`-` and one or more digits (not letters).
-                    if !num_str.contains(['e', 'E']) && i < nodes.len() {
-                        if let Node::Symbol {
+                    if !num_str.contains(['e', 'E']) && i < nodes.len()
+                        && let Node::Symbol {
                             display: e_disp,
                             class: SymbolClass::Ordinary,
                             ..
                         } = &nodes[i]
-                        {
-                            if e_disp == "e" || e_disp == "E" {
+                            && (e_disp == "e" || e_disp == "E") {
                                 let mut j = i + 1;
                                 let mut sign = "";
-                                if j < nodes.len() {
-                                    if let Node::Symbol { display: sd, latex: sl, .. } = &nodes[j] {
+                                if j < nodes.len()
+                                    && let Node::Symbol { display: sd, latex: sl, .. } = &nodes[j] {
                                         if sl == "+" || sd == "+" {
                                             sign = "+";
                                             j += 1;
@@ -325,7 +322,6 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                                             j += 1;
                                         }
                                     }
-                                }
                                 let mut exp_digits = String::new();
                                 while j < nodes.len() {
                                     if let Node::Symbol {
@@ -333,13 +329,11 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                                         class: SymbolClass::Number,
                                         ..
                                     } = &nodes[j]
-                                    {
-                                        if d.bytes().all(|b| b.is_ascii_digit()) {
+                                        && d.bytes().all(|b| b.is_ascii_digit()) {
                                             exp_digits.push_str(d);
                                             j += 1;
                                             continue;
                                         }
-                                    }
                                     break;
                                 }
                                 // Only absorb if digits follow AND next node isn't `.` (avoid `1e2.3`)
@@ -354,8 +348,6 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                                     i = j;
                                 }
                             }
-                        }
-                    }
                     // Preserve exact integer literals whose digits exceed safe f64 / compact int bounds
                     // (e.g. `9007199254740993` > 2^53) so they never silently round on round-trip.
                     if num_str.len() > 12 && num_str.bytes().all(|b| b.is_ascii_digit()) {
@@ -373,6 +365,7 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     "-" => tokens.push(Token::Minus),
                     "\\cdot" | "\\times" | "*" => tokens.push(Token::Mul),
                     "\\div" => tokens.push(Token::Div),
+                    "\\coloneq" | "\\coloneqq" => tokens.push(Token::Eq),
                     "=" => {
                         if matches!(tokens.last(), Some(Token::Bang)) {
                             tokens.pop();
@@ -478,8 +471,8 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
             }
             Node::Script { base, sup, sub } => {
                 // Handle e.g. `x_1`, `x^2`, `\sin^2`
-                if base.nodes.len() == 1 {
-                    if let Node::Function { name } = &base.nodes[0] {
+                if base.nodes.len() == 1
+                    && let Node::Function { name } = &base.nodes[0] {
                         // Treat `\sin^2 x` cleanly if needed; for now push function + sup handled later
                         tokens.push(Token::Func(name.clone()));
                         if let Some(hi) = sup {
@@ -488,7 +481,6 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                         i += 1;
                         continue;
                     }
-                }
                 let mut base_expr = if base.is_empty() {
                     return Err("Üs/alt indis tabanı boş".into());
                 } else if let (Some(lo), true) = (sub, base.nodes.len() == 1) {
@@ -803,25 +795,26 @@ impl<'a> ExprParser<'a> {
                     }
                 }
                 BigOpKind::Integral => {
-                    let lo = lower
-                        .as_ref()
-                        .ok_or_else(|| "İntegral alt sınırı eksik".to_string())
-                        .and_then(mathlist_to_expr)?;
-                    let hi = upper
-                        .as_ref()
-                        .ok_or_else(|| "İntegral üst sınırı eksik".to_string())
-                        .and_then(mathlist_to_expr)?;
+                    let bounds = match (lower, upper) {
+                        (None, None) => None,
+                        (Some(lo), Some(hi)) => Some((mathlist_to_expr(lo)?, mathlist_to_expr(hi)?)),
+                        (None, _) => return Err("İntegral alt sınırı eksik".into()),
+                        (_, None) => return Err("İntegral üst sınırı eksik".into()),
+                    };
                     let body = self.parse_add()?;
                     // Consume optional trailing `dx`
-                    let mut var = "x".to_string();
+                    let mut differential = None;
                     if let (Some(Token::Var(d)), Some(Token::Var(v))) =
                         (self.tokens.get(self.pos), self.tokens.get(self.pos + 1))
-                    {
-                        if d == "d" {
-                            var = v.clone();
+                        && d == "d" {
+                            differential = Some(v.clone());
                             self.pos += 2;
                         }
-                    }
+                    let Some((lo, hi)) = bounds else {
+                        let var = differential.ok_or_else(|| "İntegral diferansiyeli eksik".to_string())?;
+                        return crate::symbolic_integrate(&body, &var);
+                    };
+                    let var = differential.unwrap_or_else(|| "x".to_string());
                     Ok(Expr::Integral {
                         var,
                         lower: Box::new(lo),
@@ -993,11 +986,10 @@ fn split_mathlist_by_comma(list: &MathList) -> Result<Vec<Expr>, String> {
 fn parse_index_assignment(lower: Option<&MathList>) -> Result<(String, Expr), String> {
     let list = lower.ok_or_else(|| "Alt sınır eksik (örn. n=1)".to_string())?;
     let expr = mathlist_to_expr(list)?;
-    if let Expr::Equation(lhs, rhs) = expr {
-        if let Expr::Var(v) = *lhs {
+    if let Expr::Equation(lhs, rhs) = expr
+        && let Expr::Var(v) = *lhs {
             return Ok((v, *rhs));
         }
-    }
     Err("Alt sınır `n=1` biçiminde olmalıdır".into())
 }
 
@@ -1049,6 +1041,15 @@ pub fn eval(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     Ok(list.iter().copied().fold(f64::NEG_INFINITY, f64::max))
                 }
                 ("clamp", [x, lo, hi]) => Ok(x.clamp(*lo, *hi)),
+                ("normal_pdf", [x, mu, sigma]) => Ok(crate::stats::normal_pdf(*x, *mu, *sigma)),
+                ("normal_cdf", [x, mu, sigma]) => Ok(crate::stats::normal_cdf(*x, *mu, *sigma)),
+                ("normal_quantile", [p, mu, sigma]) => Ok(crate::stats::normal_quantile(*p, *mu, *sigma)),
+                ("chi2_pdf", [x, df]) => Ok(crate::stats::chi2_pdf(*x, *df)),
+                ("student_t_pdf" | "t_pdf", [x, df]) => Ok(crate::stats::student_t_pdf(*x, *df)),
+                ("binomial_pmf", [k, n, p]) => Ok(crate::stats::binomial_pmf(k.round().max(0.0) as u64, n.round().max(0.0) as u64, *p)),
+                ("binomial_cdf", [k, n, p]) => Ok(crate::stats::binomial_cdf(k.round().max(0.0) as u64, n.round().max(0.0) as u64, *p)),
+                ("poisson_pmf", [k, lambda]) => Ok(crate::stats::poisson_pmf(k.round().max(0.0) as u64, *lambda)),
+                ("poisson_cdf", [k, lambda]) => Ok(crate::stats::poisson_cdf(k.round().max(0.0) as u64, *lambda)),
                 _ => Err(format!("Bilinmeyen fonksiyon: {}", name)),
             }
         }
@@ -1107,6 +1108,11 @@ pub fn eval(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 }),
                 "ramp" => Ok(x.max(0.0)),
                 "rect" => Ok(if x.abs() <= 0.5 { 1.0 } else { 0.0 }),
+                "erf" => Ok(crate::stats::erf(x)),
+                "gamma_ln" | "lgamma" => Ok(crate::stats::gamma_ln(x)),
+                "normal_pdf" => Ok(crate::stats::normal_pdf(x, 0.0, 1.0)),
+                "normal_cdf" => Ok(crate::stats::normal_cdf(x, 0.0, 1.0)),
+                "normal_quantile" => Ok(crate::stats::normal_quantile(x, 0.0, 1.0)),
                 _ => Err(format!("Bilinmeyen fonksiyon: {}", name)),
             }
         }
@@ -1201,6 +1207,15 @@ pub fn eval(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
 // ============================================================================
 
 pub fn simplify(expr: &Expr) -> Expr {
+    // Try exact rational constant folding for pure constant expressions first
+    if let Some(r) = crate::rational::eval_exact_rational(expr, &HashMap::new()) {
+        return crate::poly::rational_to_expr(r);
+    }
+    // Try multivariate polynomial normalization (like-term collection with exact Rational coefficients)
+    if let Some(mp) = crate::poly::MultiPoly::from_expr(expr) {
+        return mp.to_expr();
+    }
+
     match expr {
         Expr::Num(v) => Expr::Num(*v),
         Expr::ExactInt(s) => Expr::ExactInt(s.clone()),
@@ -1210,57 +1225,153 @@ pub fn simplify(expr: &Expr) -> Expr {
             Expr::Neg(inner) => *inner,
             other => Expr::Neg(Box::new(other)),
         },
-        Expr::Add(a, b) => match (simplify(a), simplify(b)) {
-            (Expr::Num(x), Expr::Num(y)) => Expr::Num(x + y),
-            (Expr::Num(0.0), r) => r,
-            (l, Expr::Num(0.0)) => l,
-            (l, Expr::Neg(r)) => simplify(&Expr::Sub(Box::new(l), r)),
-            (l, r) if l == r => simplify(&Expr::Mul(Box::new(Expr::Num(2.0)), Box::new(l))),
-            (l, r) => Expr::Add(Box::new(l), Box::new(r)),
-        },
-        Expr::Sub(a, b) => match (simplify(a), simplify(b)) {
-            (Expr::Num(x), Expr::Num(y)) => Expr::Num(x - y),
-            (l, Expr::Num(0.0)) => l,
-            (Expr::Num(0.0), r) => simplify(&Expr::Neg(Box::new(r))),
-            (l, r) if l == r => Expr::Num(0.0),
-            (l, Expr::Neg(r)) => simplify(&Expr::Add(Box::new(l), r)),
-            (l, r) => Expr::Sub(Box::new(l), Box::new(r)),
-        },
-        Expr::Mul(a, b) => match (simplify(a), simplify(b)) {
-            (Expr::Num(x), Expr::Num(y)) => Expr::Num(x * y),
-            (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => Expr::Num(0.0),
-            (Expr::Num(1.0), r) => r,
-            (l, Expr::Num(1.0)) => l,
-            (Expr::Num(-1.0), r) => simplify(&Expr::Neg(Box::new(r))),
-            (l, Expr::Num(-1.0)) => simplify(&Expr::Neg(Box::new(l))),
-            // Combine constant * (constant * expr)
-            (Expr::Num(c1), Expr::Mul(box_c2, rest)) => {
-                if let Expr::Num(c2) = *box_c2 {
-                    simplify(&Expr::Mul(Box::new(Expr::Num(c1 * c2)), rest))
-                } else {
-                    Expr::Mul(Box::new(Expr::Num(c1)), Box::new(Expr::Mul(box_c2, rest)))
+        Expr::Add(a, b) => {
+            let sa = simplify(a);
+            let sb = simplify(b);
+            // Try polynomial normalization after simplifying children
+            let combined = Expr::Add(Box::new(sa.clone()), Box::new(sb.clone()));
+            if let Some(mp) = crate::poly::MultiPoly::from_expr(&combined) {
+                return mp.to_expr();
+            }
+            // Pythagorean identity: sin^2(u) + cos^2(u) = 1
+            if is_pythagorean_pair(&sa, &sb) {
+                return Expr::Num(1.0);
+            }
+            match (sa, sb) {
+                (Expr::Num(x), Expr::Num(y)) => Expr::Num(x + y),
+                (Expr::Num(0.0), r) => r,
+                (l, Expr::Num(0.0)) => l,
+                (l, Expr::Neg(r)) => simplify(&Expr::Sub(Box::new(l), r)),
+                (l, r) if l == r => simplify(&Expr::Mul(Box::new(Expr::Num(2.0)), Box::new(l))),
+                (l, r) => Expr::Add(Box::new(l), Box::new(r)),
+            }
+        }
+        Expr::Sub(a, b) => {
+            let sa = simplify(a);
+            let sb = simplify(b);
+            let combined = Expr::Sub(Box::new(sa.clone()), Box::new(sb.clone()));
+            if let Some(mp) = crate::poly::MultiPoly::from_expr(&combined) {
+                return mp.to_expr();
+            }
+            match (sa, sb) {
+                (Expr::Num(x), Expr::Num(y)) => Expr::Num(x - y),
+                (l, Expr::Num(0.0)) => l,
+                (Expr::Num(0.0), r) => simplify(&Expr::Neg(Box::new(r))),
+                (l, r) if l == r => Expr::Num(0.0),
+                (l, Expr::Neg(r)) => simplify(&Expr::Add(Box::new(l), r)),
+                (l, r) => Expr::Sub(Box::new(l), Box::new(r)),
+            }
+        }
+        Expr::Mul(a, b) => {
+            let sa = simplify(a);
+            let sb = simplify(b);
+            match (sa, sb) {
+                (Expr::Num(x), Expr::Num(y)) => Expr::Num(x * y),
+                (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => Expr::Num(0.0),
+                (Expr::Num(1.0), r) => r,
+                (l, Expr::Num(1.0)) => l,
+                (Expr::Num(-1.0), r) => simplify(&Expr::Neg(Box::new(r))),
+                (l, Expr::Num(-1.0)) => simplify(&Expr::Neg(Box::new(l))),
+                // Combine constant * (constant * expr)
+                (Expr::Num(c1), Expr::Mul(box_c2, rest)) => {
+                    if let Expr::Num(c2) = *box_c2 {
+                        simplify(&Expr::Mul(Box::new(Expr::Num(c1 * c2)), rest))
+                    } else {
+                        Expr::Mul(Box::new(Expr::Num(c1)), Box::new(Expr::Mul(box_c2, rest)))
+                    }
                 }
+                (l, r) => Expr::Mul(Box::new(l), Box::new(r)),
             }
-            (l, r) => Expr::Mul(Box::new(l), Box::new(r)),
-        },
-        Expr::Div(a, b) => match (simplify(a), simplify(b)) {
-            (Expr::Num(0.0), _) => Expr::Num(0.0),
-            (l, Expr::Num(1.0)) => l,
-            (Expr::Num(x), Expr::Num(y)) if y != 0.0 && (x / y).fract().abs() < 1e-12 => {
-                Expr::Num(x / y)
+        }
+        Expr::Div(a, b) => {
+            let sa = simplify(a);
+            let sb = simplify(b);
+            if let Some(reduced) = crate::poly::simplify_rational_fraction(&sa, &sb) {
+                return reduced;
             }
-            (l, r) if l == r => Expr::Num(1.0),
-            (l, r) => Expr::Div(Box::new(l), Box::new(r)),
-        },
-        Expr::Pow(a, b) => match (simplify(a), simplify(b)) {
-            (_, Expr::Num(0.0)) => Expr::Num(1.0),
-            (l, Expr::Num(1.0)) => l,
-            (Expr::Num(0.0), _) => Expr::Num(0.0),
-            (Expr::Num(1.0), _) => Expr::Num(1.0),
-            (Expr::Num(x), Expr::Num(y)) => Expr::Num(x.powf(y)),
-            (l, r) => Expr::Pow(Box::new(l), Box::new(r)),
-        },
-        Expr::Call(name, arg) => Expr::Call(name.clone(), Box::new(simplify(arg))),
+            match (sa, sb) {
+                (Expr::Num(0.0), _) => Expr::Num(0.0),
+                (l, Expr::Num(1.0)) => l,
+                (Expr::Num(x), Expr::Num(y)) if y != 0.0 => {
+                    if let (Some(rx), Some(ry)) = (
+                        crate::rational::Rational::from_f64_exact(x),
+                        crate::rational::Rational::from_f64_exact(y),
+                    )
+                        && let Some(q) = rx / ry {
+                            return crate::poly::rational_to_expr(q);
+                        }
+                    if (x / y).fract().abs() < 1e-12 {
+                        Expr::Num(x / y)
+                    } else {
+                        Expr::Div(Box::new(Expr::Num(x)), Box::new(Expr::Num(y)))
+                    }
+                }
+                (l, r) if l == r => Expr::Num(1.0),
+                (l, r) => Expr::Div(Box::new(l), Box::new(r)),
+            }
+        }
+        Expr::Pow(a, b) => {
+            let sa = simplify(a);
+            let sb = simplify(b);
+            // e^(ln(u)) -> u
+            if matches!(&sa, Expr::Var(v) if v == "e")
+                && let Expr::Call(name, inner) = &sb
+                    && name == "ln" {
+                        return inner.as_ref().clone();
+                    }
+            match (sa, sb) {
+                (_, Expr::Num(0.0)) => Expr::Num(1.0),
+                (l, Expr::Num(1.0)) => l,
+                (Expr::Num(0.0), _) => Expr::Num(0.0),
+                (Expr::Num(1.0), _) => Expr::Num(1.0),
+                (Expr::Num(x), Expr::Num(y)) => {
+                    if (y - y.round()).abs() < 1e-12 {
+                        Expr::Num(x.powf(y))
+                    } else {
+                        Expr::Pow(Box::new(Expr::Num(x)), Box::new(Expr::Num(y)))
+                    }
+                }
+                (l, r) => Expr::Pow(Box::new(l), Box::new(r)),
+            }
+        }
+        Expr::Call(name, arg) => {
+            let sarg = simplify(arg);
+            match (name.as_str(), &sarg) {
+                ("sin", Expr::Num(v)) if v.abs() < 1e-12 => Expr::Num(0.0),
+                ("cos", Expr::Num(v)) if v.abs() < 1e-12 => Expr::Num(1.0),
+                ("tan", Expr::Num(v)) if v.abs() < 1e-12 => Expr::Num(0.0),
+                ("exp", Expr::Num(v)) if v.abs() < 1e-12 => Expr::Num(1.0),
+                ("ln", Expr::Num(v)) if (*v - 1.0).abs() < 1e-12 => Expr::Num(0.0),
+                ("ln", Expr::Var(v)) if v == "e" => Expr::Num(1.0),
+                ("ln", Expr::Call(inner_fn, inner_arg)) if inner_fn == "exp" => {
+                    inner_arg.as_ref().clone()
+                }
+                ("ln", Expr::Pow(base, exp)) if matches!(base.as_ref(), Expr::Var(v) if v == "e") => {
+                    exp.as_ref().clone()
+                }
+                ("exp", Expr::Call(inner_fn, inner_arg)) if inner_fn == "ln" => {
+                    inner_arg.as_ref().clone()
+                }
+                ("sqrt", Expr::Num(v)) if *v >= 0.0 && (*v - v.round()).abs() < 1e-12 => {
+                    let n = v.round() as i128;
+                    if let Some((k, rem)) = crate::poly::simplify_radical_int(n) {
+                        if rem == 1 {
+                            Expr::Num(k as f64)
+                        } else if k == 1 {
+                            Expr::Call("sqrt".into(), Box::new(Expr::Num(rem as f64)))
+                        } else {
+                            Expr::Mul(
+                                Box::new(Expr::Num(k as f64)),
+                                Box::new(Expr::Call("sqrt".into(), Box::new(Expr::Num(rem as f64)))),
+                            )
+                        }
+                    } else {
+                        Expr::Call(name.clone(), Box::new(sarg))
+                    }
+                }
+                _ => Expr::Call(name.clone(), Box::new(sarg)),
+            }
+        }
         Expr::CallMulti(name, args) => {
             Expr::CallMulti(name.clone(), args.iter().map(simplify).collect())
         }
@@ -1281,6 +1392,27 @@ pub fn simplify(expr: &Expr) -> Expr {
             Expr::Compare(Box::new(simplify(l)), *op, Box::new(simplify(r)))
         }
         other => other.clone(),
+    }
+}
+
+fn is_pythagorean_pair(a: &Expr, b: &Expr) -> bool {
+    fn extract_trig_sq(e: &Expr) -> Option<(&'static str, &Expr)> {
+        if let Expr::Pow(base, exp) = e
+            && matches!(exp.as_ref(), Expr::Num(v) if (*v - 2.0).abs() < 1e-12)
+                && let Expr::Call(fn_name, arg) = base.as_ref() {
+                    if fn_name == "sin" {
+                        return Some(("sin", arg.as_ref()));
+                    } else if fn_name == "cos" {
+                        return Some(("cos", arg.as_ref()));
+                    }
+                }
+        None
+    }
+    match (extract_trig_sq(a), extract_trig_sq(b)) {
+        (Some(("sin", u1)), Some(("cos", u2))) | (Some(("cos", u1)), Some(("sin", u2))) => {
+            u1 == u2
+        }
+        _ => false,
     }
 }
 
@@ -1415,6 +1547,13 @@ fn diff_raw(expr: &Expr, var: &str) -> Result<Expr, String> {
             };
             Ok(Expr::Mul(Box::new(outer), Box::new(du)))
         }
+        Expr::Abs(u) => {
+            let du = diff_raw(u, var)?;
+            Ok(Expr::Div(
+                Box::new(Expr::Mul(u.clone(), Box::new(du))),
+                Box::new(Expr::Abs(u.clone())),
+            ))
+        }
         Expr::Equation(_, rhs) => diff_raw(rhs, var),
         Expr::Piecewise(branches) => {
             let mut out = Vec::with_capacity(branches.len());
@@ -1434,25 +1573,66 @@ fn contains_var(expr: &Expr, var: &str) -> bool {
 }
 
 /// Multi-start Newton-Raphson numeric root finder for `f(var) = 0`.
+/// Find real roots of `expr` (or `lhs = rhs`) with respect to `var`.
+///
+/// Uses companion-matrix eigenvalues for univariate polynomials (finding all real roots
+/// across `ℝ`), and analytic-derivative Newton-Raphson + Brent bracketing for general expressions.
 pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> Vec<f64> {
     let target = match expr {
         Expr::Equation(lhs, rhs) => Expr::Sub(lhs.clone(), rhs.clone()),
         other => other.clone(),
     };
+
+    // Substitute known base_vars into a copy for polynomial detection
+    let mut substituted = target.clone();
+    for (k, &v) in base_vars {
+        if k != var {
+            substituted = crate::calculus::substitute(&substituted, k, &Expr::Num(v));
+        }
+    }
+    if let Some(poly) = crate::poly::UniPoly::from_expr(&simplify(&substituted), var)
+        && poly.degree() >= 1
+            && let Some(roots) = polynomial_real_roots(&poly) {
+                return roots;
+            }
+
     let mut roots: Vec<f64> = Vec::new();
     let mut local = base_vars.clone();
+    let analytic_deriv = differentiate(&target, var).ok();
 
     let eval_at = |x: f64, map: &mut HashMap<String, f64>| -> Option<f64> {
         map.insert(var.to_string(), x);
         eval(&target, map).ok().filter(|v| v.is_finite())
     };
 
-    // Seed points across [-50, 50]
+    let push_root = |roots: &mut Vec<f64>, val: f64| {
+        let clean = if val.abs() < 1e-9 { 0.0 } else { val };
+        if !roots.iter().any(|r| (r - clean).abs() < 1e-5) {
+            roots.push(clean);
+        }
+    };
+
+    // 1. Bracketing + Brent's method on [-100, 100]
+    let grid: Vec<f64> = (-200..=200).map(|k| k as f64 * 0.5).collect();
+    for w in grid.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (Some(fa), Some(fb)) = (eval_at(a, &mut local), eval_at(b, &mut local)) else {
+            continue;
+        };
+        if fa.abs() < 1e-11 {
+            push_root(&mut roots, a);
+        } else if fa * fb < 0.0
+            && let Some(r) = brent_root(&mut |x| eval_at(x, &mut local), a, b, 1e-12, 60) {
+                push_root(&mut roots, r);
+            }
+    }
+
+    // 2. Analytic-derivative Newton-Raphson from seed points (catches even-multiplicity tangent roots)
     let seeds: Vec<f64> = (-25..=25).map(|k| k as f64 * 0.5).collect();
     for seed in seeds {
         let mut x = seed;
         let mut converged = false;
-        for _ in 0..40 {
+        for _ in 0..45 {
             let Some(fx) = eval_at(x, &mut local) else {
                 break;
             };
@@ -1460,14 +1640,19 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
                 converged = true;
                 break;
             }
-            let h = 1e-6;
-            let Some(f_plus) = eval_at(x + h, &mut local) else {
+            let df = if let Some(ref d_expr) = analytic_deriv {
+                local.insert(var.to_string(), x);
+                eval(d_expr, &local).ok().filter(|v| v.is_finite())
+            } else {
+                let h = 1e-6;
+                match (eval_at(x + h, &mut local), eval_at(x - h, &mut local)) {
+                    (Some(fp), Some(fm)) => Some((fp - fm) / (2.0 * h)),
+                    _ => None,
+                }
+            };
+            let Some(df) = df else {
                 break;
             };
-            let Some(f_minus) = eval_at(x - h, &mut local) else {
-                break;
-            };
-            let df = (f_plus - f_minus) / (2.0 * h);
             if df.abs() < 1e-12 {
                 break;
             }
@@ -1477,24 +1662,130 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
             }
             if (next - x).abs() < 1e-10 {
                 x = next;
-                if let Some(check) = eval_at(x, &mut local) {
-                    if check.abs() < 1e-7 {
+                if let Some(check) = eval_at(x, &mut local)
+                    && check.abs() < 1e-7 {
                         converged = true;
                     }
-                }
                 break;
             }
             x = next;
         }
         if converged {
-            let clean = if x.abs() < 1e-9 { 0.0 } else { x };
-            if !roots.iter().any(|r| (r - clean).abs() < 1e-5) {
-                roots.push(clean);
-            }
+            push_root(&mut roots, x);
         }
     }
     roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     roots
+}
+
+fn polynomial_real_roots(poly: &crate::poly::UniPoly) -> Option<Vec<f64>> {
+    let n = poly.degree();
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    if n == 1 {
+        let r = -poly.coeffs[0].to_f64() / poly.coeffs[1].to_f64();
+        return Some(vec![if r.abs() < 1e-12 { 0.0 } else { r }]);
+    }
+    let monic = poly.monic()?;
+    let mut comp = crate::linalg::Matrix::zeros(n, n);
+    for i in 1..n {
+        comp.data[i][i - 1] = 1.0;
+    }
+    for i in 0..n {
+        comp.data[i][n - 1] = -monic.coeffs[i].to_f64();
+    }
+    let eigs = comp.eigenvalues().ok()?;
+    let mut roots: Vec<f64> = Vec::new();
+    for c in eigs {
+        if c.im.abs() < 1e-6 {
+            // Polish with 4 Newton steps on the polynomial
+            let mut x = c.re;
+            let deriv = poly.derivative()?;
+            for _ in 0..6 {
+                let fx = poly.eval_f64(x);
+                let dfx = deriv.eval_f64(x);
+                if dfx.abs() < 1e-14 {
+                    break;
+                }
+                x -= fx / dfx;
+            }
+            if poly.eval_f64(x).abs() < 1e-5 {
+                let clean = if x.abs() < 1e-9 { 0.0 } else { x };
+                if !roots.iter().any(|r| (r - clean).abs() < 1e-5) {
+                    roots.push(clean);
+                }
+            }
+        }
+    }
+    roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(roots)
+}
+
+fn brent_root<F>(f: &mut F, mut a: f64, mut b: f64, tol: f64, max_iter: usize) -> Option<f64>
+where
+    F: FnMut(f64) -> Option<f64>,
+{
+    let mut fa = f(a)?;
+    let mut fb = f(b)?;
+    if fa * fb > 0.0 {
+        return None;
+    }
+    let mut c = a;
+    let mut fc = fa;
+    let mut d = b - a;
+    let mut e = d;
+
+    for _ in 0..max_iter {
+        if fb * fc > 0.0 {
+            c = a;
+            fc = fa;
+            d = b - a;
+            e = d;
+        }
+        if fc.abs() < fb.abs() {
+            a = b;
+            b = c;
+            c = a;
+            fa = fb;
+            fb = fc;
+            fc = fa;
+        }
+        let tol1 = 2.0 * f64::EPSILON * b.abs() + 0.5 * tol;
+        let xm = 0.5 * (c - b);
+        if xm.abs() <= tol1 || fb.abs() < 1e-13 {
+            return Some(b);
+        }
+        if e.abs() >= tol1 && fa.abs() > fb.abs() {
+            let s = fb / fa;
+            let (p, q) = if (a - c).abs() < 1e-15 {
+                (2.0 * xm * s, 1.0 - s)
+            } else {
+                let q = fa / fc;
+                let r = fb / fc;
+                (
+                    s * (2.0 * xm * q * (q - r) - (b - a) * (r - 1.0)),
+                    (q - 1.0) * (r - 1.0) * (s - 1.0),
+                )
+            };
+            let (p, q) = if p > 0.0 { (p, -q) } else { (-p, q) };
+            if 2.0 * p < (3.0 * xm * q - (tol1 * q).abs()).min((e * q).abs()) {
+                e = d;
+                d = p / q;
+            } else {
+                d = xm;
+                e = d;
+            }
+        } else {
+            d = xm;
+            e = d;
+        }
+        a = b;
+        fa = fb;
+        b += if d.abs() > tol1 { d } else { tol1.copysign(xm) };
+        fb = f(b)?;
+    }
+    Some(b)
 }
 
 /// Convert symbolic `Expr` back to clean LaTeX string.
@@ -1656,14 +1947,13 @@ pub fn coalesce_known_aliases(list: &MathList, aliases: &[String]) -> MathList {
         let t = a.trim();
         if t.chars().count() > 1 {
             targets.push(t.to_string());
-            if let Some((head, _)) = t.split_once('_') {
-                if head.chars().count() > 1 {
+            if let Some((head, _)) = t.split_once('_')
+                && head.chars().count() > 1 {
                     targets.push(head.to_string());
                 }
-            }
         }
     }
-    targets.sort_by(|a, b| b.len().cmp(&a.len()));
+    targets.sort_by_key(|t| std::cmp::Reverse(t.len()));
     targets.dedup();
     if targets.is_empty() {
         return list.clone();

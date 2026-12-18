@@ -70,12 +70,11 @@ pub fn render_pdf_with_actual_text(
 
     // Optional ISO 32000 `/ActualText` marked-content span for copyable & accessible math
     let has_actual_text = actual_text.is_some_and(|t| !t.is_empty());
-    if let Some(txt) = actual_text {
-        if !txt.is_empty() {
+    if let Some(txt) = actual_text
+        && !txt.is_empty() {
             let hex = encode_pdf_utf16be_hex(txt);
             let _ = writeln!(stream, "/Span << /ActualText <{}> >> BDC", hex);
         }
-    }
 
     let map_x = |lx: f32| (lx + padding) * px_to_pt;
     let map_y = |ly: f32| h_pt - (ly + padding) * px_to_pt;
@@ -170,7 +169,7 @@ pub fn render_pdf_with_actual_text(
                 let py = map_y(*cy);
                 let rad = (*r * px_to_pt).max(0.5);
                 // 4-segment cubic Bezier circle approximation (kappa = 0.55228475)
-                let k = rad * 0.55228475;
+                let k = rad * 0.552_284_8;
                 let _ = writeln!(stream, "{:.4} {:.4} {:.4} rg", c.red(), c.green(), c.blue());
                 let _ = writeln!(stream, "{:.2} {:.2} m", px + rad, py);
                 let _ = writeln!(

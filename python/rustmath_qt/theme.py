@@ -290,29 +290,16 @@ QPushButton#PrimaryButton:disabled {{
     border-color: #CBD5E1;
 }}
 QMenu#RustMathPopupMenu {{
-    background: #FFFFFF;
-    border: 1px solid #94A3B8;
-    border-radius: 4px;
-    padding: 3px;
-    font-family: "Segoe UI", sans-serif;
-    font-size: 11px;
-    font-weight: 400;
+    background: #FFFFFF; color: #202C3D; border: 1px solid #A5B3C4;
+    border-radius: 0; padding: 4px; font-family: "Segoe UI"; font-size: 9pt;
 }}
 QMenu#RustMathPopupMenu::item {{
-    height: 25px;
-    padding: 0px 10px;
-    border-radius: 2px;
-    color: #111827;
+    background: transparent; color: #202C3D; min-height: 20px; padding: 5px 24px 5px 10px;
+    border: none; border-left: 3px solid transparent; border-radius: 0;
 }}
-QMenu#RustMathPopupMenu::item:selected {{
-    background: #DCEEFF;
-    color: #0F172A;
-}}
-QMenu#RustMathPopupMenu::separator {{
-    height: 1px;
-    background: #E2E8F0;
-    margin: 3px 5px;
-}}
+QMenu#RustMathPopupMenu::item:selected {{ background: #E5F1FF; color: #123F76; border-left-color: #2563EB; }}
+QMenu#RustMathPopupMenu::item:disabled {{ color: #838D9A; }}
+QMenu#RustMathPopupMenu::separator {{ height: 1px; background: #DCE3EC; margin: 3px 9px; }}
 QListWidget#RustMathCompletionPopup {{
     background: #FFFFFF;
     border: 1px solid #94A3B8;

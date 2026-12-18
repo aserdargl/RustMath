@@ -14,5 +14,8 @@ crate-type = ["cdylib"]
 [dependencies]
 rustmath-core = { path = "../rustmath-core" }
 rustmath-layout = { path = "../rustmath-layout" }
+rustmath-plot = { path = "../rustmath-plot" }
+rustmath-editor = { path = "../rustmath-editor" }
+rustmath-lean = { path = "../rustmath-lean" }
 pyo3 = { version = "0.28", features = ["extension-module"] }
 serde_json = "1.0"

@@ -1,9 +1,8 @@
-"""WebView-free Datenburg bridge for `RustMathFormulaEditor`.
+"""Native Datenburg bridge for `RustMathFormulaEditor`.
 
 Wraps `RustMathFormulaEditor` with Datenburg's `DefinitionTextPresentation` /
 `public_definition_text` canonical reference layer and `datenburg_accel` scale/font
-normalizers so it can replace `MathFormulaWebEditor` directly with zero WebView2 /
-Chromium / MathLive dependency.
+normalizers.
 """
 
 from __future__ import annotations
@@ -69,7 +68,7 @@ def _load_datenburg_helpers():
 
 
 class DatenburgRustMathFormulaEditor(RustMathFormulaEditor):
-    """Drop-in WebView-free replacement for `ui.math_formula_web_editor.MathFormulaWebEditor`.
+    """Drop-in Native replacement for `ui.math_formula_editor.MathFormulaEditor`.
 
     Preserves Datenburg's internal definition-reference round-tripping
     (`DefinitionTextPresentation.restore(..., mathematical=True)`) while rendering

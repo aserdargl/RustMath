@@ -1,6 +1,6 @@
-"""Interactive WebView-free PyQt6 3D Mathematical Plot Widget powered by RustMath 3D samplers.
+"""Interactive Native PyQt6 3D Mathematical Plot Widget powered by RustMath 3D samplers.
 
-Supports all 5 3D mathematical plot types out of the box with zero WebView / OpenGL setup:
+Supports all 5 3D mathematical plot types out of the box with zero OpenGL setup:
 1. Explicit 3D surfaces `z = f(x, y)` (shaded with Phong lighting + scientific Viridis-like colormap + optional contour overlay)
 2. Parametric 3D surfaces `(x(u, v), y(u, v), z(u, v))`
 3. Implicit 3D isosurfaces `F(x, y, z) = 0` (Surface Nets meshes)

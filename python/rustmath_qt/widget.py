@@ -1,6 +1,6 @@
-"""Drop-in PyQt6 replacement for Datenburg's MathFormulaWebEditor powered by RustMath (PyO3).
+"""Native Qt formula input powered by RustMath (PyO3).
 
-Eliminates WebView2 / MathLive startup latency and memory overhead while preserving
+Preserves
 the exact Qt signal & method surface expected across Datenburg's Definitions,
 MathSheet, Equations, and GraphCalc workflows.
 """
@@ -208,7 +208,7 @@ def _paint_mini_latex(
 
 
 def _prepare_preview_latex(raw_cmd: str, fallback_label: str = "") -> tuple[str, bool]:
-    """Convert Datenburg/MathLive `#@` & `#?` template placeholders into clean 2D preview math.
+    """Convert Datenburg `#@` & `#?` template placeholders into clean 2D preview math.
 
     Returns `(text, is_latex)`. Non-LaTeX helper expressions (e.g. `math_solve(...)`) return
     `(fallback_label, False)` so they render cleanly as crisp text instead of garbled math.
@@ -219,12 +219,17 @@ def _prepare_preview_latex(raw_cmd: str, fallback_label: str = "") -> tuple[str,
         return (lbl, False)
     if "math_" in cmd or ("(" in cmd and "\\" not in cmd and len(cmd) > 10 and "_" in cmd):
         return (lbl or cmd, False)
-    preview = cmd.replace("#@", "x").replace("#?", "n").replace("\\placeholder{}", "\\square")
+    preview = (
+        cmd.replace("#@", "x")
+        .replace("#?", "n")
+        .replace("\\placeholder{}", "\\square")
+        .replace("\\frac{", "\\dfrac{")
+    )
     return (preview, True)
 
 
 def _prepare_insert_latex(raw_cmd: str) -> str:
-    """Convert Datenburg/MathLive `#@` & `#?` placeholders into editable RustMath `\\square` slots."""
+    """Convert Datenburg `#@` & `#?` placeholders into editable RustMath `\\square` slots."""
     cmd = str(raw_cmd or "").strip()
     return cmd.replace("#@", "\\square").replace("#?", "\\square").replace("\\placeholder{}", "\\square")
 
@@ -1312,7 +1317,7 @@ class RustMathCanvas(QWidget):
 
 
 class RustMathFormulaEditor(QWidget):
-    """Drop-in PyQt6 widget matching Datenburg's Definitions Equation Input & `MathFormulaWebEditor` API."""
+    """Drop-in PyQt6 widget matching Datenburg's Definitions Equation Input & `MathFormulaEditor` API."""
 
     textChanged = pyqtSignal(str)
     editingFinished = pyqtSignal()
@@ -1608,7 +1613,7 @@ class RustMathFormulaEditor(QWidget):
         if not compact:
             self._rebuild_catalog_bar()
 
-        # Emit ready on next event-loop tick to mirror MathFormulaWebEditor lifecycle
+        # Emit ready on next event-loop tick to mirror MathFormulaEditor lifecycle
         ready_timer = QTimer(self)
         ready_timer.setSingleShot(True)
         ready_timer.timeout.connect(self.ready)
@@ -1821,11 +1826,13 @@ class RustMathFormulaEditor(QWidget):
     def _make_catalog_tile(self, entry: dict, parent) -> _MathTileButton:
         preview, is_latex = _prepare_preview_latex(entry["command"], entry["label"])
         tip = entry["tooltip"] or entry["label"]
+        is_integral = any(tok in preview for tok in ("\\int", "\\iint", "\\iiint", "\\oint"))
+        math_px = 14.0 if is_integral else 16.5
         tile = _MathTileButton(
             preview,
             tip,
             size=(TILE_WIDTH, TILE_HEIGHT),
-            math_px=13.5,
+            math_px=math_px,
             is_latex=is_latex,
             theme=self._theme,
             parent=parent,
@@ -1907,7 +1914,7 @@ class RustMathFormulaEditor(QWidget):
             self._value = new_val
             self.textChanged.emit(new_val)
 
-    # --- Datenburg MathFormulaWebEditor Compatible Public API ---
+    # --- Datenburg MathFormulaEditor Compatible Public API ---
 
     @property
     def is_ready(self) -> bool:

@@ -1,0 +1,32 @@
+[package]
+name = "rustmath-qt"
+default-run = "rustmath"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Native C++ Qt 6 Widgets frontend for RustMath powered by rustmath-core and rustmath-layout"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+rustmath-core = { path = "../../crates/rustmath-core" }
+rustmath-plot = { path = "../../crates/rustmath-plot" }
+rustmath-layout = { path = "../../crates/rustmath-layout" }
+rustmath-editor = { path = "../../crates/rustmath-editor" }
+rustmath-lean = { path = "../../crates/rustmath-lean" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+cc = "1"
+
+# `cargo run -p rustmath-qt` (and the RustRover "Run rustmath" configuration) starts RustMath Studio.
+[[bin]]
+name = "rustmath"
+path = "src/main.rs"
+
+[[bin]]
+name = "rustmath-root"
+path = "../../main.rs"

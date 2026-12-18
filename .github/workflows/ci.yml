@@ -29,8 +29,14 @@ jobs:
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
-      - name: Run full workspace test suite
-        run: cargo test --workspace
+      - name: Run RustMath library & CLI test suite
+        run: cargo test --workspace --exclude rustmath-qt
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --exclude rustmath-qt --all-targets -- -D warnings
+
+      - name: Check PyO3 Python bindings
+        run: cargo check --manifest-path crates/rustmath-py/Cargo.toml
 
       - name: Generate Visual Regression Gallery HTML
         run: cargo run -p rustmath-layout --example gallery
@@ -41,3 +47,52 @@ jobs:
         with:
           name: rustmath-visual-gallery
           path: target/rustmath_gallery.html
+
+  package-release:
+    name: Package CLI & WASM (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release CLI
+        run: cargo build --release -p rustmath-cli
+
+      - name: Check WASM target build
+        run: cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
+
+      - name: Stage release bundle (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/playground | Out-Null
+          Copy-Item target/release/rustmath-cli.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item crates/rustmath-wasm/playground/index.html dist/playground/
+
+      - name: Stage release bundle (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          mkdir -p dist/playground
+          cp target/release/rustmath-cli dist/
+          cp README.md dist/
+          cp crates/rustmath-wasm/playground/index.html dist/playground/
+
+      - name: Upload Release Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustmath-bundle-${{ matrix.os }}
+          path: dist/

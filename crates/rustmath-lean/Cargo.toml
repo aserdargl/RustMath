@@ -1,0 +1,13 @@
+[package]
+name = "rustmath-lean"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Runs Lean 4 / Mathlib to check the Lean code that rustmath-core produces."
+
+[dependencies]
+rustmath-core = { path = "../rustmath-core" }
+serde.workspace = true
+serde_json.workspace = true

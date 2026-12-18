@@ -76,16 +76,14 @@ fn node_to_latex(node: &Node) -> String {
         }
         Node::BigOp { kind, lower, upper } => {
             let mut s = kind.latex().to_string();
-            if let Some(lo) = lower {
-                if !lo.is_empty() {
+            if let Some(lo) = lower
+                && !lo.is_empty() {
                     s.push_str(&format!("_{{{}}}", to_latex(lo)));
                 }
-            }
-            if let Some(hi) = upper {
-                if !hi.is_empty() {
+            if let Some(hi) = upper
+                && !hi.is_empty() {
                     s.push_str(&format!("^{{{}}}", to_latex(hi)));
                 }
-            }
             s
         }
         Node::Delimiter { kind, body } => {
@@ -265,16 +263,14 @@ fn node_to_typst(node: &Node) -> String {
         }
         Node::BigOp { kind, lower, upper } => {
             let mut s = kind.typst().to_string();
-            if let Some(lo) = lower {
-                if !lo.is_empty() {
+            if let Some(lo) = lower
+                && !lo.is_empty() {
                     s.push_str(&format!("_({})", to_typst(lo)));
                 }
-            }
-            if let Some(hi) = upper {
-                if !hi.is_empty() {
+            if let Some(hi) = upper
+                && !hi.is_empty() {
                     s.push_str(&format!("^({})", to_typst(hi)));
                 }
-            }
             s
         }
         Node::Delimiter { kind, body } => {
@@ -602,16 +598,14 @@ fn node_to_ascii(node: &Node) -> String {
         }
         Node::BigOp { kind, lower, upper } => {
             let mut s = kind.typst().to_string();
-            if let Some(lo) = lower {
-                if !lo.is_empty() {
+            if let Some(lo) = lower
+                && !lo.is_empty() {
                     s.push_str(&format!("_({})", to_asciimath(lo)));
                 }
-            }
-            if let Some(hi) = upper {
-                if !hi.is_empty() {
+            if let Some(hi) = upper
+                && !hi.is_empty() {
                     s.push_str(&format!("^({})", to_asciimath(hi)));
                 }
-            }
             s.push(' ');
             s
         }
@@ -668,16 +662,14 @@ pub fn to_unicode_plain(list: &MathList) -> String {
             }
             Node::BigOp { kind, lower, upper } => {
                 let mut s = kind.symbol().to_string();
-                if let Some(lo) = lower {
-                    if !lo.is_empty() {
+                if let Some(lo) = lower
+                    && !lo.is_empty() {
                         s.push_str(&format!("_{{{}}}", to_unicode_plain(lo)));
                     }
-                }
-                if let Some(hi) = upper {
-                    if !hi.is_empty() {
+                if let Some(hi) = upper
+                    && !hi.is_empty() {
                         s.push_str(&format!("^{{{}}}", to_unicode_plain(hi)));
                     }
-                }
                 s
             }
             Node::Delimiter { kind, body } => {
@@ -793,11 +785,10 @@ fn omml_run(text: &str, style: Option<&str>, color: Option<&str>) -> String {
 
 fn named_color_to_hex(c: &str) -> String {
     let t = c.trim();
-    if let Some(stripped) = t.strip_prefix('#') {
-        if stripped.len() == 6 {
+    if let Some(stripped) = t.strip_prefix('#')
+        && stripped.len() == 6 {
             return stripped.to_uppercase();
         }
-    }
     match t.to_lowercase().as_str() {
         "red" => "EF4444".into(),
         "blue" => "2563EB".into(),
