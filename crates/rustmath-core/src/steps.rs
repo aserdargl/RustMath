@@ -399,6 +399,13 @@ pub fn simplify_steps(expr: &Expr) -> StepSolution {
         expr_to_latex(expr),
     );
 
+    // The teaching rules below assume all cancelled terms are defined.
+    let safe = simplify(expr);
+    if safe != crate::simplify_algebraic(expr) {
+        let result_latex = expr_to_latex(&safe);
+        push_step(&mut steps, "Tanım kümesi", "Tanımsız noktaları değiştiren iptaller uygulanmadı.", result_latex.clone());
+        return StepSolution { title: "Adım Adım Sadeleştirme".into(), steps, result_latex };
+    }
     let mut cur = expr.clone();
     // Pass 1: recursive constant folding & identity cleanup
     let pass1 = simplify_once_with_log(&cur, &mut steps);

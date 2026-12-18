@@ -14,6 +14,13 @@ pub struct OdeSolution {
     pub rejected_steps: usize,
 }
 
+fn checked_vector(v: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
+    if v.len() != n || !v.iter().all(|a| a.is_finite()) {
+        return Err(format!("Beklenen çıktı: {n} sonlu bileşen"));
+    }
+    Ok(v)
+}
+
 /// Solve an initial-value ODE system `dy/dt = f(t, y)` on `[t0, t1]` using the
 /// **adaptive Dormand-Prince 5(4) (RK45)** Runge-Kutta method (the same family as MATLAB `ode45`
 /// and `scipy.integrate.solve_ivp(method='RK45')`).
@@ -33,7 +40,11 @@ where
     if n == 0 {
         return Err("Boş başlangıç durum vektörü".into());
     }
-    if (t1 - t0).abs() < 1e-15 {
+    if !(t1-t0).is_finite() || !y0.iter().all(|x| x.is_finite())
+        || !rtol.is_finite() || !atol.is_finite() || rtol < 0.0 || atol <= 0.0 {
+        return Err("Geçersiz ODE aralığı, başlangıç değeri veya tolerans".into());
+    }
+    if t1 == t0 {
         return Ok(OdeSolution {
             ts: vec![t0],
             ys: vec![y0.to_vec()],
@@ -91,12 +102,12 @@ where
     const E6: f64 = 22.0 / 525.0;
     const E7: f64 = -1.0 / 40.0;
 
-    let mut k1 = f(t, &y);
+    let mut k1 = checked_vector(f(t, &y), n)?;
     let mut tmp = vec![0.0; n];
     let mut y_next = vec![0.0; n];
 
     for _ in 0..max_steps {
-        if dir * (t - t1) >= -1e-13 {
+        if dir * (t - t1) >= 0.0 {
             break;
         }
         if dir * (t + h - t1) > 0.0 {
@@ -106,33 +117,33 @@ where
         for i in 0..n {
             tmp[i] = y[i] + h * A21 * k1[i];
         }
-        let k2 = f(t + C2 * h, &tmp);
+        let k2 = checked_vector(f(t + C2 * h, &tmp), n)?;
 
         for i in 0..n {
             tmp[i] = y[i] + h * (A31 * k1[i] + A32 * k2[i]);
         }
-        let k3 = f(t + C3 * h, &tmp);
+        let k3 = checked_vector(f(t + C3 * h, &tmp), n)?;
 
         for i in 0..n {
             tmp[i] = y[i] + h * (A41 * k1[i] + A42 * k2[i] + A43 * k3[i]);
         }
-        let k4 = f(t + C4 * h, &tmp);
+        let k4 = checked_vector(f(t + C4 * h, &tmp), n)?;
 
         for i in 0..n {
             tmp[i] = y[i] + h * (A51 * k1[i] + A52 * k2[i] + A53 * k3[i] + A54 * k4[i]);
         }
-        let k5 = f(t + C5 * h, &tmp);
+        let k5 = checked_vector(f(t + C5 * h, &tmp), n)?;
 
         for i in 0..n {
             tmp[i] = y[i]
                 + h * (A61 * k1[i] + A62 * k2[i] + A63 * k3[i] + A64 * k4[i] + A65 * k5[i]);
         }
-        let k6 = f(t + h, &tmp);
+        let k6 = checked_vector(f(t + h, &tmp), n)?;
 
         for i in 0..n {
             y_next[i] = y[i] + h * (B1 * k1[i] + B3 * k3[i] + B4 * k4[i] + B5 * k5[i] + B6 * k6[i]);
         }
-        let k7 = f(t + h, &y_next);
+        let k7 = checked_vector(f(t + h, &y_next), n)?;
 
         // Scaled RMS error norm
         let mut err_sq = 0.0_f64;
@@ -150,7 +161,10 @@ where
         }
         let err = (err_sq / n as f64).sqrt();
 
-        if err <= 1.0 || h.abs() <= h_min {
+        if !err.is_finite() || t + h == t || (err > 1.0 && h.abs() <= h_min) {
+            return Err("ODE adımı istenen toleransa ulaşamadı".into());
+        }
+        if err <= 1.0 {
             t += h;
             y.copy_from_slice(&y_next);
             k1 = k7; // FSAL (First Same As Last)
@@ -171,6 +185,9 @@ where
         }
     }
 
+    if dir * (t1-t) > 0.0 {
+        return Err("Adım sınırında ODE bitiş noktasına ulaşılamadı".into());
+    }
     Ok(OdeSolution {
         ts,
         ys,
@@ -195,7 +212,7 @@ pub fn solve_ode_scalar_formula(
         |t, y| {
             vars.insert(t_var.to_string(), t);
             vars.insert(y_var.to_string(), y[0]);
-            let dy = eval(&expr, &vars).unwrap_or(0.0);
+            let dy = eval(&expr, &vars).unwrap_or(f64::NAN);
             vec![dy]
         },
         t0,
@@ -231,13 +248,12 @@ where
     if n == 0 {
         return Err("Boş başlangıç tahmini".into());
     }
-    let mut x = x0.to_vec();
-    let mut fx = f(&x);
-    if fx.len() != n {
-        return Err(format!("Denklem sayısı ({}) bilinmeyen sayısına ({}) eşit olmalı", fx.len(), n));
+    if !tol.is_finite() || tol <= 0.0 || !x0.iter().all(|x| x.is_finite()) {
+        return Err("Geçersiz Newton başlangıcı veya toleransı".into());
     }
-
-    let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let mut x = x0.to_vec();
+    let mut fx = checked_vector(f(&x), n)?;
+    let norm = |v: &[f64]| v.iter().copied().fold(0.0_f64, f64::hypot);
     let mut res = norm(&fx);
 
     for iter in 0..max_iter {
@@ -256,9 +272,9 @@ where
             let h = 1e-6 * x[j].abs().max(1.0);
             let orig = x[j];
             x[j] = orig + h;
-            let fp = f(&x);
+            let fp = checked_vector(f(&x), n)?;
             x[j] = orig - h;
-            let fm = f(&x);
+            let fm = checked_vector(f(&x), n)?;
             x[j] = orig;
             for i in 0..n {
                 jac[i][j] = (fp[i] - fm[i]) / (2.0 * h);
@@ -281,6 +297,11 @@ where
         for _ in 0..12 {
             let cand: Vec<f64> = (0..n).map(|i| x[i] + alpha * dx[i]).collect();
             let f_cand = f(&cand);
+            if f_cand.len() != n { return Err("Newton denklem sayısı değişti".into()); }
+            if !cand.iter().chain(&f_cand).all(|x| x.is_finite()) {
+                alpha *= 0.5;
+                continue;
+            }
             let res_cand = norm(&f_cand);
             if res_cand < res || res_cand < tol {
                 x = cand;
@@ -292,11 +313,7 @@ where
             alpha *= 0.5;
         }
         if !improved {
-            for i in 0..n {
-                x[i] += alpha * dx[i];
-            }
-            fx = f(&x);
-            res = norm(&fx);
+            return Ok(NonlinearSystemResult {x,residual_norm:res,iterations:iter+1,converged:false});
         }
     }
 
@@ -480,7 +497,11 @@ where
     if n == 0 {
         return Err("Boş başlangıç durum vektörü".into());
     }
-    if (t1 - t0).abs() < 1e-15 {
+    if !(t1-t0).is_finite() || !y0.iter().all(|x| x.is_finite())
+        || !rtol.is_finite() || !atol.is_finite() || rtol < 0.0 || atol <= 0.0 {
+        return Err("Geçersiz ODE aralığı, başlangıç değeri veya tolerans".into());
+    }
+    if t1 == t0 {
         return Ok(OdeSolution {
             ts: vec![t0],
             ys: vec![y0.to_vec()],
@@ -503,37 +524,37 @@ where
     let mut accepted = 0usize;
     let mut rejected = 0usize;
 
-    let fd_jacobian = |f_fn: &mut F, tj: f64, yj: &[f64], fj: &[f64]| -> Vec<Vec<f64>> {
+    let fd_jacobian = |f_fn: &mut F, tj: f64, yj: &[f64], fj: &[f64]| -> Result<Vec<Vec<f64>>, String> {
         let mut jac = vec![vec![0.0; n]; n];
         let mut y_pert = yj.to_vec();
         for j in 0..n {
             let eps = 1e-7 * (1.0 + yj[j].abs());
             y_pert[j] = yj[j] + eps;
-            let fp = f_fn(tj, &y_pert);
+            let fp = checked_vector(f_fn(tj, &y_pert), n)?;
             y_pert[j] = yj[j];
             for i in 0..n {
                 jac[i][j] = (fp[i] - fj[i]) / eps;
             }
         }
-        jac
+        Ok(jac)
     };
 
     for _ in 0..max_steps {
-        if dir * (t - t1) >= -1e-13 {
+        if dir * (t - t1) >= 0.0 {
             break;
         }
         if dir * (t + h - t1) > 0.0 {
             h = t1 - t;
         }
 
-        let fn_t = f(t, &y);
+        let fn_t = checked_vector(f(t, &y), n)?;
         // Stage 1: Trapezoidal step to t + gamma*h
         let t_g = t + gamma * h;
         let half_gh = 0.5 * gamma * h;
         let mut y_g = y.clone();
         let mut ok1 = false;
         for _ in 0..10 {
-            let fg = f(t_g, &y_g);
+            let fg = checked_vector(f(t_g, &y_g), n)?;
             let mut res = vec![0.0; n];
             let mut norm = 0.0;
             for i in 0..n {
@@ -545,7 +566,7 @@ where
                 ok1 = true;
                 break;
             }
-            let jac = fd_jacobian(&mut f, t_g, &y_g, &fg);
+            let jac = fd_jacobian(&mut f, t_g, &y_g, &fg)?;
             let mut mat = vec![vec![0.0; n]; n];
             for i in 0..n {
                 for j in 0..n {
@@ -577,7 +598,7 @@ where
         let mut y_next = y_g.clone();
         let mut ok2 = false;
         for _ in 0..10 {
-            let f_next = f(t_next, &y_next);
+            let f_next = checked_vector(f(t_next, &y_next), n)?;
             let mut res = vec![0.0; n];
             let mut norm = 0.0;
             for i in 0..n {
@@ -589,7 +610,7 @@ where
                 ok2 = true;
                 break;
             }
-            let jac = fd_jacobian(&mut f, t_next, &y_next, &f_next);
+            let jac = fd_jacobian(&mut f, t_next, &y_next, &f_next)?;
             let mut mat = vec![vec![0.0; n]; n];
             for i in 0..n {
                 for j in 0..n {
@@ -614,8 +635,8 @@ where
         }
 
         // Embedded 2nd/1st-order error estimate using y_next vs linear extrapolation
-        let fg = f(t_g, &y_g);
-        let f_next = f(t_next, &y_next);
+        let fg = checked_vector(f(t_g, &y_g), n)?;
+        let f_next = checked_vector(f(t_next, &y_next), n)?;
         let k_err = (3.0 * gamma * gamma - 4.0 * gamma + 2.0) / (6.0 * (2.0 - gamma));
         let mut err_sq = 0.0;
         for i in 0..n {
@@ -624,7 +645,10 @@ where
             err_sq += (err_i / sc).powi(2);
         }
         let err = (err_sq / n as f64).sqrt();
-        if err <= 1.0 || h.abs() <= h_min * 1.1 {
+        if !err.is_finite() || t + h == t || (err > 1.0 && h.abs() <= h_min) {
+            return Err("ODE adımı istenen toleransa ulaşamadı".into());
+        }
+        if err <= 1.0 {
             t = t_next;
             y = y_next;
             ts.push(t);
@@ -643,6 +667,9 @@ where
         }
     }
 
+    if dir * (t1-t) > 0.0 {
+        return Err("Adım sınırında ODE bitiş noktasına ulaşılamadı".into());
+    }
     Ok(OdeSolution {
         ts,
         ys,

@@ -512,11 +512,16 @@ impl MultiPoly {
 
     pub fn mul(&self, rhs: &Self) -> Option<Self> {
         let mut out = Self::zero();
+        // Fall back to a factored expression before a combinatorial expansion.
+        if self.terms.len().checked_mul(rhs.terms.len())? > 100_000 {
+            return None;
+        }
         for (m1, &c1) in &self.terms {
             for (m2, &c2) in &rhs.terms {
                 let mut m = m1.clone();
                 for (v, &e) in m2 {
-                    *m.entry(v.clone()).or_insert(0) += e;
+                    let degree = m.entry(v.clone()).or_insert(0);
+                    *degree = degree.checked_add(e)?;
                 }
                 out.add_term(m, (c1 * c2)?)?;
             }

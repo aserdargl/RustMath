@@ -163,8 +163,8 @@ impl SurfaceSampler {
     #[inline]
     pub fn eval_at(&self, x: f64, y: f64) -> Option<f64> {
         let mut env = self.base_vars.clone();
-        env.insert(self.x_var.clone(), x);
-        env.insert(self.y_var.clone(), y);
+        crate::bind(&mut env, &self.x_var, x);
+        crate::bind(&mut env, &self.y_var, y);
         eval(&self.expr, &env)
             .ok()
             .filter(|v| v.is_finite() && v.abs() < 1e12)
@@ -197,10 +197,10 @@ impl SurfaceSampler {
 
         for iy in 0..ny {
             let y = y0 + dy * iy as f64;
-            env.insert(self.y_var.clone(), y);
+            crate::bind(&mut env, &self.y_var, y);
             for ix in 0..nx {
                 let x = x0 + dx * ix as f64;
-                env.insert(self.x_var.clone(), x);
+                crate::bind(&mut env, &self.x_var, x);
                 let z = eval(&self.expr, &env)
                     .ok()
                     .filter(|v| v.is_finite() && v.abs() < 1e12)
@@ -427,10 +427,10 @@ impl ParametricSurfaceSampler {
 
         for iv in 0..nv {
             let v = v0 + dv * iv as f64;
-            env.insert(self.v_var.clone(), v);
+            crate::bind(&mut env, &self.v_var, v);
             for iu in 0..nu {
                 let u = u0 + du * iu as f64;
-                env.insert(self.u_var.clone(), u);
+                crate::bind(&mut env, &self.u_var, u);
                 let px = eval(&self.x_expr, &env).ok().filter(|n| n.is_finite()).unwrap_or(f64::NAN);
                 let py = eval(&self.y_expr, &env).ok().filter(|n| n.is_finite()).unwrap_or(f64::NAN);
                 let pz = eval(&self.z_expr, &env).ok().filter(|n| n.is_finite()).unwrap_or(f64::NAN);
@@ -552,7 +552,7 @@ impl ParametricCurve3DSampler {
 
         for i in 0..n {
             let t = t0 + dt * i as f64;
-            env.insert(self.t_var.clone(), t);
+            crate::bind(&mut env, &self.t_var, t);
             let px = eval(&self.x_expr, &env).ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
             let py = eval(&self.y_expr, &env).ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
             let pz = eval(&self.z_expr, &env).ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
@@ -692,9 +692,9 @@ impl VectorField3DSampler {
     #[inline]
     pub fn eval_at(&self, x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
         let mut env = self.base_vars.clone();
-        env.insert("x".into(), x);
-        env.insert("y".into(), y);
-        env.insert("z".into(), z);
+        crate::bind(&mut env, "x", x);
+        crate::bind(&mut env, "y", y);
+        crate::bind(&mut env, "z", z);
         let vx = eval(&self.fx, &env).ok()?;
         let vy = eval(&self.fy, &env).ok()?;
         let vz = eval(&self.fz, &env).ok()?;
@@ -855,9 +855,9 @@ impl ImplicitSurface3DSampler {
     #[inline]
     pub fn eval_at(&self, x: f64, y: f64, z: f64) -> f64 {
         let mut env = self.base_vars.clone();
-        env.insert("x".into(), x);
-        env.insert("y".into(), y);
-        env.insert("z".into(), z);
+        crate::bind(&mut env, "x", x);
+        crate::bind(&mut env, "y", y);
+        crate::bind(&mut env, "z", z);
         eval(&self.expr, &env).ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN)
     }
 
@@ -887,13 +887,13 @@ impl ImplicitSurface3DSampler {
 
         for iz in 0..nz {
             let z = z0 + dz * iz as f64;
-            env.insert("z".into(), z);
+            crate::bind(&mut env, "z", z);
             for iy in 0..ny {
                 let y = y0 + dy * iy as f64;
-                env.insert("y".into(), y);
+                crate::bind(&mut env, "y", y);
                 for ix in 0..nx {
                     let x = x0 + dx * ix as f64;
-                    env.insert("x".into(), x);
+                    crate::bind(&mut env, "x", x);
                     let val = eval(&self.expr, &env)
                         .ok()
                         .filter(|v| v.is_finite())

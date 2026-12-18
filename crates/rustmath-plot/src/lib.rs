@@ -34,6 +34,15 @@ pub use surface::{
     VectorField3DSampler,
 };
 
+// Reuse variable keys in dense sampling loops instead of allocating a String per point.
+fn bind<T>(env: &mut std::collections::HashMap<String,T>, name: &str, value: T) {
+    if let Some(slot) = env.get_mut(name) {
+        *slot = value;
+    } else {
+        env.insert(name.to_owned(), value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

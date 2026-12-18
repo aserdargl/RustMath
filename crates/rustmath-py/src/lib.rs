@@ -860,6 +860,46 @@ fn evaluate_formula(text: &str, vars: Option<HashMap<String, f64>>) -> Option<f6
     rep.matrix_determinant.or(rep.numeric_value)
 }
 
+/// Decimal inputs and output are strings to preserve all supplied digits.
+#[pyfunction]
+#[pyo3(signature = (source, digits=50, vars=None))]
+fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>) -> PyResult<String> {
+    rustmath_core::evaluate_decimal(source, &vars.unwrap_or_default(), digits)
+        .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (source, names, initial, bounds=None, method="lbfgs", constraints=None))]
+fn minimize_json(source: &str, names: Vec<String>, initial: Vec<f64>,
+    bounds: Option<Vec<(f64,f64)>>, method: &str, constraints: Option<Vec<String>>) -> PyResult<String> {
+    let options = rustmath_core::OptimizeOptions {
+        bounds: bounds.unwrap_or_default(),
+        method: match method {
+            "bfgs" => rustmath_core::Method::Bfgs,
+            "lbfgs" => rustmath_core::Method::Lbfgs(10),
+            _ => return Err(PyValueError::new_err("Expected bfgs or lbfgs")),
+        },
+        ..Default::default()
+    };
+    if let Some(items) = constraints.filter(|items| !items.is_empty()) {
+        let result = rustmath_core::minimize_constrained(source, &names, &initial, &items, &options)
+            .map_err(PyValueError::new_err)?;
+        return serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()));
+    }
+    let result = rustmath_core::minimize_formula(source, &names, &initial, &options)
+        .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// Parse once and evaluate many points. A domain error affects only that point.
+#[pyfunction]
+#[pyo3(signature = (text, variable, samples, vars = None))]
+fn evaluate_batch(text: &str, variable: &str, samples: Vec<f64>, vars: Option<HashMap<String,f64>>) -> PyResult<Vec<Option<f64>>> {
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text)).map_err(PyValueError::new_err)?;
+    Ok(rustmath_core::eval_batch(&expr,variable,&samples,&vars.unwrap_or_default())
+        .into_iter().map(Result::ok).collect())
+}
+
 #[pyclass(name = "PlotSampler")]
 pub struct PyPlotSampler {
     inner: PlotSampler,
@@ -1671,5 +1711,8 @@ fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sample_curve_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_surface_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_formula, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_decimal, m)?)?;
+    m.add_function(wrap_pyfunction!(minimize_json, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_batch, m)?)?;
     Ok(())
 }

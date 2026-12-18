@@ -760,7 +760,7 @@ fn int_sqrt_exact(n: &BigInt) -> Option<BigInt> {
         return Some(BigInt::one());
     }
     // Newton's method for integer square root
-    let mut x = n.clone();
+    let mut x = BigInt::from_i64(10).pow((n.to_string().len() as u32).div_ceil(2));
     let two = BigInt::from_i64(2);
     loop {
         let y = (x.clone() + n.clone() / x.clone()) / two.clone();

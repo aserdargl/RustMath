@@ -199,12 +199,12 @@ pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Resul
         }
         let val = eval(&cur, &env)
             .map_err(|e| format!("Taylor serisi {}. mertebede değerlendirilemedi: {}", k, e))?;
-        if val.is_finite() && val.abs() > 1e-12 {
+        if val.is_finite() && val != 0.0 {
             let coeff = val / fact;
             let term = if k == 0 {
                 Expr::Num(coeff)
             } else {
-                let shifted = if center.abs() < 1e-12 {
+                let shifted = if center == 0.0 {
                     Expr::Var(var.to_string())
                 } else if center > 0.0 {
                     Expr::Sub(Box::new(Expr::Var(var.to_string())), Box::new(Expr::Num(center)))
@@ -216,9 +216,9 @@ pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Resul
                 } else {
                     Expr::Pow(Box::new(shifted), Box::new(Expr::Num(k as f64)))
                 };
-                if (coeff - 1.0).abs() < 1e-12 {
+                if coeff == 1.0 {
                     pow
-                } else if (coeff + 1.0).abs() < 1e-12 {
+                } else if coeff == -1.0 {
                     Expr::Neg(Box::new(pow))
                 } else {
                     Expr::Mul(Box::new(Expr::Num(coeff)), Box::new(pow))
@@ -247,7 +247,7 @@ pub fn laurent_series(expr: &Expr, var: &str, center: f64, order: i32) -> Result
         Expr::Equation(_, rhs) => rhs.as_ref().clone(),
         other => other.clone(),
     };
-    let shifted = if center.abs() < 1e-12 {
+    let shifted = if center == 0.0 {
         Expr::Var(var.to_string())
     } else if center > 0.0 {
         Expr::Sub(Box::new(Expr::Var(var.to_string())), Box::new(Expr::Num(center)))
@@ -321,9 +321,9 @@ pub fn laurent_series(expr: &Expr, var: &str, center: f64, order: i32) -> Result
                 } else {
                     Expr::Pow(Box::new(shifted.clone()), Box::new(Expr::Num(deg as f64)))
                 };
-                if (coeff - 1.0).abs() < 1e-12 {
+                if coeff == 1.0 {
                     pow
-                } else if (coeff + 1.0).abs() < 1e-12 {
+                } else if coeff == -1.0 {
                     Expr::Neg(Box::new(pow))
                 } else {
                     Expr::Mul(Box::new(Expr::Num(coeff)), Box::new(pow))
@@ -410,14 +410,7 @@ pub enum LimitResult {
 impl LimitResult {
     pub fn to_latex(&self) -> String {
         match self {
-            LimitResult::Finite(v) => {
-                if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
-                    format!("{}", v.round() as i64)
-                } else {
-                    let s = format!("{:.6}", v);
-                    s.trim_end_matches('0').trim_end_matches('.').to_string()
-                }
-            }
+            LimitResult::Finite(v) => v.to_string(),
             LimitResult::PosInfinity => "\\infty".into(),
             LimitResult::NegInfinity => "-\\infty".into(),
             LimitResult::Undefined(msg) => format!("\\text{{{}}}", msg),
@@ -484,7 +477,7 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
     // 1. Direct substitution
     if let Ok(v) = eval(target, &env)
         && v.is_finite() {
-            return LimitResult::Finite(if v.abs() < 1e-12 { 0.0 } else { v });
+            return LimitResult::Finite(v);
         }
 
     // 2. Indeterminate power forms: f(x)^g(x) = exp(g(x) * ln(f(x)))
@@ -536,21 +529,35 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
 
     // 4. L'Hôpital's rule for 0/0 or ∞/∞ (up to 6 iterations)
     if let Expr::Div(num, den) = target {
+        // Compare exact lowest powers at the origin before numerical sampling.
+        if a == 0.0
+            && let Some(p) = crate::poly::UniPoly::from_expr(num,var)
+            && let Some(q) = crate::poly::UniPoly::from_expr(den,var)
+        {
+            let first = |p: &crate::poly::UniPoly| p.coeffs.iter().position(|c| !c.is_zero());
+            let Some(j) = first(&q) else { return LimitResult::Undefined("Sıfır payda".into()); };
+            let Some(i) = first(&p) else { return LimitResult::Finite(0.0); };
+            if i > j { return LimitResult::Finite(0.0); }
+            let coefficient = p.coeffs[i].to_f64() / q.coeffs[j].to_f64();
+            if i == j { return LimitResult::Finite(coefficient); }
+            if (j-i)%2 == 1 { return LimitResult::Undefined("Sağ ve sol limitler farklı".into()); }
+            return if coefficient > 0.0 { LimitResult::PosInfinity } else { LimitResult::NegInfinity };
+        }
         let mut cur_n = num.as_ref().clone();
         let mut cur_d = den.as_ref().clone();
         for _ in 0..6 {
             let nv = eval(&cur_n, &env).ok();
             let dv = eval(&cur_d, &env).ok();
-            let is_zero_zero = matches!((nv, dv), (Some(n), Some(d)) if n.abs() < 1e-9 && d.abs() < 1e-9);
+            let is_zero_zero = matches!((nv, dv), (Some(n), Some(d)) if n == 0.0 && d == 0.0);
             let is_inf_inf = matches!((nv, dv), (Some(n), Some(d)) if !n.is_finite() && !d.is_finite());
             if is_zero_zero || is_inf_inf {
                 if let (Ok(dn), Ok(dd)) = (differentiate(&cur_n, var), differentiate(&cur_d, var)) {
                     cur_n = simplify(&dn);
                     cur_d = simplify(&dd);
                     if let (Ok(n2), Ok(d2)) = (eval(&cur_n, &env), eval(&cur_d, &env))
-                        && n2.is_finite() && d2.is_finite() && d2.abs() > 1e-12 {
+                        && n2.is_finite() && d2.is_finite() && d2 != 0.0 {
                             let q = n2 / d2;
-                            return LimitResult::Finite(if q.abs() < 1e-12 { 0.0 } else { q });
+                            return LimitResult::Finite(q);
                         }
                 } else {
                     break;
@@ -562,7 +569,7 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
 
         // 5. Taylor dominant-term fallback for 0/0 fractions
         if let Some(val) = taylor_fraction_limit(num, den, var, a) {
-            return LimitResult::Finite(if val.abs() < 1e-12 { 0.0 } else { val });
+            return LimitResult::Finite(val);
         }
     }
 
@@ -582,15 +589,17 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
 
     if let (Some(&l), Some(&r)) = (left_vals.last(), right_vals.last())
         && l.is_finite() && r.is_finite() {
-            if (l - r).abs() < 1e-3 * (1.0 + l.abs().max(r.abs())) {
-                let mid = 0.5 * (l + r);
-                return LimitResult::Finite(if mid.abs() < 1e-10 { 0.0 } else { mid });
+            // Agreement across sides alone also holds for even poles.
+            let growing = |values: &[f64]| matches!(values,
+                [a, b, c] if a.signum() == b.signum() && b.signum() == c.signum()
+                    && b.abs() > 10.0 * a.abs() && c.abs() > 10.0 * b.abs());
+            if growing(&left_vals) && growing(&right_vals) && l.signum() == r.signum() {
+                return if l > 0.0 { LimitResult::PosInfinity } else { LimitResult::NegInfinity };
             }
-            if l > 1e6 && r > 1e6 {
-                return LimitResult::PosInfinity;
-            }
-            if l < -1e6 && r < -1e6 {
-                return LimitResult::NegInfinity;
+            let close = |x: f64, y: f64| (x-y).abs() < 1e-5 * (1.0 + x.abs().max(y.abs()));
+            if close(l,r) && left_vals.len() == 3 && right_vals.len() == 3
+                && close(l,left_vals[1]) && close(r,right_vals[1]) {
+                return LimitResult::Finite(l.midpoint(r));
             }
             return LimitResult::Undefined("Sağ ve sol limitler farklı".into());
         }
@@ -602,7 +611,7 @@ fn eval_onesided_limit(target: &Expr, var: &str, a: f64, dir: f64) -> LimitResul
     env.insert(var.to_string(), a);
     if let Ok(v) = eval(target, &env)
         && v.is_finite() {
-            return LimitResult::Finite(if v.abs() < 1e-12 { 0.0 } else { v });
+            return LimitResult::Finite(v);
         }
     eval_onesided_limit_raw(target, var, a, dir)
 }
@@ -643,8 +652,8 @@ fn taylor_fraction_limit(num: &Expr, den: &Expr, var: &str, a: f64) -> Option<f6
         if !nv.is_finite() || !dv.is_finite() {
             return None;
         }
-        if nv.abs() > 1e-10 || dv.abs() > 1e-10 {
-            if dv.abs() < 1e-12 {
+        if nv != 0.0 || dv != 0.0 {
+            if dv == 0.0 {
                 return None;
             }
             return Some(nv / dv);
@@ -1178,7 +1187,7 @@ fn try_integrate_by_parts(poly_side: &Expr, fn_side: &Expr, var: &str) -> Option
                     Box::new(Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Num(np1)))),
                 )),
             );
-            return Some(if (coeff - 1.0).abs() < 1e-12 {
+            return Some(if coeff == 1.0 {
                 term
             } else {
                 Expr::Mul(Box::new(Expr::Num(coeff)), Box::new(term))
@@ -1201,7 +1210,7 @@ fn try_integrate_by_parts(poly_side: &Expr, fn_side: &Expr, var: &str) -> Option
             };
             let rest = integrate_raw(&simplify(&Expr::Mul(Box::new(du), Box::new(v))), var).ok()?;
             let res = Expr::Sub(Box::new(uv), Box::new(rest));
-            return Some(if (coeff - 1.0).abs() < 1e-12 {
+            return Some(if coeff == 1.0 {
                 res
             } else {
                 Expr::Mul(Box::new(Expr::Num(coeff)), Box::new(res))
@@ -1240,7 +1249,8 @@ fn try_u_substitution(factor_du: &Expr, factor_f: &Expr, var: &str) -> Option<Ex
 
 fn constant_ratio_over_deriv(num: &Expr, u: &Expr, var: &str) -> Option<f64> {
     let du = simplify(&differentiate(u, var).ok()?);
-    let q = simplify(&Expr::Div(Box::new(num.clone()), Box::new(du)));
+    // Test formal proportionality, including removable zeros of the derivative.
+    let q = crate::simplify_algebraic(&Expr::Div(Box::new(num.clone()), Box::new(du)));
     if contains_var_calc(&q, var) {
         return None;
     }

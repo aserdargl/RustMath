@@ -9,3 +9,7 @@ description = "Headless math engine: notation tree, LaTeX/MathML/Lean translatio
 
 [dependencies]
 serde.workspace = true
+
+[[bench]]
+name = "performance"
+harness = false

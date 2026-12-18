@@ -53,7 +53,11 @@ pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
     };
 
     let uses_mathlib = lean_code.contains("import Mathlib");
-    let lake_dir = if uses_mathlib {
+    // A preconfigured Lean environment can check a single theorem on stdin
+    // without initializing a language server or running Lake again.
+    let direct = std::env::var("RUSTMATH_LEAN_MODE").as_deref() == Ok("stdin")
+        && std::env::var_os("LEAN_PATH").is_some_and(|p| !p.is_empty());
+    let lake_dir = if uses_mathlib && !direct {
         find_lake_project_dir()
     } else {
         None

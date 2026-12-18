@@ -11,7 +11,7 @@ description = "Numeric sampling of 2D curves and 3D surfaces/fields from rustmat
 rustmath-core = { path = "../rustmath-core" }
 serde.workspace = true
 serde_json.workspace = true
-carbonplot-core = { path = "../../../../CarbonPlot/crates/carbonplot-core", optional = true }
+carbonplot-core = { git = "https://github.com/aserdargl/CarbonPlot", rev = "5004e623c77e81ee2e5f3fe8c67c1e735d327158", optional = true }
 
 [features]
 default = []

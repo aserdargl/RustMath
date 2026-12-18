@@ -62,3 +62,20 @@ fn identity_and_derivative_theorems_verify_when_lean_installed() {
         );
     }
 }
+
+#[test]
+fn approximate_or_undefined_claims_are_rejected() {
+    for s in ["sqrt(2)", "0/0", "x/x", "sqrt(-1)"] {
+        assert!(rustmath_lean::verify_exact_value(s, "claim").is_err(), "{s}");
+    }
+}
+
+#[test]
+#[ignore = "requires local Lean 4 + Mathlib project"]
+fn certify_exact_value_end_to_end() {
+    let (code,result) = rustmath_lean::verify_exact_value("1/3+1/6","sum_half").unwrap();
+    assert!(result.available && result.verified,"{code}\n{}",result.raw_output);
+    let false_claim = lean4_value_theorem("1+1",&rustmath_core::Number::integer(3),"bad_sum").unwrap();
+    let rejected = verify_lean4_code(&false_claim);
+    assert!(rejected.available && !rejected.verified);
+}

@@ -522,7 +522,7 @@ fn format_num_for_lang(v: f64, lang: TargetLang) -> String {
     }
 
     let is_int = v == 0.0
-        || (v.abs() >= 1.0 && (v - v.round()).abs() < 1e-10 && v.abs() < 1e12);
+        || (v.abs() >= 1.0 && v.fract() == 0.0 && v.abs() < 1e12);
     let format_float = |val: f64| -> String {
         if val != 0.0 && (val.abs() < 1e-4 || val.abs() >= 1e9) {
             format!("{:e}", val)
@@ -668,7 +668,7 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             let s = match lang {
                 TargetLang::Rust => {
                     if let Expr::Num(n) = exp.as_ref() {
-                        if (*n - n.round()).abs() < 1e-10 && n.abs() < 1000.0 {
+                        if n.fract() == 0.0 && n.abs() < 1000.0 {
                             format!("{}.powi({})", b_atom, n.round() as i32)
                         } else {
                             format!("{}.powf({})", b_atom, e_raw)

@@ -88,6 +88,24 @@ pub fn to_lean4(list: &MathList) -> String {
             out.push(' ');
         }
 
+        // The exponent belongs to the application in both common LaTeX forms.
+        if let Some(next) = nodes.get(i + 1) {
+            let powered = match (&nodes[i], next) {
+                (Node::Script { base, sup: Some(power), sub: None }, arg)
+                    if matches!(base.nodes.as_slice(), [Node::Function { .. }]) =>
+                    Some((to_lean4(base), node_to_lean4(arg), power)),
+                (Node::Function { name }, Node::Script { base, sup: Some(power), sub: None })
+                    if matches!(base.nodes.as_slice(), [Node::Delimiter { kind: DelimiterKind::Paren, .. }]) =>
+                    Some((map_lean_function(name).to_owned(), to_lean4(base), power)),
+                _ => None,
+            };
+            if let Some((function,arg,power)) = powered {
+                out.push_str(&format!("({function} ({arg})) ^ ({})", to_lean4(power)));
+                i += 2;
+                continue;
+            }
+        }
+
         // Named function applied to next delimiter/atom: `\sin(x)` -> `Real.sin (x)`
         if let Node::Function { name } = &nodes[i] {
             let lean_fn = map_lean_function(name);
@@ -999,7 +1017,7 @@ fn expr_to_lean_inline(expr: &crate::cas::Expr) -> String {
     to_lean4(&crate::cas::expr_to_mathlist(expr))
 }
 
-fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String> {
+pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String> {
     use crate::cas::Expr;
     if !expr_contains_var(expr, var) {
         let c = expr_to_lean_inline(expr);
@@ -1030,6 +1048,8 @@ fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String
                 build_has_deriv_at_proof(a, var)?
             ))
         }
+        Expr::Div(a,b) => Some(format!("({}).div ({}) (by first | assumption | positivity)",
+            build_has_deriv_at_proof(a,var)?,build_has_deriv_at_proof(b,var)?)),
         Expr::Pow(base, exp) => {
             if let Expr::Num(n) = exp.as_ref()
                 && *n >= 1.0 && (n - n.round()).abs() < 1e-12 && *n <= 32.0 {
@@ -1044,6 +1064,9 @@ fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String
                 "sin" => Some(format!("({pu}).sin")),
                 "cos" => Some(format!("({pu}).cos")),
                 "exp" => Some(format!("({pu}).exp")),
+                "arctan" => Some(format!("({pu}).arctan")),
+                "sqrt" => Some(format!("({pu}).sqrt (by positivity)")),
+                "ln" => Some(format!("({pu}).log (by positivity)")),
                 _ => None,
             }
         }

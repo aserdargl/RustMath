@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cas::Expr;
 
-/// Exact arbitrary-precision-safe signed rational number `num / den` (`den > 0`, `gcd(|num|, den) = 1`).
+/// Exact checked fixed-width signed rational number `num / den` (`den > 0`, `gcd(|num|, den) = 1`).
 /// Eliminates IEEE-754 floating-point rounding artifacts (e.g. `1/3 + 1/6 == 1/2` exactly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rational {
@@ -19,7 +19,7 @@ impl Rational {
         if den == 0 {
             return None;
         }
-        let (n, d) = if den < 0 { (-num, -den) } else { (num, den) };
+        let (n, d) = if den < 0 { (num.checked_neg()?, den.checked_neg()?) } else { (num, den) };
         let g = gcd_u128(n.unsigned_abs(), d.unsigned_abs()) as i128;
         Some(Self {
             num: n / g,
@@ -31,27 +31,30 @@ impl Rational {
         Self { num: n, den: 1 }
     }
 
-    /// Convert a terminating decimal `f64` (up to 9 decimal places) into an exact `Rational`.
-    ///
-    /// Meant for literals the user typed (`0.25`, `1.5`). Do not use it on computed
-    /// results: it rounds within `1e-12`, so `8.9999999999999` would come back as `9`
-    /// and an approximate answer would look exact. Use [`crate::Number`] instead.
+    /// Interpret the shortest round-tripping decimal of a literal, without
+    /// epsilon snapping. Computed approximations should stay in Number::Approx.
     pub fn from_f64_exact(v: f64) -> Option<Self> {
-        if !v.is_finite() {
-            return None;
+        if !v.is_finite() { return None; }
+        if v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0 {
+            return Some(Self::from_int(v as i128));
         }
-        if (v - v.round()).abs() < 1e-12 && v.abs() < 1e15 {
-            return Some(Self::from_int(v.round() as i128));
-        }
-        // Try decimal scaling 10^k for k in 1..=9
-        for k in 1..=9u32 {
-            let scale = 10_i128.pow(k);
-            let scaled = v * (scale as f64);
-            if (scaled - scaled.round()).abs() < 1e-9 && scaled.abs() < 1e18 {
-                return Self::new(scaled.round() as i128, scale);
-            }
-        }
-        None
+        Self::from_decimal(&v.to_string())
+    }
+
+    /// Parse decimal/scientific source digits before any binary rounding.
+    pub fn from_decimal(text: &str) -> Option<Self> {
+        let (mantissa, exponent) = match text.split_once(['e','E']) {
+            Some((m,e)) => (m,e.parse::<i32>().ok()?),
+            None => (text,0),
+        };
+        let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa,""));
+        if !frac.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        let frac = frac.trim_end_matches('0');
+        let n = format!("{whole}{frac}").parse::<i128>().ok()?;
+        if n == 0 { return Some(Self::from_int(0)); }
+        let shift = exponent.checked_sub(i32::try_from(frac.len()).ok()?)?;
+        let scale = 10i128.checked_pow(shift.unsigned_abs())?;
+        if shift < 0 { Self::new(n,scale) } else { Self::new(n.checked_mul(scale)?,1) }
     }
 
     pub fn is_zero(&self) -> bool {
@@ -87,7 +90,7 @@ impl Rational {
         if self.den == 1 {
             self.num.to_string()
         } else if self.num < 0 {
-            format!("-\\frac{{{}}}{{{}}}", -self.num, self.den)
+            format!("-\\frac{{{}}}{{{}}}", self.num.unsigned_abs(), self.den)
         } else {
             format!("\\frac{{{}}}{{{}}}", self.num, self.den)
         }
@@ -130,7 +133,10 @@ impl Add for Rational {
 impl Sub for Rational {
     type Output = Option<Self>;
     fn sub(self, rhs: Self) -> Option<Self> {
-        self + (-rhs)
+        let g = gcd_u128(self.den.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
+        let n = self.num.checked_mul(rhs.den / g)?
+            .checked_sub(rhs.num.checked_mul(self.den / g)?)?;
+        Self::new(n, (self.den / g).checked_mul(rhs.den)?)
     }
 }
 
@@ -179,7 +185,7 @@ pub fn eval_exact_rational(expr: &Expr, vars: &HashMap<String, Rational>) -> Opt
         Expr::Pow(base, exp) => {
             let b = eval_exact_rational(base, vars)?;
             let e = eval_exact_rational(exp, vars)?;
-            if e.is_integer() && e.num.abs() <= 64 {
+            if e.is_integer() && e.num.unsigned_abs() <= 64 {
                 b.pow_i32(e.num as i32)
             } else {
                 None
@@ -188,7 +194,7 @@ pub fn eval_exact_rational(expr: &Expr, vars: &HashMap<String, Rational>) -> Opt
         Expr::Call(name, arg) if name == "abs" => {
             let r = eval_exact_rational(arg, vars)?;
             Some(Rational {
-                num: r.num.abs(),
+                num: r.num.checked_abs()?,
                 den: r.den,
             })
         }

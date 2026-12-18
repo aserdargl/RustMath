@@ -57,14 +57,14 @@ fn copy_if_missing(src: &Path, dst: &Path) {
 }
 
 fn deploy_qt_runtime(qt: &Path) {
-    // OUT_DIR is typically <workspace>/target/<profile>/build/<crate>-<hash>/out
+    // Cargo uses either build/<crate>-<hash>/out or build/<crate>/<hash>/out.
     let Some(out_dir) = std::env::var_os("OUT_DIR").map(PathBuf::from) else {
         return;
     };
     let Some(profile_dir) = out_dir
         .ancestors()
-        .nth(3)
-        .map(Path::to_path_buf)
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
     else {
         return;
     };

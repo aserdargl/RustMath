@@ -161,7 +161,7 @@ impl PlotSampler {
     #[inline]
     pub fn eval_at(&self, x: f64) -> Option<f64> {
         let mut env = self.base_vars.clone();
-        env.insert(self.var_name.clone(), x);
+        crate::bind(&mut env, &self.var_name, x);
         eval(&self.expr, &env).ok().filter(|v| v.is_finite())
     }
 
@@ -182,7 +182,7 @@ impl PlotSampler {
 
         for i in 0..n {
             let x = x0_range + dx * i as f64;
-            env.insert(self.var_name.clone(), x);
+            crate::bind(&mut env, &self.var_name, x);
             let y = eval(&self.expr, &env).ok().filter(|v| v.is_finite() && v.abs() < 1e12);
             raw_x.push(x);
             raw_y.push(y);
@@ -203,7 +203,7 @@ impl PlotSampler {
         let mut extrema: Vec<[f64; 2]> = Vec::new();
 
         let eval_fast = |env: &mut HashMap<String, f64>, x: f64| -> Option<f64> {
-            env.insert(self.var_name.clone(), x);
+            crate::bind(env, &self.var_name, x);
             eval(&self.expr, env).ok().filter(|v| v.is_finite() && v.abs() < 1e12)
         };
 
@@ -232,7 +232,7 @@ impl PlotSampler {
                     let dy = (cy - py).abs();
                     let interval_pole = if py * cy < 0.0 || dy > jump_detect_dy {
                         if let Some(iv) = Interval::new(prev_x, x) {
-                            iv_env.insert(self.var_name.clone(), iv);
+                            crate::bind(&mut iv_env, &self.var_name, iv);
                             eval_interval(&self.expr, &iv_env).is_none()
                         } else {
                             false

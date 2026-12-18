@@ -155,22 +155,39 @@ impl BigFloat {
         }
         let prec = self.prec.max(rhs.prec);
         let work_scale = prec + 8;
-        let a = self.rescale(work_scale);
-        let b = rhs.rescale(work_scale);
-        let num = a * BigInt::from_i64(10).pow(work_scale);
+        // Align the quotient once. Rescaling the divisor first can turn it into zero.
+        let shift = i64::from(work_scale) + i64::from(rhs.scale) - i64::from(self.scale);
+        let factor = BigInt::from_i64(10).pow(shift.unsigned_abs().try_into().ok()?);
+        let (num,den) = if shift >= 0 {
+            (self.mantissa.clone()*factor, rhs.mantissa.clone())
+        } else {
+            (self.mantissa.clone(), rhs.mantissa.clone()*factor)
+        };
         Some(Self {
-            mantissa: num / b,
+            mantissa: num / den,
             scale: work_scale,
             prec,
         })
     }
 
     pub fn to_f64(&self) -> f64 {
-        let denom = 10_f64.powi(self.scale as i32);
-        self.mantissa.to_f64() / denom
+        format!("{}e-{}", self.mantissa, self.scale).parse().unwrap_or(f64::NAN)
     }
 
-    /// Format rounded/truncated to `digits` decimal places.
+    /// Round to nearest decimal, resolving ties away from zero.
+    pub fn rounded(&self, digits: u32) -> Self {
+        let mut m = self.rescale(digits);
+        if self.scale > digits {
+            let factor = BigInt::from_i64(10).pow(self.scale - digits);
+            let rem = self.mantissa.clone() - m.clone() * factor.clone();
+            if rem.abs() * BigInt::from_i64(2) >= factor {
+                m = m + BigInt::from_i64(if rem.is_negative() { -1 } else { 1 });
+            }
+        }
+        Self { mantissa: m, scale: digits, prec: digits.max(10) }
+    }
+
+    /// Format truncated to `digits` decimal places.
     pub fn to_decimal_string(&self, digits: u32) -> String {
         let m = self.rescale(digits);
         if m.is_zero() {
@@ -205,17 +222,14 @@ impl BigFloat {
         let work_prec = self.prec + 12;
         let scaled = self.rescale(2 * work_prec);
         // Integer sqrt of scaled = floor(sqrt(x * 10^(2*work_prec))) = floor(sqrt(x) * 10^work_prec)
-        let mut x = BigInt::from_i64(10).pow(work_prec);
+        if scaled.is_zero() { return Some(Self::zero(self.prec)); }
+        // Start above the root regardless of input magnitude and descend monotonically.
+        let digits = scaled.to_string().len() as u32;
+        let mut x = BigInt::from_i64(10).pow(digits.div_ceil(2));
         let two = BigInt::from_i64(2);
-        for _ in 0..200 {
+        loop {
             let next = (x.clone() + scaled.clone() / x.clone()) / two.clone();
-            if next == x {
-                break;
-            }
-            if (next.clone() - x.clone()).abs() <= BigInt::one() {
-                x = next;
-                break;
-            }
+            if next >= x { break; }
             x = next;
         }
         Some(Self {
@@ -249,14 +263,15 @@ impl BigFloat {
         let mut x = self.with_prec(guard);
         // Halve x until |x| < 0.25 for rapid Taylor convergence
         let mut halvings = 0u32;
-        while x.abs().to_f64() > 0.25 && halvings < 64 {
+        let unit = BigInt::from_i64(10).pow(guard);
+        while x.rescale(guard).abs() * BigInt::from_i64(4) > unit {
             x = x.div(&Self::from_i64(2, guard)).unwrap();
             halvings += 1;
         }
         let mut sum = one.clone();
         let mut term = one;
-        for k in 1..=300u64 {
-            term = term.mul(&x).div(&Self::from_i64(k as i64, guard)).unwrap();
+        for k in 1_i64.. {
+            term = term.mul(&x).div(&Self::from_i64(k, guard)).unwrap();
             if term.rescale(guard).is_zero() {
                 break;
             }
@@ -282,11 +297,13 @@ impl BigFloat {
         let mut x = self.with_prec(guard);
         let two = Self::from_i64(2, guard);
         let mut k2: i64 = 0;
-        while x.to_f64() > 1.5 {
+        let three = BigInt::from_i64(3) * BigInt::from_i64(10).pow(guard);
+        while x.rescale(guard) * BigInt::from_i64(2) > three {
             x = x.div(&two)?;
             k2 += 1;
         }
-        while x.to_f64() < 0.75 {
+        while x.rescale(guard) * BigInt::from_i64(4) < three {
+            if x.mantissa.is_zero() { return None; }
             x = x.mul(&two);
             k2 -= 1;
         }
@@ -307,15 +324,16 @@ impl BigFloat {
     /// High-precision `sin(x)` via `2*pi` reduction and Taylor series.
     pub fn sin(&self) -> Self {
         let p = self.prec.max(10);
-        let guard = p + 14;
+        let magnitude = (self.mantissa.abs().to_string().len() as u32).saturating_sub(self.scale);
+        let guard = p + 14 + magnitude;
         let tau = Self::pi(guard).mul(&Self::from_i64(2, guard));
-        let k = (self.to_f64() / tau.to_f64()).round() as i64;
-        let x = self.with_prec(guard).sub(&tau.mul(&Self::from_i64(k, guard)));
+        let (_, remainder) = self.rescale(guard).div_rem(&tau.mantissa).unwrap();
+        let x = Self { mantissa: remainder, scale: guard, prec: guard };
         let x2 = x.mul(&x);
         let mut term = x.clone();
         let mut sum = x;
-        for n in 1..=200u64 {
-            let denom = Self::from_i64(((2 * n) * (2 * n + 1)) as i64, guard);
+        for n in 1_i64.. {
+            let denom = Self::from_i64((2 * n) * (2 * n + 1), guard);
             term = term.mul(&x2).div(&denom).unwrap().neg();
             if term.rescale(guard).is_zero() {
                 break;
@@ -376,9 +394,9 @@ fn ln_near_one(x: &BigFloat, guard: u32) -> BigFloat {
     let y2 = y.mul(&y);
     let mut term = y.clone();
     let mut sum = term.clone();
-    for k in 1..=400u64 {
+    for k in 1_i64.. {
         term = term.mul(&y2);
-        let add_term = term.div(&BigFloat::from_i64((2 * k + 1) as i64, guard)).unwrap();
+        let add_term = term.div(&BigFloat::from_i64(2 * k + 1, guard)).unwrap();
         if add_term.rescale(guard).is_zero() {
             break;
         }

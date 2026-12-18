@@ -46,6 +46,8 @@ pub mod calculus;
 pub mod cas;
 pub mod codegen;
 pub mod complex;
+pub mod constrained;
+pub use constrained::{ConstrainedMinimum, ConstraintStatus, minimize_constrained};
 pub mod cursor;
 pub mod diagnostics;
 pub mod export;
@@ -54,10 +56,16 @@ pub mod interval;
 pub mod lean4;
 pub mod linalg;
 pub mod number_theory;
+pub mod optimization;
+pub use optimization::{Method, OptimizeOptions, Minimum, StopReason, minimize, minimize_formula};
 pub mod parser;
 pub mod poly;
+pub mod precision;
+pub use precision::evaluate_decimal;
 pub mod rational;
 pub mod solvers;
+pub mod symbolic_proof;
+pub use symbolic_proof::{conditional_symbolic_proof, SymbolicOperation, SymbolicProof, symbolic_proof};
 pub mod speech;
 pub mod stats;
 pub mod steps;
@@ -81,8 +89,8 @@ pub use calculus::{
     LimitPoint, LimitResult,
 };
 pub use cas::{
-    analyze_mathlist, coalesce_known_aliases, differentiate, eval, eval_condition, expr_to_latex,
-    expr_to_mathlist, find_roots, mathlist_to_expr, simplify, CasReport, CmpOp, Condition, Expr,
+    analyze_mathlist, coalesce_known_aliases, differentiate, eval, eval_batch, eval_condition, expr_to_latex,
+    expr_to_mathlist, find_roots, mathlist_to_expr, simplify, simplify_algebraic, CasReport, CmpOp, Condition, Expr,
 };
 pub use codegen::{generate_code, normalize_ident, try_generate_code, TargetLang};
 pub use complex::{eval_complex, Complex};
@@ -482,7 +490,7 @@ mod tests {
 
         // (x^2 - 1)/(x - 1) -> x + 1
         let rat = mathlist_to_expr(&parse_auto("(x^2 - 1)/(x - 1)")).unwrap();
-        let rat_simp = simplify(&rat);
+        let rat_simp = simplify_algebraic(&rat);
         vars.insert("x".into(), 1.0);
         // Evaluates smoothly at x=1 because (x-1) cancelled!
         assert!((eval(&rat_simp, &vars).unwrap() - 2.0).abs() < 1e-12);

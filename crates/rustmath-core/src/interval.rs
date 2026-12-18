@@ -80,7 +80,7 @@ impl Interval {
     }
 
     pub fn midpoint(&self) -> f64 {
-        0.5 * (self.lo + self.hi)
+        self.lo.midpoint(self.hi)
     }
 
     pub fn contains(&self, x: f64) -> bool {
@@ -199,7 +199,7 @@ impl Interval {
             return Some(Self { lo: 1.0, hi: 1.0 });
         }
         if n < 0 {
-            let pos = self.powi(-n)?;
+            let pos = self.powi(n.checked_neg()?)?;
             return Self { lo: 1.0, hi: 1.0 }.checked_div(pos);
         }
         let u = n as u32;
@@ -282,7 +282,7 @@ pub fn eval_interval(expr: &Expr, vars: &HashMap<String, Interval>) -> Option<In
         Expr::Pow(base, exp) => {
             let b = eval_interval(base, vars)?;
             if let Expr::Num(n) = exp.as_ref()
-                && (n - n.round()).abs() < 1e-12 && n.abs() < 1e6 {
+                && n.fract() == 0.0 && n.abs() < 1e6 {
                     return b.powi(n.round() as i32);
                 }
             let e = eval_interval(exp, vars)?;

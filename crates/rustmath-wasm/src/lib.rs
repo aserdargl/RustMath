@@ -8,6 +8,36 @@ use rustmath_layout::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Values in vars_json are strings so JavaScript cannot round the literals.
+#[wasm_bindgen]
+pub fn evaluate_decimal(input: &str, digits: u32, vars_json: &str) -> Result<String, JsValue> {
+    let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    rustmath_core::evaluate_decimal(input, &vars, digits).map_err(|e| JsValue::from_str(&e))
+}
+
+#[cfg(test)]
+#[test]
+fn decimal_keeps_source_digits() {
+    assert_eq!(evaluate_decimal("x-1",20,r#"{"x":"1.00000000000000000001"}"#).unwrap(),
+        "0.00000000000000000001");
+}
+
+/// Parse once. The returned JSON array uses null for undefined samples.
+#[wasm_bindgen]
+pub fn evaluate_batch_json(input: &str, variable: &str, samples: &[f64], vars_json: &str) -> Result<String, JsValue> {
+    let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input)).map_err(|e| JsValue::from_str(&e))?;
+    let values: Vec<_> = rustmath_core::eval_batch(&expr,variable,samples,&vars)
+        .into_iter().map(Result::ok).collect();
+    serde_json::to_string(&values).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[cfg(test)]
+#[test]
+fn batch_keeps_domain_gaps() {
+    assert_eq!(evaluate_batch_json("a/x","x",&[-1.,0.,1.],r#"{"a":2}"#).unwrap(),"[-2.0,null,2.0]");
+}
+
 /// Render a LaTeX or Datenburg math formula to baseline-aligned inline SVG.
 #[wasm_bindgen]
 pub fn render_svg(input: &str, font_size: f32, display: bool) -> String {

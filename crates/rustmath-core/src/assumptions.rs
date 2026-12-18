@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{simplify, Expr};
+use crate::cas::{simplify_in_domain, Expr};
 use crate::poly::rational_to_expr;
 use crate::rational::Rational;
 
@@ -87,7 +87,7 @@ impl AssumptionContext {
                 if self.is_positive(a) && self.is_real(b) {
                     true
                 } else {
-                    self.is_real(a) && self.is_integer(b)
+                    self.is_real(a) && self.is_integer(b) && (self.is_non_negative(b) || self.is_nonzero(a))
                 }
             }
             Expr::Call(name, arg) => match name.as_str() {
@@ -178,14 +178,14 @@ impl AssumptionContext {
             Expr::Var(name) => self.has(name, Assumption::NonZero),
             Expr::Neg(a) | Expr::Abs(a) => self.is_nonzero(a),
             Expr::Mul(a, b) => self.is_nonzero(a) && self.is_nonzero(b),
-            Expr::Pow(a, b) => self.is_nonzero(a) && self.is_real(b),
+            Expr::Pow(a, b) => self.is_nonzero(a) && (self.is_integer(b) || self.is_positive(a)),
             _ => false,
         }
     }
 
     pub fn is_integer(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Num(v) => v.is_finite() && (*v - v.round()).abs() < 1e-12,
+            Expr::Num(v) => v.is_finite() && v.fract() == 0.0,
             Expr::ExactInt(_) => true,
             Expr::Var(name) => self.has(name, Assumption::Integer),
             Expr::Neg(a) | Expr::Abs(a) => self.is_integer(a),
@@ -199,7 +199,7 @@ impl AssumptionContext {
     pub fn is_even(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Num(v) => {
-                v.is_finite() && (*v - v.round()).abs() < 1e-12 && (v.round() as i64) % 2 == 0
+                v.is_finite() && v.fract() == 0.0 && (v.round() as i64) % 2 == 0
             }
             Expr::Var(name) => self.has(name, Assumption::Even),
             Expr::Neg(a) => self.is_even(a),
@@ -217,7 +217,7 @@ impl AssumptionContext {
         match expr {
             Expr::Num(v) => {
                 v.is_finite()
-                    && (*v - v.round()).abs() < 1e-12
+                    && v.fract() == 0.0
                     && (v.round() as i64).abs() % 2 == 1
             }
             Expr::Var(name) => self.has(name, Assumption::Odd),
@@ -235,7 +235,7 @@ impl AssumptionContext {
 /// (e.g. `sqrt(12) -> 2*sqrt(3)`), and exact trigonometric values at multiples of `pi/6` and `pi/4`.
 pub fn simplify_with_assumptions(expr: &Expr, ctx: &AssumptionContext) -> Expr {
     let pre = simplify_exact_pass(expr, ctx);
-    let base = simplify(&pre);
+    let base = simplify_in_domain(&pre,ctx);
     simplify_exact_pass(&base, ctx)
 }
 
@@ -321,8 +321,8 @@ fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {
 
 fn is_minus_one(expr: &Expr) -> bool {
     match expr {
-        Expr::Num(v) => (*v + 1.0).abs() < 1e-12,
-        Expr::Neg(inner) => matches!(inner.as_ref(), Expr::Num(v) if (*v - 1.0).abs() < 1e-12),
+        Expr::Num(v) => *v == -1.0,
+        Expr::Neg(inner) => matches!(inner.as_ref(), Expr::Num(v) if *v == 1.0),
         _ => false,
     }
 }
@@ -330,7 +330,7 @@ fn is_minus_one(expr: &Expr) -> bool {
 fn simplify_sqrt(arg: &Expr, ctx: &AssumptionContext) -> Expr {
     // sqrt(x^2) with assumptions
     if let Expr::Pow(base, exp) = arg
-        && matches!(exp.as_ref(), Expr::Num(v) if (*v - 2.0).abs() < 1e-12) {
+        && matches!(exp.as_ref(), Expr::Num(v) if *v == 2.0) {
             if ctx.is_non_negative(base) {
                 return (**base).clone();
             }
@@ -343,7 +343,7 @@ fn simplify_sqrt(arg: &Expr, ctx: &AssumptionContext) -> Expr {
         }
     // Exact integer radical reduction: sqrt(12) -> 2*sqrt(3)
     if let Expr::Num(v) = arg
-        && *v >= 0.0 && (*v - v.round()).abs() < 1e-12 && *v < 1e12 {
+        && *v >= 0.0 && v.fract() == 0.0 && *v < 1e12 {
             let n = v.round() as u64;
             if n == 0 {
                 return Expr::Num(0.0);

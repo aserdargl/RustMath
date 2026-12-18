@@ -40,3 +40,37 @@ pub fn verify_steps_lean4(
     let res = verify_lean4_code(&code);
     (code, res)
 }
+
+/// Evaluate a closed expression and ask Mathlib to certify its exact result.
+/// Approximate and undefined values fail before a Lean process is started.
+pub fn verify_exact_value(source: &str, name: &str) -> Result<(String, Lean4VerifyResult), String> {
+    let value = rustmath_core::evaluate_latex_big(source, &Default::default())?;
+    let code = rustmath_core::lean4_big_value_theorem(source, &value, name)
+        .map_err(|error| error.to_string())?;
+    // Arithmetic claims only need real numbers and norm_num. Keep all of
+    // Mathlib for special functions and other non-arithmetic notation.
+    let code = if source.chars().all(|c| c.is_ascii_digit() || "+-*/(). ^".contains(c)) {
+        code.replacen("import Mathlib", "import Mathlib.Basic.Real.Basic\nimport Mathlib.Tactic.NormNum", 1)
+    } else {
+        code
+    };
+    let result = verify_lean4_code(&code);
+    Ok((code, result))
+}
+
+/// Compute the transformation and check the resulting theorem in the local Lean compiler.
+pub fn verify_symbolic(source: &str, var: &str, operation: rustmath_core::SymbolicOperation)
+    -> Result<(rustmath_core::SymbolicProof, Lean4VerifyResult), String>
+{
+    let proof = rustmath_core::symbolic_proof(source, var, operation)?;
+    let result = verify_lean4_code(&proof.theorem);
+    Ok((proof, result))
+}
+
+/// Check a theorem with explicit hypotheses. Callers must present those hypotheses.
+pub fn verify_conditional(source:&str,var:&str,operation:rustmath_core::SymbolicOperation)
+    ->Result<(rustmath_core::SymbolicProof,Lean4VerifyResult),String>{
+    let proof=rustmath_core::conditional_symbolic_proof(source,var,operation)?;
+    let result=verify_lean4_code(&proof.theorem);
+    Ok((proof,result))
+}

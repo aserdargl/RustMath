@@ -2,9 +2,28 @@
 
 [Türkçe](README.tr.md)
 
-**RustMath** is a pure **Rust** mathematical engine for parsing, editing, typesetting, symbolically solving, numerically analyzing, plotting, and formally verifying mathematics with **Lean 4 / Mathlib**.
+Use RustMath to evaluate LaTeX, differentiate expressions and render equations in a Rust application. In a teaching app, for example, you can keep a student’s fraction exact and typeset the same expression for a worksheet.
 
-It is designed as a modular library suite (`crates/`) with zero UI or I/O in its core, accompanied by Python (PyO3) and WebAssembly bindings, a CLI tool, and a native C++/Qt 6 desktop studio.
+## Your first calculation
+
+In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.
+
+```sh
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.0
+```
+
+```rust
+use rustmath_core::{evaluate_latex, Number, Rational};
+
+fn main() -> Result<(), String> {
+    let value = evaluate_latex(r"\frac{1}{3}+\frac{1}{6}", &Default::default())?;
+    assert_eq!(value, Number::Exact(Rational::new(1, 2).unwrap()));
+    println!("{value:?}");
+    Ok(())
+}
+```
+
+Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::Approx` separately when your application accepts approximate results.
 
 ---
 
@@ -70,11 +89,11 @@ It is designed as a modular library suite (`crates/`) with zero UI or I/O in its
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath" } # for SVG/PNG/PDF rendering
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath" } # for interactive editing
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath" }   # for 2D/3D sampling
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath" }   # for live Lean 4 verification
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # for SVG/PNG/PDF rendering
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # for interactive editing
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # for 2D/3D sampling
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # for live Lean 4 verification
 ```
 
 Example: exact evaluation and Lean 4 theorem generation:
@@ -136,6 +155,31 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 * `rustmath-lean` does not bundle Lean 4; install `elan`/`lean` and point `RUSTMATH_LEAN_PROJECT` to a Lake/Mathlib project directory for live verification.
 
 ---
+
+## Evaluation and verification
+
+- `simplify` retains fractions with potentially zero denominators. Pass a `NonZero` assumption to `simplify_with_assumptions` when justified. If you use `simplify_algebraic` for formal cancellation, track the original domain separately.
+- `Rational::from_decimal("1e-13")` reads source digits directly and can return `None` outside the fixed-width range. Real `eval` returns an error for non-finite results.
+- `eval_batch` reuses a parsed expression across samples. Python's `rustmath_py.evaluate_batch("a/x", "x", [-1, 0, 1], {"a": 2})` returns `[-2.0, None, 2.0]`. The WebAssembly export `evaluate_batch_json` accepts JSON text for the last argument and returns a JSON array with `null` at undefined points.
+- RK45 and TR-BDF2 report an error when the step budget expires before reaching the endpoint. Numerical limit and root searches remain approximate.
+- `rustmath-cli --to lean4-verify-value "1/3+1/6"` checks an exact result using Mathlib. Exit codes are 0 for success, 2 for invalid or approximate inputs and 3 for unverified claims. With a preconfigured `LEAN_PATH`, set `RUSTMATH_LEAN_MODE=stdin` to invoke the compiler directly.
+
+Run the [reliability tests](crates/rustmath-core/tests/reliability.rs) with `cargo test -p rustmath-core --test reliability`.
+
+## Precision, symbolic proofs and local optimization
+
+```sh
+rustmath-cli --to decimal --digits 500 "sqrt(2)"
+rustmath-cli --to lean4-diff --wrt x "x^3+sin(x)"
+rustmath-cli --to lbfgs --var x=-1.2 --var y=1 "(1-x)^2+100*(y-x^2)^2"
+rustmath-cli --to bfgs --var x=0 --bounds x=-2,2 "(x-4)^2"
+cargo bench --locked -p rustmath-core --bench performance
+```
+
+- `evaluate_decimal` reads strings and returns a string with 0–10,000 fractional places (default 50 in the CLI). It combines rational arithmetic with extra working digits for transcendental functions. Ill-conditioned inputs can still lose accuracy. Python accepts a dictionary of string values and WASM accepts the equivalent JSON text.
+- `lean4-simplify`, `lean4-expand`, `lean4-factor`, `lean4-diff` and `lean4-integrate` check equalities or derivatives in Mathlib. Integration checks the derivative of the computed primitive. Inspect `result.verified`. The translator accepts a subset of total real expressions with single-letter variables, natural powers, nonzero constant denominators, sin, cos and exp. Run `cargo test -p rustmath-lean --test symbolic -- --include-ignored` with Mathlib installed.
+- `minimize` takes a cost and gradient callback. `minimize_formula` differentiates once per variable. Both methods use projected Armijo search with optional box bounds. Check `minimum.reason` for `ProjectedGradient`. Stationarity does not establish global optimality. Python exposes `minimize_json(source, names, initial, bounds=None, method="lbfgs")`.
+- [Benchmarks](crates/rustmath-core/benches/performance.rs) report per-operation nanoseconds over 21 warmed batches. Lean measures theorem construction only. Rosenbrock uses an analytic gradient callback.
 
 ## License
 

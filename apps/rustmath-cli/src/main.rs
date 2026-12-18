@@ -26,8 +26,8 @@ fn print_usage() {
          Desteklenen formatlar (--to):\n\
            Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
            Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf | json\n\
-           CAS & Analiz: eval | simplify | diff | integrate | limit | taylor | gradient\n\
-                         steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet\n\
+           CAS & Analiz: decimal (--digits 50) | bfgs | lbfgs (--bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | limit | taylor | gradient\n\
+                         steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-integrate (--conditional)\n\
          \n\
          Seçenekler:\n\
            --var k=v        Değişken değeri (birden fazla kez verilebilir)\n\
@@ -50,6 +50,11 @@ fn main() {
 
     let mut target = String::from("rust");
     let mut vars: HashMap<String, f64> = HashMap::new();
+    let mut constraints = Vec::new();
+    let mut conditional = false;
+    let mut digits = 50u32;
+    let mut decimal_vars = HashMap::new();
+    let mut bounds = HashMap::new();
     let mut wrt = String::from("x");
     let mut point_str = String::from("0");
     let mut order: usize = 5;
@@ -73,10 +78,43 @@ fn main() {
                     continue;
                 }
             }
+            "--constraint" => {
+                let Some(value) = args.get(i + 1) else {
+                    eprintln!("Kısıt ifadesi eksik");
+                    std::process::exit(2);
+                };
+                constraints.push(value.clone());
+                i += 2;
+                continue;
+            }
+            "--conditional" => { conditional = true; }
+            "--bounds" => {
+                let parsed = args.get(i+1).and_then(|pair| {
+                    let (name,range) = pair.split_once('=')?;
+                    let (lo,hi) = range.split_once(',')?;
+                    Some((name.trim().to_owned(), (lo.trim().parse::<f64>().ok()?, hi.trim().parse::<f64>().ok()?)))
+                });
+                let Some((name,range)) = parsed else {
+                    eprintln!("Örnek: --bounds x=-1,1");
+                    std::process::exit(2);
+                };
+                bounds.insert(name,range);
+                i += 2;
+                continue;
+            }
+            "--digits" => {
+                digits = args.get(i+1).and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("Geçersiz basamak sayısı");
+                    std::process::exit(2);
+                });
+                i += 2;
+                continue;
+            }
             "--var" | "-v" => {
                 if let Some(pair) = args.get(i + 1) {
                     if let Some((k, val)) = pair.split_once('=')
                         && let Ok(num) = val.trim().parse::<f64>() {
+                            decimal_vars.insert(k.trim().to_owned(),val.trim().to_owned());
                             vars.insert(k.trim().to_string(), num);
                         }
                     i += 2;
@@ -172,6 +210,43 @@ fn main() {
         return;
     }
 
+    if !constraints.is_empty() && !matches!(target.as_str(), "bfgs" | "lbfgs") {
+        eprintln!("--constraint için bfgs veya lbfgs seçin");
+        std::process::exit(2);
+    }
+    if matches!(target.as_str(), "bfgs" | "lbfgs") {
+        let mut names: Vec<_> = vars.keys().cloned().collect();
+        names.sort();
+        if bounds.keys().any(|v| !vars.contains_key(v)) {
+            eprintln!("Sınır verilen her değişken için --var ile başlangıç değeri verin");
+            std::process::exit(2);
+        }
+        let initial: Vec<_> = names.iter().map(|k|vars[k]).collect();
+        let opts = rustmath_core::OptimizeOptions {
+            method: if target=="bfgs" {rustmath_core::Method::Bfgs} else {rustmath_core::Method::Lbfgs(10)},
+            bounds: names.iter().map(|k|bounds.get(k).copied().unwrap_or((f64::NEG_INFINITY,f64::INFINITY))).collect(),
+            ..Default::default()
+        };
+        if !constraints.is_empty() {
+            let minimum = rustmath_core::minimize_constrained(&input, &names, &initial, &constraints, &opts)
+                .unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2); });
+            println!("{}",serde_json::json!({"variables":names,"constraints":constraints,"minimum":minimum}));
+            if !minimum.converged() { std::process::exit(3); }
+            return;
+        }
+        let minimum = rustmath_core::minimize_formula(&input,&names,&initial,&opts)
+            .unwrap_or_else(|e| {eprintln!("{e}");std::process::exit(2);});
+        println!("{}",serde_json::json!({"variables":names,"minimum":minimum}));
+        if !minimum.converged() {std::process::exit(3);}
+        return;
+    }
+    if target == "decimal" {
+        match rustmath_core::evaluate_decimal(&input,&decimal_vars,digits) {
+            Ok(value) => println!("{value}"),
+            Err(e) => { eprintln!("{e}"); std::process::exit(2); }
+        }
+        return;
+    }
     let ast = parse_auto(&input);
 
     match target.as_str() {
@@ -470,6 +545,33 @@ fn main() {
         }
         "lean4-theorem" | "lean-thm" => {
             println!("{}", generate_lean4_theorem(&ast, "rustmath_thm"));
+        }
+        "lean4-simplify" | "lean4-expand" | "lean4-factor" | "lean4-diff" | "lean4-integrate" => {
+            use rustmath_core::SymbolicOperation::*;
+            let operation = match target.as_str() {
+                "lean4-simplify" => Simplify,
+                "lean4-expand" => Expand,
+                "lean4-factor" => Factor,
+                "lean4-diff" => Derivative,
+                _ => Integral,
+            };
+            let verify = if conditional {rustmath_lean::verify_conditional} else {rustmath_lean::verify_symbolic};
+            let (proof, result) = verify(&input, &wrt, operation)
+                .unwrap_or_else(|error| {
+                    eprintln!("Hata: {error}");
+                    std::process::exit(2);
+                });
+            println!("{}", serde_json::json!({"hypotheses":proof.hypotheses,"latex":proof.result_latex,"theorem":proof.theorem,"result":result}));
+            if !result.verified { std::process::exit(3); }
+        }
+        "lean4-verify-value" => {
+            let (code, result) = rustmath_lean::verify_exact_value(&input, "rustmath_value")
+                .unwrap_or_else(|error| {
+                    eprintln!("Hata: {error}");
+                    std::process::exit(2);
+                });
+            println!("{}", serde_json::json!({"theorem": code, "result": result}));
+            if !result.verified { std::process::exit(3); }
         }
         "lean4-verify" | "lean-verify" => {
             let thm = generate_lean4_theorem(&ast, "rustmath_thm");
