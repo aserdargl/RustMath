@@ -9,7 +9,7 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.
 
 ```sh
-cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.0
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.1
 ```
 
 ```rust
@@ -89,11 +89,11 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # çizim gerekiyorsa
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # editör gerekiyorsa
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # grafik örnekleme gerekiyorsa
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # Lean denetimi gerekiyorsa
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # çizim gerekiyorsa
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # editör gerekiyorsa
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # grafik örnekleme gerekiyorsa
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # Lean denetimi gerekiyorsa
 ```
 
 Örnek: kesin hesaplama ve Lean 4 teorem üretimi:
@@ -170,6 +170,9 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 
 ```powershell
 rustmath-cli --to decimal --digits 500 "sqrt(2)"
+rustmath-cli --to decimal --digits 2 --rounding half-even "1.005"
+rustmath-cli --to lean4-simplify --conditional "x/x"
+rustmath-cli --to lbfgs --var x=2 --var y=2 --constraint "x^2+y^2<=1" "(x-3)^2+(y-4)^2"
 rustmath-cli --to decimal --digits 20 --var x=1.00000000000000000001 "x-1"
 rustmath-cli --to lean4-diff --wrt x "x^3+sin(x)"
 rustmath-cli --to lean4-integrate --wrt x "x^2"
@@ -177,11 +180,13 @@ rustmath-cli --to lbfgs --var x=-1.2 --var y=1 "(1-x)^2+100*(y-x^2)^2"
 rustmath-cli --to bfgs --var x=0 --bounds x=-2,2 "(x-4)^2"
 ```
 
-**Hassasiyet.** `evaluate_decimal` sayıları metinden alır ve metin döndürür. `--digits` virgülden sonraki basamak sayısını 0 ile 10.000 arasında seçer. Varsayılan 50 basamaktır. Kesirler ve tam sayılar için büyük tam sayı aritmetiği kullanılır. Karekök, üs, doğal ve onluk logaritma ile sinüs, kosinüs ve tanjant ek çalışma basamakları kullanır. Yarım değerler sıfırdan uzağa yuvarlanır. Aşırı hassas ifadelerde doğru yuvarlama garantisi yoktur. Python'da `rustmath_py.evaluate_decimal("x-1", 20, {"x":"1.00000000000000000001"})`, WebAssembly'de `evaluate_decimal("sqrt(2)", 100, "{}")` kullanılabilir.
+**Hassasiyet.** `evaluate_decimal` sayıları metinden alır ve metin döndürür. `--digits` virgülden sonraki basamak sayısını 0 ile 10.000 arasında seçer. Varsayılan 50 basamaktır. Kesirler ve tam sayılar için büyük tam sayı aritmetiği kullanılır. Karekök, üs, doğal ve onluk logaritma ile sinüs, kosinüs ve tanjant ek çalışma basamakları kullanır. Tam ortada kalan değerlerde varsayılan `half-away` sıfırdan uzağa, `half-even` son basamağı çift olan komşuya yuvarlar. Rasyonel sonuçlar ve doğrudan rasyonel karekökleri için karar tam sayılarla verilir. Diğer sayısal ifadelerde en az iki çalışma hassasiyetinde sonuç ve yuvarlama sınırına uzaklık kontrol edilir. Bu kontrol genel bir doğruluk ispatı değildir. Python'da `rounding="half-even"`, WebAssembly'de `evaluate_decimal_rounded("1.005", 2, "{}", "half-even")` kullanılabilir. Python'da `rustmath_py.evaluate_decimal("x-1", 20, {"x":"1.00000000000000000001"})`, WebAssembly'de `evaluate_decimal("sqrt(2)", 100, "{}")` kullanılabilir.
 
-**Lean 4.** `lean4-simplify`, `lean4-expand` ve `lean4-factor` eşitlik üretir. `lean4-diff` türevi, `lean4-integrate` ise verilen ilkel fonksiyonun türevini kontrol eder. JSON çıktısında `result.verified` alanını kontrol edin. Çıkış kodu 0 doğrulandı, 2 girdi veya işlem desteklenmiyor, 3 ispat doğrulanamadı anlamına gelir. Çeviri tek harfli değişkenler, polinomlar, sıfırdan farklı sabit kesir paydaları ve belirli sinüs, kosinüs, üstel fonksiyon ifadelerini kapsar. Değişken paydalı ifadeler için tanım kümesi şartları otomatik ispatlanmaz. Mathlib kurulu ortamda `cargo test -p rustmath-lean --test symbolic -- --include-ignored` komutuyla canlı denetimi çalıştırabilirsiniz.
+**Lean 4.** `lean4-simplify`, `lean4-expand` ve `lean4-factor` eşitlik üretir. `lean4-diff` türevi, `lean4-integrate` ise verilen ilkel fonksiyonun türevini kontrol eder. JSON çıktısında `result.verified` alanını kontrol edin. Çıkış kodu 0 doğrulandı, 2 girdi veya işlem desteklenmiyor, 3 ispat doğrulanamadı anlamına gelir. Çeviri tek harfli değişkenler, polinomlar, sıfırdan farklı sabit kesir paydaları ve belirli sinüs, kosinüs, üstel fonksiyon ifadelerini kapsar. `--conditional` ile değişken paydalar, doğal logaritma ve karekök için gereken varsayımlar teoreme ve JSON içindeki `hypotheses` listesine eklenir. Karekök türevinde kök içi pozitif olmalıdır. Örneğin `x/x` sadeleştirmesi yalnızca `x ≠ 0` altında doğrulanır. Varsayımların kullanıcının probleminde geçerli olduğunu ayrıca kontrol edin. Arktanjant türevi de desteklenir. Mathlib kurulu ortamda `cargo test -p rustmath-lean --test symbolic -- --include-ignored` komutuyla canlı denetimi çalıştırabilirsiniz.
 
-**Optimizasyon.** Her `--var` bir başlangıç değeridir. CLI sonuç vektörü `variables` dizisindeki sırayı izler. Başlangıç noktası gerekirse sınırlara izdüşürülür. BFGS tam matris, L-BFGS varsayılan olarak son 10 güncelleme çiftini saklar. Her ikisi de yerel minimum arar. Alt ve üst sınırlar için izdüşümlü Armijo adım seçimi kullanılır. Genel doğrusal olmayan kısıtlar desteklenmez. `minimum.reason` alanında `ProjectedGradient` yakınsamayı, diğer değerler başarısız sonlanmayı gösterir. Python örneği `rustmath_py.minimize_json("(x-4)^2", ["x"], [0.0], [(-2.0, 2.0)], "bfgs")` şeklindedir.
+**Optimizasyon.** Her `--var` bir başlangıç değeridir. CLI sonuç vektörü `variables` dizisindeki sırayı izler. Başlangıç noktası gerekirse sınırlara izdüşürülür. BFGS tam matris, L-BFGS varsayılan olarak son 10 güncelleme çiftini saklar. Her ikisi de yerel minimum arar. Alt ve üst sınırlar için izdüşümlü Armijo adım seçimi kullanılır. Yalnızca değişken sınırları kullanılırken `minimum.reason` değeri `ProjectedGradient` ise yakınsama sağlanmıştır.
+
+**Doğrusal olmayan kısıtlar.** Her eşitlik veya eşitsizlik için `--constraint` seçeneğini tekrarlayın. `=`, `<=` ve `>=` kullanılabilir. Python'da `minimize_json` işlevine `constraints=["x*y=1", "x+y<=3"]` verin. Artırılmış Lagrange yöntemi kısıtları girdi sırasıyla işler. Eşitsizlik kalıntılarını sıfırdan küçük veya eşit olacak şekilde düzenler. `Stationary` durumu, en büyük kısıt ihlali, tamamlayıcılık hatası ve izdüşümlü Lagrange gradyanının tolerans içinde olduğunu belirtir. Bu yerel koşul küresel minimumu garanti etmez. Diğer durumlar çözümün yakınsamadığını gösterir. Başlangıç noktasını ve kısıtların ölçeğini kontrol edin. Python örneği `rustmath_py.minimize_json("(x-4)^2", ["x"], [0.0], [(-2.0, 2.0)], "bfgs")` şeklindedir.
 
 **Ölçüm.** `cargo bench --locked -p rustmath-core --bench performance` ısınmanın ardından 21 örnekten minimum, medyan ve 95. yüzdelik süreleri CSV biçiminde nanosaniye olarak verir. Her örnek tekrarlı bir grubun işlem başına ortalamasıdır. Lean ölçümü teorem üretimini kapsar. Derleyici süresi ölçüme dahil değildir. Rosenbrock ölçümü analitik gradyanlı geri çağırım kullanır. [Ölçüm kodu](crates/rustmath-core/benches/performance.rs)
 

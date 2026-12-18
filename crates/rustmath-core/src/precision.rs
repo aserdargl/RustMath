@@ -91,6 +91,86 @@ pub fn evaluate_decimal(
     vars: &HashMap<String, String>,
     digits: u32,
 ) -> Result<String, String> {
+    evaluate_decimal_with_rounding(source, vars, digits, Rounding::HalfAway)
+}
+
+/// Nearest decimal with an explicit rule for exact half-way values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rounding {
+    HalfAway,
+    HalfEven,
+}
+
+impl std::str::FromStr for Rounding {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "half-away" => Ok(Self::HalfAway),
+            "half-even" => Ok(Self::HalfEven),
+            _ => Err("half-even veya half-away seçin".into()),
+        }
+    }
+}
+
+fn finish(
+    mut q: BigInt,
+    negative: bool,
+    cmp: std::cmp::Ordering,
+    digits: u32,
+    mode: Rounding,
+) -> String {
+    if cmp.is_gt()
+        || (cmp.is_eq()
+            && (mode == Rounding::HalfAway
+                || !q.div_rem(&BigInt::from_i64(2)).unwrap().1.is_zero()))
+    {
+        q = q + BigInt::one();
+    }
+    BigFloat {
+        mantissa: if negative { -q } else { q },
+        scale: digits,
+        prec: digits.max(10),
+    }
+    .to_decimal_string(digits)
+}
+
+fn round_ratio(r: BigRational, digits: u32, mode: Rounding) -> String {
+    let scaled = r.num.abs() * BigInt::from_i64(10).pow(digits);
+    let (q, rem) = scaled.div_rem(&r.den).unwrap();
+    finish(
+        q,
+        r.num.is_negative(),
+        (rem * BigInt::from_i64(2)).cmp(&r.den),
+        digits,
+        mode,
+    )
+}
+
+// For sqrt(a/b) compare 4*a*10^(2d) with b*(2q+1)^2.
+// No approximation is needed even one source digit away from the midpoint.
+fn round_root(
+    r: BigRational,
+    negative: bool,
+    digits: u32,
+    mode: Rounding,
+) -> Result<String, String> {
+    if r.num.is_negative() {
+        return Err("Negatif sayının gerçel karekökü yok".into());
+    }
+    let scaled = r.num * BigInt::from_i64(10).pow(2 * digits);
+    let q = crate::bigint::integer_sqrt_floor(&(scaled.clone() / r.den.clone()))
+        .ok_or("Karekök hatası")?;
+    let midpoint = q.clone() * BigInt::from_i64(2) + BigInt::one();
+    let cmp = (scaled * BigInt::from_i64(4)).cmp(&(midpoint.pow(2) * r.den));
+    Ok(finish(q, negative, cmp, digits, mode))
+}
+
+pub fn evaluate_decimal_with_rounding(
+    source: &str,
+    vars: &HashMap<String, String>,
+    digits: u32,
+    mode: Rounding,
+) -> Result<String, String> {
     if digits > 10000 {
         return Err("En fazla 10000 ondalık basamak".into());
     }
@@ -106,22 +186,58 @@ pub fn evaluate_decimal(
             BigRational::new(n, BigInt::parse_str(&d).unwrap()).unwrap(),
         );
     }
-    // The final decimal scale is absolute. Large factors and cancellation
-    // can consume the initial guard digits even when the answer is small.
-    let peak = Cell::new(0u32);
-    let mut p = digits + 20;
-    for _ in 0..4 {
-        let value = decimal_eval(&expr, &exact, p, &peak)?;
-        let needed = digits + 12 + peak.get();
-        if needed <= p {
-            return Ok(value.rounded(digits).to_decimal_string(digits));
+    let (body, negative) = match &expr {
+        Expr::Neg(e) => (e.as_ref(), true),
+        _ => (&expr, false),
+    };
+    if let Expr::Call(name, arg) = body {
+        if name == "sqrt"
+            && let Some(r) = crate::eval_exact_big_rational(arg, &exact)
+        {
+            return round_root(r, negative, digits, mode);
         }
-        if needed > 30000 {
+        if !exact.contains_key("pi")
+            && let Some(special) = crate::assumptions::exact_trig_pi_multiple(name, arg)
+            && let Some(r) = crate::eval_exact_big_rational(&special, &exact)
+        {
+            return Ok(round_ratio(if negative { -r } else { r }, digits, mode));
+        }
+    }
+    if let Some(r) = crate::eval_exact_big_rational(&expr, &exact) {
+        return Ok(round_ratio(r, digits, mode));
+    }
+    // Require agreement at two precisions away from a rounding boundary.
+    // This is a stability check, not a certified enclosure for transcendental functions.
+    let peak = Cell::new(0u32);
+    let mut previous = None;
+    let mut guard = 20;
+    for _ in 0..8 {
+        let p = digits + peak.get() + guard;
+        if p > 30000 {
             break;
         }
-        p = needed + 8;
+        let value = decimal_eval(&expr, &exact, p, &peak)?;
+        if p < digits + peak.get() + 12 {
+            continue;
+        }
+        let slack = BigFloat {
+            mantissa: BigInt::one(),
+            scale: p - peak.get() - 6,
+            prec: p,
+        };
+        let lo = value.sub(&slack).rounded(digits);
+        let hi = value.add(&slack).rounded(digits);
+        if lo.mantissa == hi.mantissa {
+            if previous.as_ref() == Some(&lo.mantissa) {
+                return Ok(lo.to_decimal_string(digits));
+            }
+            previous = Some(lo.mantissa);
+        } else {
+            previous = None;
+        }
+        guard *= 2;
     }
-    Err("Ara değerler çalışma hassasiyeti sınırını aşıyor".into())
+    Err("İstenen basamakta yuvarlama kararlı değil".into())
 }
 
 fn decimal_eval(

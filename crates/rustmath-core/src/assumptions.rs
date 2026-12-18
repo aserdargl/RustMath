@@ -410,7 +410,7 @@ fn expr_rational(expr: &Expr) -> Option<Rational> {
 }
 
 /// Evaluate `sin`, `cos`, `tan` at exact rational multiples of `pi` (multiples of `pi/6` and `pi/4`).
-fn exact_trig_pi_multiple(func: &str, arg: &Expr) -> Option<Expr> {
+pub(crate) fn exact_trig_pi_multiple(func: &str, arg: &Expr) -> Option<Expr> {
     let q = extract_pi_rational(arg)?;
     // Reduce q modulo 2 (since trig period is 2*pi)
     let two = Rational::from_int(2);

@@ -48,3 +48,41 @@ fn guard_digits_follow_magnitude() {
         "0.58209749445923078164"
     );
 }
+
+#[test]
+fn ties_and_neighbors() {
+    use rustmath_core::{Rounding::HalfEven, evaluate_decimal_with_rounding};
+    let even = |s| evaluate_decimal_with_rounding(s, &Default::default(), 2, HalfEven).unwrap();
+    for (s, expected) in [
+        ("1.005", "1.00"),
+        ("-1.005", "-1.00"),
+        ("1.015", "1.02"),
+        ("201/200", "1.00"),
+        ("1.005+1e-200", "1.01"),
+        ("1.005-1e-200", "1.00"),
+        ("9.995", "10.00"),
+    ] {
+        assert_eq!(even(s), expected, "{s}");
+    }
+    assert_eq!(dec("sin(pi/6)", 0), "1");
+    assert_eq!(
+        evaluate_decimal_with_rounding("sin(pi/6)", &Default::default(), 0, HalfEven).unwrap(),
+        "0"
+    );
+}
+#[test]
+fn root_midpoints() {
+    for (s, expected) in [
+        ("sqrt(2.25-1e-200)", "1"),
+        ("sqrt(2.25+1e-200)", "2"),
+        ("-sqrt(2.25-1e-200)", "-1"),
+        ("sqrt(2.25)", "2"),
+    ] {
+        assert_eq!(dec(s, 0), expected, "{s}");
+    }
+}
+#[test]
+fn adaptive_midpoint() {
+    assert_eq!(dec("0.5+sin(1e-90)", 0), "1");
+    assert_eq!(dec("0.5-sin(1e-90)", 0), "0");
+}

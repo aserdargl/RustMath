@@ -11,13 +11,20 @@ use wasm_bindgen::prelude::*;
 /// Values in vars_json are strings so JavaScript cannot round the literals.
 #[wasm_bindgen]
 pub fn evaluate_decimal(input: &str, digits: u32, vars_json: &str) -> Result<String, JsValue> {
+    evaluate_decimal_rounded(input,digits,vars_json,"half-away")
+}
+
+#[wasm_bindgen]
+pub fn evaluate_decimal_rounded(input: &str, digits: u32, vars_json: &str, rounding: &str) -> Result<String, JsValue> {
     let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    rustmath_core::evaluate_decimal(input, &vars, digits).map_err(|e| JsValue::from_str(&e))
+    let mode = rounding.parse().map_err(|e:String| JsValue::from_str(&e))?;
+    rustmath_core::evaluate_decimal_with_rounding(input, &vars, digits, mode).map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(test)]
 #[test]
 fn decimal_keeps_source_digits() {
+    assert_eq!(evaluate_decimal_rounded("1.005",2,"{}","half-even").unwrap(),"1.00");
     assert_eq!(evaluate_decimal("x-1",20,r#"{"x":"1.00000000000000000001"}"#).unwrap(),
         "0.00000000000000000001");
 }

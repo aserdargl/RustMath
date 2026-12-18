@@ -126,3 +126,23 @@ fn nonlinear_constraints_are_enforced() {
     assert_eq!(run("x^2<=-1").status.code(), Some(3));
     assert_eq!(run("x<0").status.code(), Some(2));
 }
+
+#[test]
+fn explicit_rounding_mode() {
+    for (mode, expected) in [("half-even", "1.00"), ("half-away", "1.01")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+            .args([
+                "--to",
+                "decimal",
+                "--digits",
+                "2",
+                "--rounding",
+                mode,
+                "1.005",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
+}

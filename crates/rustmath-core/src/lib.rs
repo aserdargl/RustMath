@@ -61,7 +61,7 @@ pub use optimization::{Method, OptimizeOptions, Minimum, StopReason, minimize, m
 pub mod parser;
 pub mod poly;
 pub mod precision;
-pub use precision::evaluate_decimal;
+pub use precision::{evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
 pub mod rational;
 pub mod solvers;
 pub mod symbolic_proof;

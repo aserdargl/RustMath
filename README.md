@@ -9,7 +9,7 @@ Use RustMath to evaluate LaTeX, differentiate expressions and render equations i
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.
 
 ```sh
-cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.0
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.1
 ```
 
 ```rust
@@ -89,11 +89,11 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # for SVG/PNG/PDF rendering
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" } # for interactive editing
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # for 2D/3D sampling
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.0" }   # for live Lean 4 verification
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # for SVG/PNG/PDF rendering
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # for interactive editing
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # for 2D/3D sampling
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # for live Lean 4 verification
 ```
 
 Example: exact evaluation and Lean 4 theorem generation:
@@ -170,15 +170,19 @@ Run the [reliability tests](crates/rustmath-core/tests/reliability.rs) with `car
 
 ```sh
 rustmath-cli --to decimal --digits 500 "sqrt(2)"
+rustmath-cli --to decimal --digits 2 --rounding half-even "1.005"
+rustmath-cli --to lean4-simplify --conditional "x/x"
+rustmath-cli --to lbfgs --var x=2 --var y=2 --constraint "x^2+y^2<=1" "(x-3)^2+(y-4)^2"
 rustmath-cli --to lean4-diff --wrt x "x^3+sin(x)"
 rustmath-cli --to lbfgs --var x=-1.2 --var y=1 "(1-x)^2+100*(y-x^2)^2"
 rustmath-cli --to bfgs --var x=0 --bounds x=-2,2 "(x-4)^2"
 cargo bench --locked -p rustmath-core --bench performance
 ```
 
-- `evaluate_decimal` reads strings and returns a string with 0–10,000 fractional places (default 50 in the CLI). It combines rational arithmetic with extra working digits for transcendental functions. Ill-conditioned inputs can still lose accuracy. Python accepts a dictionary of string values and WASM accepts the equivalent JSON text.
-- `lean4-simplify`, `lean4-expand`, `lean4-factor`, `lean4-diff` and `lean4-integrate` check equalities or derivatives in Mathlib. Integration checks the derivative of the computed primitive. Inspect `result.verified`. The translator accepts a subset of total real expressions with single-letter variables, natural powers, nonzero constant denominators, sin, cos and exp. Run `cargo test -p rustmath-lean --test symbolic -- --include-ignored` with Mathlib installed.
-- `minimize` takes a cost and gradient callback. `minimize_formula` differentiates once per variable. Both methods use projected Armijo search with optional box bounds. Check `minimum.reason` for `ProjectedGradient`. Stationarity does not establish global optimality. Python exposes `minimize_json(source, names, initial, bounds=None, method="lbfgs")`.
+- `evaluate_decimal` reads strings and returns a string with 0–10,000 fractional places (default 50 in the CLI). It combines rational arithmetic with extra working digits for transcendental functions. Use `--rounding half-even` for ties to even or the default `half-away`. Exact rational results and direct square roots of rationals use integer midpoint comparisons. Other expressions require stable rounding at increasing precision. This is a heuristic for transcendental functions. Python accepts `rounding="half-even"` and WASM provides `evaluate_decimal_rounded(input, digits, vars_json, rounding)`. Python accepts a dictionary of string values and WASM accepts the equivalent JSON text.
+- `lean4-simplify`, `lean4-expand`, `lean4-factor`, `lean4-diff` and `lean4-integrate` check equalities or derivatives in Mathlib. Integration checks the derivative of the computed primitive. Inspect `result.verified`. The translator accepts a subset of total real expressions with single-letter variables, natural powers, nonzero constant denominators, sin, cos, arctan and exp. With `--conditional`, division, ln and sqrt can introduce explicit hypotheses. Check the returned `hypotheses` against your domain before using the result. Run `cargo test -p rustmath-lean --test symbolic -- --include-ignored` with Mathlib installed.
+- `minimize` takes a cost and gradient callback. `minimize_formula` differentiates once per variable. Both methods use projected Armijo search with optional box bounds. Check `minimum.reason` for `ProjectedGradient`. Stationarity does not establish global optimality. Python exposes `minimize_json(source, names, initial, bounds=None, method="lbfgs", constraints=None)`.
+- Repeat `--constraint` to combine smooth equalities and inequalities using `=`, `<=` and `>=`. The augmented Lagrangian solver reports `Stationary` only when the maximum violation, complementarity and projected Lagrangian gradient meet tolerance. Multipliers and residuals follow input order with inequalities normalized to nonpositive residuals. Nonconvergence does not prove infeasibility.
 - [Benchmarks](crates/rustmath-core/benches/performance.rs) report per-operation nanoseconds over 21 warmed batches. Lean measures theorem construction only. Rosenbrock uses an analytic gradient callback.
 
 ## License

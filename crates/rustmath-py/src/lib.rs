@@ -862,9 +862,10 @@ fn evaluate_formula(text: &str, vars: Option<HashMap<String, f64>>) -> Option<f6
 
 /// Decimal inputs and output are strings to preserve all supplied digits.
 #[pyfunction]
-#[pyo3(signature = (source, digits=50, vars=None))]
-fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>) -> PyResult<String> {
-    rustmath_core::evaluate_decimal(source, &vars.unwrap_or_default(), digits)
+#[pyo3(signature = (source, digits=50, vars=None, rounding="half-away"))]
+fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>, rounding: &str) -> PyResult<String> {
+    let mode = rounding.parse().map_err(PyValueError::new_err)?;
+    rustmath_core::evaluate_decimal_with_rounding(source, &vars.unwrap_or_default(), digits, mode)
         .map_err(PyValueError::new_err)
 }
 

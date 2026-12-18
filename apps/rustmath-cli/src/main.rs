@@ -26,7 +26,7 @@ fn print_usage() {
          Desteklenen formatlar (--to):\n\
            Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
            Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf | json\n\
-           CAS & Analiz: decimal (--digits 50) | bfgs | lbfgs (--bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | limit | taylor | gradient\n\
+           CAS & Analiz: decimal (--digits 50 --rounding half-away|half-even) | bfgs | lbfgs (--bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | limit | taylor | gradient\n\
                          steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-integrate (--conditional)\n\
          \n\
          Seçenekler:\n\
@@ -52,6 +52,7 @@ fn main() {
     let mut vars: HashMap<String, f64> = HashMap::new();
     let mut constraints = Vec::new();
     let mut conditional = false;
+    let mut rounding = rustmath_core::Rounding::HalfAway;
     let mut digits = 50u32;
     let mut decimal_vars = HashMap::new();
     let mut bounds = HashMap::new();
@@ -100,6 +101,12 @@ fn main() {
                 };
                 bounds.insert(name,range);
                 i += 2;
+                continue;
+            }
+            "--rounding" => {
+                rounding = args.get(i+1).map(String::as_str).unwrap_or("").parse()
+                    .unwrap_or_else(|e| {eprintln!("{e}");std::process::exit(2);});
+                i+=2;
                 continue;
             }
             "--digits" => {
@@ -241,7 +248,7 @@ fn main() {
         return;
     }
     if target == "decimal" {
-        match rustmath_core::evaluate_decimal(&input,&decimal_vars,digits) {
+        match rustmath_core::evaluate_decimal_with_rounding(&input,&decimal_vars,digits,rounding) {
             Ok(value) => println!("{value}"),
             Err(e) => { eprintln!("{e}"); std::process::exit(2); }
         }

@@ -730,7 +730,7 @@ pub fn eval_exact_big_rational(
             let e = eval_exact_big_rational(exp, vars)?;
             if e.is_integer() {
                 let k = e.num.to_i128()?;
-                if k.abs() <= 100_000 {
+                if k.unsigned_abs() <= 100_000 {
                     return b.pow_i32(k as i32);
                 }
             }
@@ -750,6 +750,11 @@ pub fn eval_exact_big_rational(
 }
 
 fn int_sqrt_exact(n: &BigInt) -> Option<BigInt> {
+    let x=integer_sqrt_floor(n)?;
+    (x.clone()*x.clone()==*n).then_some(x)
+}
+
+pub(crate) fn integer_sqrt_floor(n: &BigInt) -> Option<BigInt> {
     if n.is_negative() {
         return None;
     }
@@ -769,9 +774,5 @@ fn int_sqrt_exact(n: &BigInt) -> Option<BigInt> {
         }
         x = y;
     }
-    if x.clone() * x.clone() == *n {
-        Some(x)
-    } else {
-        None
-    }
+    Some(x)
 }
