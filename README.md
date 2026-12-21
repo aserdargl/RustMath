@@ -146,7 +146,7 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 
 ### CarbonPlot and downloadable bundles
 
-In this source tree, the optional `carbonplot` feature of `rustmath-plot` uses [CarbonPlot v0.1.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) to prepare 2D charts and 3D scenes. Run `cargo test --locked -p rustmath-plot --features carbonplot` to exercise both paths.
+In this source tree, the optional `carbonplot` feature of `rustmath-plot` uses [CarbonPlot v0.2.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) to prepare 2D charts and 3D scenes. Run `cargo test --locked -p rustmath-plot --features carbonplot` to exercise both paths.
 
 For releases packaged with this workflow, extract the Windows ZIP or Linux tar.gz archive. The extracted directory contains the CLI and a browser demo. Start a local HTTP server from that directory and open the address below. Python only serves the files.
 

@@ -146,7 +146,7 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 
 ### CarbonPlot ve indirilebilir paketler
 
-Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.1.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.
+Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.2.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.
 
 Yeni paketleme akışında Windows ZIP veya Linux tar.gz arşivini açın. Klasördeki `rustmath-cli` ile hesap yapabilir, tarayıcı demosunu aşağıdaki komutla başlatabilirsiniz. Adresi tarayıcıda açın. Python yalnızca yerel dosyaları HTTP üzerinden sunar.
 

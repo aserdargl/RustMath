@@ -2531,7 +2531,17 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
 // ============================================================================
 
 pub fn simplify(expr: &Expr) -> Expr {
-    simplify_in_domain(expr, &crate::AssumptionContext::new())
+    let run = || simplify_in_domain(expr, &crate::AssumptionContext::new());
+    if needs_big_stack(expr) {
+        crate::calculus::big_stack(|| Ok(run())).unwrap_or_else(|_| expr.clone())
+    } else {
+        run()
+    }
+}
+
+/// Rewriting recurses once or more per level, and a Windows main thread has only 1 MiB.
+fn needs_big_stack(expr: &Expr) -> bool {
+    !crate::calculus::on_big_stack_now() && deeper_than(expr, 16)
 }
 
 /// Keep potentially undefined subexpressions unless their domain is established.
@@ -3234,8 +3244,8 @@ fn simplify_add_sub_inner(expr: Expr, domain_ctx: Option<&crate::AssumptionConte
 
 /// Symbolic differentiation `d/d(var)` with automatic simplification.
 pub fn differentiate(expr: &Expr, var: &str) -> Result<Expr, String> {
-    let raw = diff_raw(expr, var)?;
-    Ok(simplify(&raw))
+    let run = || diff_raw(expr, var).map(|raw| simplify(&raw));
+    if needs_big_stack(expr) { crate::calculus::big_stack(run) } else { run() }
 }
 
 fn chain_mul(outer: Expr, du: Expr) -> Expr {

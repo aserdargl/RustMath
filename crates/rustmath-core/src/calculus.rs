@@ -955,14 +955,19 @@ fn on_big_stack<T: Send>(expr: &Expr, var: &str, f: fn(&Expr, &str) -> Result<T,
     big_stack(|| f(expr, var))
 }
 
+thread_local! {
+    static BIG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether deep recursion may run in place; the browser build has no threads.
+pub(crate) fn on_big_stack_now() -> bool {
+    cfg!(target_arch = "wasm32") || BIG.with(|b| b.get())
+}
+
 /// Run a deeply recursive solver on a thread with a large stack (the Windows main thread has
 /// only 1 MiB); nested calls already on such a thread run in place.
 pub(crate) fn big_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
-    thread_local! {
-        static BIG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    // The browser build has no threads.
-    if cfg!(target_arch = "wasm32") || BIG.with(|b| b.get()) {
+    if on_big_stack_now() {
         return f();
     }
     std::thread::scope(|scope| {

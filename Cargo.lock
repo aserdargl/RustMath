@@ -49,8 +49,8 @@ checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
 name = "carbonplot-core"
-version = "0.1.0"
-source = "git+https://github.com/aserdargl/CarbonPlot?tag=v0.1.0#c9d18d6e9371fff2428080c8106c5d580c3f7723"
+version = "0.2.0"
+source = "git+https://github.com/aserdargl/CarbonPlot?tag=v0.2.0#b2aca1c9695e67e998e1e6bd49281dc47e160aab"
 dependencies = [
  "rayon",
  "realfft",
