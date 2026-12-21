@@ -75,8 +75,13 @@ pub use symbolic_proof::{conditional_symbolic_proof, SymbolicOperation, Symbolic
 pub mod speech;
 pub mod stats;
 pub mod steps;
+pub mod algebra;
+pub mod series;
 pub mod symbols;
 pub mod tidy;
+pub mod pde;
+pub mod elliptic;
+pub mod transforms_mellin;
 pub mod transforms;
 pub mod units;
 pub mod evaluation_scope;
@@ -93,7 +98,7 @@ pub use bigint::{eval_exact_big_rational, BigInt, BigRational};
 pub use calculus::{
     curl, definite_integrate, definite_integrate_with_error, directional_derivative, divergence,
     gradient, gradient_to_latex, hessian, jacobian, laplacian, laurent_series, partial_derivative,
-    substitute, symbolic_integrate, symbolic_limit, symbolic_limit_exact, symbolic_matrix_to_latex, taylor_series,
+    substitute, substitute_many, symbolic_integrate, symbolic_limit, symbolic_limit_exact, symbolic_matrix_to_latex, taylor_series,
     LimitPoint, LimitResult,
 };
 pub use cas::{

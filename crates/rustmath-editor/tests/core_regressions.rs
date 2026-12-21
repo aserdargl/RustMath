@@ -8,6 +8,25 @@ use rustmath_editor::*;
 use rustmath_plot::*;
 
 #[test]
+fn copy_across_fraction_slots_selects_the_structure_only() {
+    let mut ed = MathEditor::from_latex(r"x+\frac{a}{b}+y");
+    let original = ed.to_latex();
+    let num = Cursor::new(Path::root().with_step(2, SlotId::Num), 0);
+    let den = Cursor::new(Path::root().with_step(2, SlotId::Den), 1);
+    for (start, end) in [
+        (num.clone(), den.clone()),
+        (den.clone(), num.clone()),
+        (Cursor::root(2), den),
+        (num, Cursor::root(3)),
+    ] {
+        ed.set_cursor(start);
+        ed.extend_selection_to(end);
+        assert_eq!(ed.copy_latex(), r"\frac{a}{b}");
+        assert_eq!(ed.to_latex(), original);
+    }
+}
+
+#[test]
 fn smart_fraction_and_script_editing() {
     let mut ed = MathEditor::new();
     for c in ['x', '^', '2', ' ', '/', '2'] {
@@ -458,4 +477,74 @@ fn inline_cas_actions_and_live_evaluation() {
     let num = eval_ed.evaluate_inline().unwrap();
     assert!(num.is_exact());
     assert!(eval_ed.to_latex().contains(r"\frac{1}{2}"));
+}
+
+#[test]
+fn evaluating_a_selection_keeps_the_formula_true() {
+    let select = |source: &str, end: usize| {
+        let mut ed = MathEditor::from_latex(source);
+        ed.selection.anchor = Cursor::root(0);
+        ed.selection.focus = Cursor::root(end);
+        ed
+    };
+    let mut ed = select("1+2+3", 3);
+    assert!(ed.evaluate_inline().is_some());
+    assert_eq!(ed.to_latex().replace(' ', ""), "3+3");
+    assert!(ed.undo());
+
+    let mut ed = select("1+2+3", 5);
+    assert!(ed.evaluate_inline().is_some());
+    assert_eq!(ed.to_latex().replace(' ', ""), "1+2+3=6");
+    // Asking again must not append another relation.
+    assert!(ed.evaluate_inline().is_none());
+
+    let mut ed = select(r"1+2\cdot4", 3);
+    let before = ed.to_latex();
+    assert!(ed.evaluate_inline().is_none());
+    assert_eq!(ed.to_latex(), before);
+}
+
+#[test]
+fn edited_integrals() {
+    let env = [("x".to_owned(),2.), ("y".to_owned(),3.), ("z".to_owned(),4.)].into();
+    for (source, expected) in [(r"\int \square \, dx",2.), (r"\iint \square \, dA",6.), (r"\iiint \square \, dV",24.)] {
+        let mut ed = MathEditor::new();
+        ed.insert_template_latex(source);
+        ed.insert_char('x');
+        let value = |ed: &MathEditor| {
+            let expr = mathlist_to_expr(&parse_auto(&ed.to_latex())).unwrap();
+            eval(&expr,&env).unwrap()
+        };
+        assert_eq!(value(&ed),expected);
+        ed.move_end(false);
+        while ed.root.len()>1 { ed.backspace(); }
+        for ch in "xdx".chars() { ed.insert_char(ch); }
+        assert_eq!(value(&ed),2.);
+        assert!(ed.to_latex().starts_with(r"\int "));
+        for ch in "dy".chars() { ed.insert_char(ch); }
+        assert_eq!(value(&ed),6.);
+        assert!(ed.undo());
+        assert!(ed.redo());
+        assert_eq!(value(&ed),6.);
+    }
+    let mut ed = MathEditor::from_latex(r"\iint \square \, dA");
+    ed.move_end(false);
+    ed.backspace();
+    ed.backspace();
+    for ch in "xdx".chars() { ed.insert_char(ch); }
+    assert_eq!(ed.to_latex(),r"\int xdx");
+    let mut pasted = MathEditor::from_latex(r"\iint \square \, dA");
+    pasted.move_end(false);
+    pasted.move_left(true);
+    pasted.move_left(true);
+    pasted.paste_latex("xdx");
+    assert_eq!(pasted.to_latex(), ed.to_latex());
+    let mut scope = rustmath_core::evaluation_scope::Scope::default();
+    for source in [r"\iint x\,dA",r"\iint dA",r"\int xdx",r"\iiint x\,dV"] {
+        let (_,value,_,error,_) = scope.evaluate(source);
+        assert!(error.is_empty() && !value.is_empty(), "{source}: {error} {value}");
+    }
+    for (source, expected) in [(r"\iint dA",6.), ("∬x dA",6.), (r"\iiint dV",24.)] {
+        assert_eq!(eval(&mathlist_to_expr(&parse_auto(source)).unwrap(),&env).unwrap(), expected);
+    }
 }

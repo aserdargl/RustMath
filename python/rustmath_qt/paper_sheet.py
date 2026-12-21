@@ -411,6 +411,20 @@ class _PaperMathBlock(_PaperBlockBase):
         }
 
 
+class _RangeSpinBox(QDoubleSpinBox):
+    """Plot limit that keeps small values instead of rounding them to two decimals."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setDecimals(15)
+
+    def textFromValue(self, value: float) -> str:
+        text = f"{value:.12f}".rstrip("0").rstrip(".")
+        return self.locale().toString(value, "g", 12) if text in ("0", "-0") and value else text.replace(
+            ".", self.locale().decimalPoint()
+        )
+
+
 class _PaperPlotBlock(_PaperBlockBase):
     changed = pyqtSignal()
     canvasFocused = pyqtSignal(object)
@@ -465,8 +479,8 @@ class _PaperPlotBlock(_PaperBlockBase):
     def _domain_control(self, factory, name, value):
         if factory is not None:
             return factory(self, name, value)
-        control = QDoubleSpinBox(self)
-        control.setRange(-1e6, 1e6)
+        control = _RangeSpinBox(self)
+        control.setRange(-1e12, 1e12)
         control.setValue(float(value))
         control.setAccessibleName(name)
         return control
@@ -568,12 +582,14 @@ class _PaperPlot3DBlock(_PaperBlockBase):
         self.canvas.focused.connect(lambda: self.canvasFocused.emit(self.canvas))
         ctrl.addWidget(self.canvas, 1)
 
-        self.range_spin = QDoubleSpinBox(self)
-        self.range_spin.setRange(0.5, 1000.0)
-        self.range_spin.setValue(max(abs(x_min), abs(x_max), abs(y_min), abs(y_max), 3.14))
+        # The control edits one symmetric range; a loaded document keeps its own until then.
+        self._ranges = (float(x_min), float(x_max), float(y_min), float(y_max))
+        self.range_spin = _RangeSpinBox(self)
+        self.range_spin.setRange(1e-9, 1e9)
+        self.range_spin.setValue(max(map(abs, self._ranges)))
         self.range_spin.setPrefix("±")
         self.range_spin.setFixedWidth(74)
-        self.range_spin.valueChanged.connect(self._on_changed)
+        self.range_spin.valueChanged.connect(self._on_range_edited)
         ctrl.addWidget(self.range_spin)
 
         wire_btn = QPushButton("Tel Kafes", self)
@@ -603,20 +619,20 @@ class _PaperPlot3DBlock(_PaperBlockBase):
         self._plot3d_factory = factory
         self.refresh_plot()
 
+    def _on_range_edited(self, r: float) -> None:
+        self._ranges = (-r, r, -r, r)
+        self._on_changed()
+
     def _on_changed(self) -> None:
         self.refresh_plot()
         self.changed.emit()
 
     def refresh_plot(self) -> dict[str, Any] | None:
         expr = self.canvas.engine.to_latex() or self.canvas.engine.to_datenburg()
-        r = float(self.range_spin.value())
         try:
             raw = rustmath_py.sample_surface_json(
                 expr,
-                -r,
-                r,
-                -r,
-                r,
+                *self._ranges,
                 32,
                 32,
                 self._vars or None,
@@ -645,15 +661,15 @@ class _PaperPlot3DBlock(_PaperBlockBase):
         return data
 
     def to_dict(self) -> dict[str, Any]:
-        r = float(self.range_spin.value())
+        x_min, x_max, y_min, y_max = self._ranges
         return {
             "kind": "plot3d",
             "expr": self.canvas.engine.to_datenburg(),
             "latex": self.canvas.engine.to_latex(),
-            "x_min": -r,
-            "x_max": r,
-            "y_min": -r,
-            "y_max": r,
+            "x_min": x_min,
+            "x_max": x_max,
+            "y_min": y_min,
+            "y_max": y_max,
         }
 
 
@@ -1048,8 +1064,18 @@ class RustMathPaperSheet(QWidget):
         self.documentChanged.emit()
 
     def _replace_blocks(self, data: dict[str, Any]) -> None:
-        for blk in list(self._blocks):
+        """Build the new blocks first, so a broken document leaves the current one in place."""
+        previous = list(self._blocks)
+        try:
+            self._append_blocks(data)
+        except Exception:
+            for blk in [b for b in self._blocks if b not in previous]:
+                self._remove_block(blk)
+            raise
+        for blk in previous:
             self._remove_block(blk)
+
+    def _append_blocks(self, data: dict[str, Any]) -> None:
         for entry in data.get("blocks") or []:
             kind = str(entry.get("kind") or "")
             if kind == "text":

@@ -3,20 +3,22 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 use std::ptr;
 
+mod symbolic;
+
 use rustmath_core::{
-    analyze_mathlist, curl, differentiate, differentiate_steps, divergence, eval, eval_interval,
-    expand, expr_to_latex, factor_expr, find_roots, generate_code, generate_lean4_theorem,
-    gradient, gradient_to_latex, hessian, jacobian, laplacian, laurent_series, mathlist_to_expr,
-    mean, median, normal_cdf, normal_pdf, parse_auto, parse_latex, partial_fractions,
-    simplify_steps, simplify_with_assumptions, solve_equation_steps, solve_inequality_steps,
-    solve_ode_rk45, std_dev, steps_to_lean4_calc, substitute, symbolic_integrate, symbolic_limit,
-    symbolic_matrix_to_latex, taylor_series, to_asciimath, to_clipboard_html_mathml, to_latex,
+    analyze_mathlist, curl, differentiate, divergence, eval, eval_interval,
+    expand, factor_expr, find_roots, generate_code, generate_lean4_theorem,
+    gradient, hessian, jacobian, laplacian, laurent_series, mathlist_to_expr,
+    mean, median, normal_cdf, normal_pdf, parse_auto, partial_fractions,
+    simplify_with_assumptions,
+    solve_ode_rk45, std_dev, symbolic_integrate, symbolic_limit,
+    taylor_series, to_asciimath, to_clipboard_html_mathml, to_latex,
     to_lean4, to_mathml, to_omml, to_typst, variance, Assumption, AssumptionContext,
     DelimiterKind, Expr, Interval, LimitPoint, Matrix, MatrixKind, Node, TargetLang,
 };
 use rustmath_editor::{MathEditor};
 use rustmath_lean::{
-    verify_lean4_code, verify_steps_lean4, warmup_lean4_server, Lean4VerifyResult,
+    verify_lean4_code, warmup_lean4_server, Lean4VerifyResult,
 };
 use rustmath_layout::{
     layout_math, render_pdf, render_png, render_rgba, DefaultMetrics, DrawItem,
@@ -71,7 +73,7 @@ enum CellKind {
 struct MathCell {
     worksheet_id: Option<String>,
     // Original plain-text input and its initial editor representation.
-    origin: Option<(String, String)>,
+    origin: Option<(String, rustmath_core::MathList)>,
     kind: CellKind,
     note_text: String,
     editor: MathEditor,
@@ -80,16 +82,67 @@ struct MathCell {
     lean_result: Option<Lean4VerifyResult>,
 }
 
+fn parse_finite(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+// Text is a readable companion for legacy readers. Only the tree is authoritative.
+fn companion_text(root: &rustmath_core::MathList) -> String {
+    rustmath_core::to_unicode_plain(root).replace('−', "-")
+}
+
+fn editor_from_input(input: &str) -> MathEditor {
+    if input.starts_with('{') && let Ok(tree) = serde_json::from_str(input) {
+        return MathEditor::from_nodes(tree);
+    }
+    MathEditor::from_auto(input)
+}
+
+/// # Safety
+/// The engine must be live, and exclusively borrowed for cut operations.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_math_payload(e: *mut RustMathEngine, row: i32, selection: bool, cut: bool) -> *mut c_char {
+    let engine = unsafe { &mut *e };
+    let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) else { return ptr::null_mut(); };
+    let list = if cut { cell.editor.cut_nodes() } else if selection {
+        cell.editor.copy_nodes()
+    } else { cell.editor.root.clone() };
+    if cut { engine.sync_lean_if_needed(row as usize); }
+    to_c_str(serde_json::json!({
+        "math":list, "text":rustmath_core::to_unicode_plain(&list), "expression":companion_text(&list)
+    }).to_string())
+}
+
+/// # Safety
+/// Engine must be exclusively borrowed and json must be a readable C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_paste_math(e: *mut RustMathEngine, row: i32, json: *const c_char) -> bool {
+    let Ok(list) = serde_json::from_str::<rustmath_core::MathList>(from_c_str(json)) else { return false; };
+    let engine = unsafe { &mut *e };
+    let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) else { return false; };
+    cell.editor.paste_nodes(list);
+    engine.sync_lean_if_needed(row as usize);
+    true
+}
+
 impl MathCell {
     fn source(&self) -> String {
-        let latex = self.editor.to_latex();
         if let Some((source, initial)) = &self.origin
-            && initial == &latex { return source.clone(); }
-        latex
+            && initial == &self.editor.root { return source.clone(); }
+        companion_text(&self.editor.root)
+    }
+
+    fn duplicate_equation(&self) -> Self {
+        let mut copy = Self::equation("");
+        copy.editor.paste_nodes(self.editor.root.clone());
+        copy.editor.clear_history();
+        copy.origin = self.origin.clone();
+        copy.lean_code = generate_lean4_theorem(&copy.editor.root, "rustmath_thm");
+        copy
     }
 
     fn equation(latex: &str) -> Self {
-        let editor = MathEditor::from_latex(latex);
+        let editor = if latex.is_empty() { MathEditor::new() } else { MathEditor::from_latex(latex) };
         let lean_code = generate_lean4_theorem(&editor.root, "rustmath_thm");
         Self {
             worksheet_id: None,
@@ -109,7 +162,7 @@ impl MathCell {
             origin: None,
             kind: CellKind::Note,
             note_text: text.to_string(),
-            editor: MathEditor::from_latex(""),
+            editor: MathEditor::new(),
             lean_code: String::new(),
             lean_custom_edited: false,
             lean_result: None,
@@ -211,6 +264,7 @@ impl CalcSheet {
     fn numeric_vars(&self) -> HashMap<String, f64> {
         self.variables
             .iter()
+            .filter(|(k, _)| rustmath_core::evaluation_scope::check_variable_binding(k).is_ok())
             .filter_map(|(k, v)| match v {
                 VarDef::Numeric(n) => Some((k.clone(), *n)),
                 VarDef::Symbolic(_) => None,
@@ -221,7 +275,9 @@ impl CalcSheet {
     fn symbolic_exprs(&self) -> HashMap<String, Expr> {
         let mut out = HashMap::new();
         for (k, v) in &self.variables {
-            if let VarDef::Symbolic(raw) = v {
+            if let VarDef::Symbolic(raw) = v
+                && rustmath_core::evaluation_scope::check_variable_binding(k).is_ok()
+            {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     let ml = parse_auto(trimmed);
@@ -250,7 +306,7 @@ impl CalcSheet {
             if cell.kind == CellKind::Equation {
                 let source = cell.source();
                 if rustmath_core::evaluation_scope::is_definition(&source) {
-                    scope.evaluate_row(index, &source);
+                    scope.evaluate_editor(index, &source, Some(&cell.editor.root));
                 }
             }
         }
@@ -258,16 +314,13 @@ impl CalcSheet {
     }
 }
 
+/// Replace symbolic definitions, following definitions that use one another. Each pass is
+/// simultaneous, so `a = b, b = a` swaps names instead of merging them.
 fn apply_sym_map(expr: &Expr, sym_map: &HashMap<String, Expr>) -> Expr {
-    if sym_map.is_empty() {
-        return expr.clone();
-    }
+    let bindings: Vec<(&str, &Expr)> = sym_map.iter().map(|(name, value)| (name.as_str(), value)).collect();
     let mut cur = expr.clone();
     for _ in 0..4 {
-        let mut next = cur.clone();
-        for (name, repl) in sym_map {
-            next = substitute(&next, name, repl);
-        }
+        let next = rustmath_core::substitute_many(&cur, &bindings);
         if next == cur {
             break;
         }
@@ -280,7 +333,8 @@ pub struct RustMathEngine {
     sheets: Vec<CalcSheet>,
     active_sheet: usize,
     ot_font: Option<OpenTypeMathFont>,
-    lean_rx: Option<std::sync::mpsc::Receiver<(usize, usize, Lean4VerifyResult)>>,
+    font_revision: u64,
+    lean_rx: Option<std::sync::mpsc::Receiver<(usize, usize, String, Lean4VerifyResult)>>,
     lean_running: Option<(usize, usize)>,
 }
 
@@ -288,6 +342,7 @@ impl RustMathEngine {
     /// Use the same face for rendering and pointer hit testing.
     pub fn set_formula_font(&mut self, font: Option<OpenTypeMathFont>) {
         self.ot_font = font;
+        self.font_revision = self.font_revision.wrapping_add(1);
     }
 
     pub fn formula_font(&self) -> Option<&OpenTypeMathFont> {
@@ -308,6 +363,7 @@ impl RustMathEngine {
             sheets: vec![CalcSheet::demo_sheet(), CalcSheet::lean_sheet()],
             active_sheet: 0,
             ot_font: OpenTypeMathFont::from_embedded_or_system(),
+            font_revision: 0,
             lean_rx: None,
             lean_running: None,
         }
@@ -324,9 +380,13 @@ impl RustMathEngine {
     fn sync_lean_if_needed(&mut self, row: usize) {
         if self.sheet().engine == SheetEngine::Lean4
             && let Some(cell) = self.sheet_mut().cells.get_mut(row)
-                && !cell.lean_custom_edited {
+            {
+                // Hand-written code stays, but its verdict no longer speaks for this formula.
+                cell.lean_result = None;
+                if !cell.lean_custom_edited {
                     cell.refresh_lean_code(row);
                 }
+            }
     }
 }
 
@@ -379,11 +439,12 @@ pub unsafe extern "C" fn rm_drop_studio_engine(engine: *mut RustMathEngine) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_create_formula_engine(source: *const c_char) -> *mut RustMathEngine {
     let mut sheet = CalcSheet::blank(String::new(), SheetEngine::RustCas);
-    sheet.cells[0].editor = MathEditor::from_auto(from_c_str(source));
+    sheet.cells[0].editor = editor_from_input(from_c_str(source));
     Box::into_raw(Box::new(RustMathEngine {
         sheets: vec![sheet],
         active_sheet: 0,
         ot_font: OpenTypeMathFont::from_embedded_or_system(),
+        font_revision: 0,
         lean_rx: None,
         lean_running: None,
     }))
@@ -400,29 +461,12 @@ pub unsafe extern "C" fn rm_row_select_all(e: *mut RustMathEngine, row: i32) {
 
 /// # Safety
 /// The engine must be live and exclusively borrowed for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_row_copy(e: *mut RustMathEngine, row: i32, cut: bool) -> *mut c_char {
-    let engine = unsafe { &mut *e };
-    let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) else {
-        return ptr::null_mut();
-    };
-    if cut {
-        let latex = cell.editor.cut_latex();
-        engine.sync_lean_if_needed(row as usize);
-        to_c_str(latex)
-    } else {
-        to_c_str(cell.editor.copy_latex())
-    }
-}
-
-/// # Safety
-/// The engine must be live and exclusively borrowed for this call.
 /// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_row_paste(e: *mut RustMathEngine, row: i32, text: *const c_char) {
     let engine = unsafe { &mut *e };
     if let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) {
-        cell.editor.paste_latex(&rustmath_core::to_latex(&parse_auto(from_c_str(text))));
+        cell.editor.paste_nodes(parse_auto(from_c_str(text)));
         engine.sync_lean_if_needed(row as usize);
     }
 }
@@ -603,7 +647,7 @@ pub unsafe extern "C" fn rm_duplicate_sheet(e: *mut RustMathEngine, idx: i32) ->
             let mut copy = if c.kind == CellKind::Note {
                 MathCell::note(&c.note_text)
             } else {
-                MathCell::equation(&c.editor.to_latex())
+                c.duplicate_equation()
             };
             copy.lean_code = c.lean_code.clone();
             copy.lean_custom_edited = c.lean_custom_edited;
@@ -732,7 +776,7 @@ pub unsafe extern "C" fn rm_set_row_latex(e: *mut RustMathEngine, row: i32, late
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(r) {
-        cell.editor.root = parse_auto(from_c_str(latex));
+        cell.editor.set_value_auto(from_c_str(latex));
     }
     eng.sync_lean_if_needed(r);
 }
@@ -753,7 +797,8 @@ pub unsafe extern "C" fn rm_add_row_after(
     } else {
         (after_idx as usize + 1).min(len)
     };
-    let mut cell = MathCell::equation(from_c_str(latex));
+    let mut cell = MathCell::equation("");
+    cell.editor = editor_from_input(from_c_str(latex));
     if eng.sheet().engine == SheetEngine::Lean4 {
         cell.refresh_lean_code(pos);
     }
@@ -809,7 +854,7 @@ pub unsafe extern "C" fn rm_duplicate_row(e: *mut RustMathEngine, row: i32) {
     let r = row as usize;
     if let Some(cell) = eng.sheet().cells.get(r) {
         let cloned = match cell.kind {
-            CellKind::Equation => MathCell::equation(&cell.editor.to_latex()),
+            CellKind::Equation => cell.duplicate_equation(),
             CellKind::Note => MathCell::note(&cell.note_text),
         };
         let pos = r + 1;
@@ -964,21 +1009,44 @@ fn render_canvas(
 }
 
 /// # Safety
-/// Non-null string inputs must remain readable and NUL-terminated for the call.
+/// The argument must be a readable NUL-terminated serialized RustMath list.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_render_latex_tile(
-    latex: *const c_char,
-    font_px: f32,
-    max_w: f32,
-    max_h: f32,
-    scale: f32,
-    dark: i32,
+pub unsafe extern "C" fn rm_render_math_tile(
+    json: *const c_char, font_px: f32, max_w: f32, max_h: f32, scale: f32, dark: i32,
 ) -> RmImage {
-    let ltx = from_c_str(latex);
-    let ast = parse_latex(ltx);
+    let Ok(ast) = serde_json::from_str::<rustmath_core::MathList>(from_c_str(json)) else {
+        return RmImage::empty();
+    };
+    if ast.is_empty() { return RmImage::empty(); }
+    render_tile(ast, font_px, max_w, max_h, scale, dark)
+}
+
+fn render_tile(ast: rustmath_core::MathList, font_px: f32, max_w: f32, max_h: f32, scale: f32, dark: i32) -> RmImage {
     let ot = OpenTypeMathFont::from_embedded_or_system();
+    render_font_tile(ast, ot.as_ref(), font_px, max_w, max_h, scale, dark)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rm_formula_font_revision(engine: *const RustMathEngine) -> u64 {
+    unsafe { (*engine).font_revision }
+}
+
+// Use the same parser as insertion and the font of the current paper.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rm_render_input_name(
+    engine: *const RustMathEngine, name: *const c_char, font_px: f32,
+    max_w: f32, max_h: f32, scale: f32, dark: i32,
+) -> RmImage {
+    let engine = unsafe { &*engine };
+    render_font_tile(parse_auto(from_c_str(name)), engine.formula_font(), font_px, max_w, max_h, scale, dark)
+}
+
+fn render_font_tile(
+    ast: rustmath_core::MathList, ot: Option<&OpenTypeMathFont>, font_px: f32,
+    max_w: f32, max_h: f32, scale: f32, dark: i32,
+) -> RmImage {
     let mut size = font_px;
-    let mut layout = if let Some(ref f) = ot {
+    let mut layout = if let Some(f) = ot {
         layout_math(&ast, f, size, None, false)
     } else {
         layout_math(&ast, &DefaultMetrics, size, None, false)
@@ -992,7 +1060,7 @@ pub unsafe extern "C" fn rm_render_latex_tile(
     let fit = sx.min(sy);
     if fit < 0.98 {
         size = (size * fit * 0.98).clamp(8.0, font_px);
-        layout = if let Some(ref f) = ot {
+        layout = if let Some(f) = ot {
             layout_math(&ast, f, size, None, false)
         } else {
             layout_math(&ast, &DefaultMetrics, size, None, false)
@@ -1002,7 +1070,7 @@ pub unsafe extern "C" fn rm_render_latex_tile(
     let fg_hex = if dark != 0 { "#f1f5f9" } else { "#102a43" };
     let pad = 1.0_f32;
     let render_scale = scale.clamp(1.0, 4.0);
-    match render_rgba(&layout, ot.as_ref(), fg_hex, None, pad, render_scale) {
+    match render_rgba(&layout, ot, fg_hex, None, pad, render_scale) {
         Ok((px_w, px_h, rgba)) => {
             let mut rgba = rgba.into_boxed_slice();
             let len = rgba.len();
@@ -1150,6 +1218,22 @@ pub unsafe extern "C" fn rm_insert_tool(
     if let Some(cell) = eng.sheet_mut().cells.get_mut(active) {
         match tool_kind {
             0 => cell.editor.insert_template_latex(arg_s),
+            6 => {
+                if let Ok(nodes) = serde_json::from_str(arg_s) {
+                    cell.editor.insert_template_nodes(nodes);
+                }
+            }
+            7 => {
+                if let Ok([base, sub]) = serde_json::from_str::<[String; 2]>(arg_s) {
+                    let slot = |s: &str| if s.is_empty() {
+                        rustmath_core::MathList::single(Node::Placeholder)
+                    } else { parse_auto(s) };
+                    cell.editor.insert_template_nodes(rustmath_core::MathList::single(Node::Script {
+                        base: slot(&base), sub: Some(slot(&sub)), sup: None,
+                    }));
+                }
+            }
+            8 => cell.editor.insert_template_nodes(parse_auto(arg_s)),
             1 => {
                 let _ = cell.editor.insert_command(arg_s);
             }
@@ -1288,19 +1372,32 @@ pub unsafe extern "C" fn rm_row_eval_badge(
 }
 
 fn badge_for(cell: &MathCell, index: usize, scope: &mut rustmath_core::evaluation_scope::Scope) -> (String, i32, String) {
-    let (_, value, latex, error, assignment) = scope.evaluate_row(index, &cell.source());
+    let source = cell.source();
+    let (value, mut math, error, assignment) = scope.evaluate_editor(index, &source, Some(&cell.editor.root));
     if !error.is_empty() {
+        if let Some(label) = rustmath_core::evaluation_scope::answer_warning(
+            scope, &source, || Some(cell.editor.root.clone()), &error,
+        ) {
+            return (format!("= {label}"), 2, math_json(literal(&format!("={label}"))));
+        }
         let report = analyze_mathlist(&cell.editor.root, &scope.numeric);
         if let Some(det) = report.matrix_determinant {
             let text = format!("det = {}", format_result(det));
-            return (text.clone(), 0, text);
+            return (text, 0, String::new());
         }
         return (error, 2, String::new());
     }
     let symbolic = !assignment && value.chars().any(char::is_alphabetic);
+    if !math.is_empty() {
+        let mut prefix = if assignment {
+            value.split_once(" = ").map(|(lhs,_)| parse_auto(lhs)).unwrap_or_default()
+        } else { rustmath_core::MathList::new() };
+        prefix.push(Node::char_symbol('='));
+        prefix.nodes.append(&mut math.nodes);
+        math = prefix;
+    }
     let text = if assignment || value.is_empty() { value } else { format!("= {value}") };
-    let latex = if assignment || latex.is_empty() { latex } else { format!("= {latex}") };
-    (text, i32::from(symbolic), latex)
+    (text, i32::from(symbolic), serde_json::to_string(&math).unwrap_or_default())
 }
 
 /// One pass through all dependencies for each Notebook refresh.
@@ -1316,9 +1413,9 @@ pub unsafe extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_cha
             rows.push(serde_json::Value::Null);
             continue;
         }
-        let (value, status, latex) = badge_for(cell,i,&mut scope);
+        let (value, status, math) = badge_for(cell,i,&mut scope);
         rows.push(serde_json::json!({
-            "value":value, "status":status, "latex":latex,
+            "value":value, "status":status, "math":math,
             "approximate":scope.approximate.map(rustmath_core::evaluation_scope::format_f64)
         }));
     }
@@ -1383,8 +1480,12 @@ pub unsafe extern "C" fn rm_var_symbolic_expr(e: *const RustMathEngine, name: *c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_var_set_numeric(e: *mut RustMathEngine, name: *const c_char, val: f64) {
     let eng = unsafe { &mut *e };
-    let k = from_c_str(name).to_string();
-    if !k.is_empty() {
+    // JSON has no infinity or NaN, so such a value could not be saved.
+    if !val.is_finite() {
+        return;
+    }
+    let k = from_c_str(name).trim().to_string();
+    if !k.is_empty() && rustmath_core::evaluation_scope::check_variable_binding(&k).is_ok() {
         eng.sheet_mut().variables.insert(k, VarDef::Numeric(val));
     }
 }
@@ -1399,8 +1500,8 @@ pub unsafe extern "C" fn rm_var_set_symbolic(
     expr: *const c_char,
 ) {
     let eng = unsafe { &mut *e };
-    let k = from_c_str(name).to_string();
-    if !k.is_empty() {
+    let k = from_c_str(name).trim().to_string();
+    if !k.is_empty() && rustmath_core::evaluation_scope::check_variable_binding(&k).is_ok() {
         eng.sheet_mut()
             .variables
             .insert(k, VarDef::Symbolic(from_c_str(expr).to_string()));
@@ -1416,7 +1517,7 @@ pub unsafe extern "C" fn rm_var_toggle_mode(e: *mut RustMathEngine, name: *const
     if let Some(cur) = eng.sheet_mut().variables.get_mut(from_c_str(name)) {
         *cur = match cur {
             VarDef::Numeric(_) => VarDef::Symbolic(String::new()),
-            VarDef::Symbolic(s) => VarDef::Numeric(s.trim().parse::<f64>().unwrap_or(1.0)),
+            VarDef::Symbolic(s) => VarDef::Numeric(parse_finite(s).unwrap_or(1.0)),
         };
     }
 }
@@ -1434,12 +1535,12 @@ pub unsafe extern "C" fn rm_var_add(
     let eng = unsafe { &mut *e };
     let k = from_c_str(name).trim().to_string();
     let raw = from_c_str(value_or_expr).trim().to_string();
-    if k.is_empty() {
+    if k.is_empty() || rustmath_core::evaluation_scope::check_variable_binding(&k).is_err() {
         return;
     }
     let def = if is_sym != 0 || raw.is_empty() {
         VarDef::Symbolic(raw)
-    } else if let Ok(num) = raw.parse::<f64>() {
+    } else if let Some(num) = parse_finite(&raw) {
         VarDef::Numeric(num)
     } else {
         VarDef::Symbolic(raw)
@@ -1468,7 +1569,7 @@ pub unsafe extern "C" fn rm_insert_var_name(e: *mut RustMathEngine, name: *const
     let idx = eng.sheet().active_cell;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(idx)
         && cell.kind == CellKind::Equation {
-            cell.editor.paste_latex(from_c_str(name));
+            cell.editor.paste_nodes(parse_auto(from_c_str(name)));
         }
     eng.sync_lean_if_needed(idx);
 }
@@ -1486,7 +1587,7 @@ pub unsafe extern "C" fn rm_row_dependencies(e: *const RustMathEngine, row: i32)
     let mut scope = sheet.scope_before(idx);
     if let Some(cell) = sheet.cells.get(idx)
         && cell.kind == CellKind::Equation {
-            scope.evaluate_row(idx, &cell.source());
+            scope.evaluate_editor(idx, &cell.source(), Some(&cell.editor.root));
         }
     let deps = scope.dependencies.get(&idx).cloned().unwrap_or_default();
     to_c_str(serde_json::Value::Array(deps.into_iter().map(Into::into).collect()).to_string())
@@ -1496,24 +1597,71 @@ pub unsafe extern "C" fn rm_row_dependencies(e: *const RustMathEngine, row: i32)
 /// The engine must be live and exclusively borrowed for this call.
 /// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_run_cas(
+pub unsafe extern "C" fn rm_cas_math(
     e: *mut RustMathEngine,
     op_id: i32,
-    out_latex: *mut *mut c_char,
+    out_math: *mut *mut c_char,
     out_steps: *mut *mut c_char,
 ) -> *mut c_char {
     unsafe {
-        rm_run_cas_with_options(
+        rm_cas_math_with_options(
             e,
             op_id,
             ptr::null(),
             ptr::null(),
             5,
             0,
-            out_latex,
+            out_math,
             out_steps,
         )
     }
+}
+
+use rustmath_core::{MathList,expr_to_mathlist,steps::{solve_math, derivative_math, inequality_math, simplify_math, MathSolution}};
+
+/// # Safety
+/// The input must be a readable NUL-terminated serialized MathList.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_math_text(json: *const c_char) -> *mut c_char {
+    to_c_str(serde_json::from_str::<MathList>(from_c_str(json))
+        .map(|tree|companion_text(&tree)).unwrap_or_default())
+}
+
+fn encode_output(output: String) -> String {
+    if output.is_empty() || output.starts_with('{') { output } else { math_json(literal(&output)) }
+}
+
+fn math_json(list: MathList) -> String {
+    serde_json::to_string(&list).unwrap_or_default()
+}
+fn literal(s: &str) -> MathList {
+    MathList::from_nodes(s.chars().map(Node::char_symbol).collect())
+}
+fn matrix_node(m: &Matrix) -> Node {
+    Node::Matrix {kind:MatrixKind::Bracket,rows:m.data.iter().map(|row|
+        row.iter().map(|n|literal(&format_result(*n))).collect()).collect()}
+}
+fn matrix_pair(a:&str, left:&Matrix, b:&str, right:&Matrix)->String {
+    let mut list=literal(a);
+    list.push(matrix_node(left));
+    list.nodes.extend(literal(b).nodes);
+    list.push(matrix_node(right));
+    math_json(list)
+}
+fn symbolic_matrix(rows:&[Vec<Expr>])->String {
+    math_json(MathList::single(Node::Matrix{kind:MatrixKind::Bracket,
+        rows:rows.iter().map(|r|r.iter().map(expr_to_mathlist).collect()).collect()}))
+}
+fn expr_json(expr:&Expr)->String { math_json(expr_to_mathlist(expr)) }
+fn step_output(result:Result<MathSolution,String>)->(String,String,String) {
+    match result {
+        Ok(sol)=>{ let details=sol.description(); (sol.title,math_json(sol.answer),details) }
+        Err(err)=>(err,String::new(),String::new())
+    }
+}
+fn lean_calc(sol:&MathSolution, name:&str)->String {
+    let rows=sol.steps.iter().map(|(_,tree)|tree.clone()).collect::<Vec<_>>();
+    rustmath_core::lean4::mathlists_to_lean4_calc(&rows,name)
 }
 
 fn parse_limit_point_spec(spec: &str) -> LimitPoint {
@@ -1549,14 +1697,14 @@ fn parse_limit_point_spec(spec: &str) -> LimitPoint {
 /// Non-null string inputs must remain readable and NUL-terminated for the call.
 /// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_run_cas_with_options(
+pub unsafe extern "C" fn rm_cas_math_with_options(
     e: *mut RustMathEngine,
     op_id: i32,
     var_name: *const c_char,
     point_spec: *const c_char,
     taylor_order: i32,
     assumption_mode: i32,
-    out_latex: *mut *mut c_char,
+    out_math: *mut *mut c_char,
     out_steps: *mut *mut c_char,
 ) -> *mut c_char {
     let eng = unsafe { &*e };
@@ -1639,7 +1787,7 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
             }
         };
 
-        let (title, ltx, steps_str): (String, String, String) = match op_id {
+        let (title, output, steps_str): (String, String, String) = match op_id {
             18 => match extract_matrix() {
                 Some(mat) => {
                     let info = mat.analyze();
@@ -1656,15 +1804,11 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                         let eigs: Vec<String> = info
                             .eigenvalues
                             .iter()
-                            .map(|c| c.format_latex())
+                            .map(|c| c.format_cartesian())
                             .collect();
                         lines.push(format!("Özdeğerler: {}", eigs.join(", ")));
                     }
-                    let ltx = info
-                        .inverse
-                        .as_ref()
-                        .map(Matrix::to_latex)
-                        .unwrap_or_else(|| info.rref.to_latex());
+                    let ltx = math_json(MathList::single(matrix_node(info.inverse.as_ref().unwrap_or(&info.rref))));
                     let title: String = if info.inverse.is_some() {
                         "Matris Analizi (Ters A⁻¹)".into()
                     } else {
@@ -1683,7 +1827,7 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                         _ => vec![var_pool[0], var_pool[1], var_pool[2]],
                     };
                     match jacobian(&funcs, &vars_slice) {
-                        Ok(j) => ("Jacobian J(f)".into(), symbolic_matrix_to_latex(&j), String::new()),
+                        Ok(j) => ("Jacobian J(f)".into(), symbolic_matrix(&j), String::new()),
                         Err(e) => (e, String::new(), String::new()),
                     }
                 }
@@ -1692,19 +1836,12 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
             22 => match extract_vec_exprs() {
                 Ok(field) if field.len() == 3 => {
                     let vars = ["x", "y", "z"];
-                    let div_s = divergence(&field, &vars)
-                        .map(|d| format!("\\nabla\\cdot F = {}", expr_to_latex(&d)))
-                        .unwrap_or_default();
-                    let curl_s = curl(&field, &vars)
-                        .map(|c| {
-                            format!(
-                                "\\nabla\\times F = \\begin{{bmatrix}} {} \\\\ {} \\\\ {} \\end{{bmatrix}}",
-                                expr_to_latex(&c[0]),
-                                expr_to_latex(&c[1]),
-                                expr_to_latex(&c[2])
-                            )
-                        })
-                        .unwrap_or_default();
+                    let div_s = divergence(&field,&vars).map(|d|format!("∇·F = {}",companion_text(&expr_to_mathlist(&d)))).unwrap_or_default();
+                    let curl_s = curl(&field,&vars).map(|c| {
+                        let mut list=literal("∇×F=");
+                        list.push(Node::Matrix{kind:MatrixKind::Bracket,rows:c.iter().map(|e|vec![expr_to_mathlist(e)]).collect()});
+                        math_json(list)
+                    }).unwrap_or_default();
                     ("Vektör Analizi (Div & Curl)".into(), curl_s, div_s)
                 }
                 Ok(_) => ("Div/Curl için 3 bileşenli alan girin [Fx, Fy, Fz]".into(), String::new(), String::new()),
@@ -1715,12 +1852,12 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                     let mut lines = Vec::new();
                     let mut primary_ltx = String::new();
                     if let Ok((q, r)) = mat.qr() {
-                        primary_ltx = format!("Q = {},\\; R = {}", q.to_latex(), r.to_latex());
+                        primary_ltx = matrix_pair("Q=",&q,", R=",&r);
                         lines.push("QR: A = Q·R hesaplandı".into());
                     }
                     if let Ok((l, u, perm)) = mat.lu() {
                         if primary_ltx.is_empty() {
-                            primary_ltx = format!("L = {},\\; U = {}", l.to_latex(), u.to_latex());
+                            primary_ltx = matrix_pair("L=",&l,", U=",&u);
                         }
                         lines.push(format!("LU permütasyon: {:?}", perm));
                     }
@@ -1755,7 +1892,7 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                     let sd = std_dev(&flat, true).unwrap_or(0.0);
                     (
                         format!("Tanımlayıcı İstatistik (n = {})", flat.len()),
-                        format!("\\mu = {},\\; \\text{{Med}} = {},\\; \\sigma = {}",
+                        format!("μ = {}, Med = {}, σ = {}",
                             format_result(m), format_result(med), format_result(sd)),
                         format!("Ortalama = {} | Medyan = {} | Varyans = {} | Std. Sapma = {}",
                             format_result(m), format_result(med), format_result(var), format_result(sd)),
@@ -1768,7 +1905,7 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                             let ncdf = normal_cdf(v, 0.0, 1.0);
                             (
                                 format!("Standart Normal Dağılım (z = {})", format_result(v)),
-                                format!("\\phi(z) = {},\\; \\Phi(z) = {}", format_result(npdf), format_result(ncdf)),
+                                format!("φ(z) = {}, Φ(z) = {}", format_result(npdf), format_result(ncdf)),
                                 format!("PDF = {} | CDF = {} | 1 - CDF = {}",
                                     format_result(npdf), format_result(ncdf), format_result(1.0 - ncdf)),
                             )
@@ -1782,8 +1919,8 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
             }
             _ => unreachable!(),
         };
-        if !out_latex.is_null() {
-            unsafe { *out_latex = to_c_str(ltx) };
+        if !out_math.is_null() {
+            unsafe { *out_math = to_c_str(encode_output(output)) };
         }
         if !out_steps.is_null() {
             unsafe { *out_steps = to_c_str(steps_str) };
@@ -1791,111 +1928,69 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
         return to_c_str(title);
     }
 
-    let rep = analyze_mathlist(&cell.editor.root, &num_vars);
-    let Some(raw_ex) = rep.expr.as_ref() else {
-        return to_c_str("Sembolik ifade çözümlenemedi");
-    };
-    let mut expr = apply_sym_map(raw_ex, &scope.symbolic);
-    if !scope.functions.is_empty() {
-        let eval_src = cell.source();
-        let rhs_src = rustmath_core::evaluation_scope::split_assignment(&eval_src)
-            .map_or(eval_src.as_str(), |(_, r)| r);
-        let aliases: Vec<String> = num_vars
-            .keys()
-            .chain(scope.symbolic.keys())
-            .chain(scope.functions.keys())
-            .cloned()
-            .collect();
-        if let Ok(ex) = rustmath_core::evaluation_scope::expression_for_evaluation(rhs_src, &aliases) {
-            let mut cur = ex;
-            for _ in 0..4 {
-                let mut next = cur.clone();
-                for (fname, (params, body)) in &scope.functions {
-                    if params.len() == 1
-                        && let Expr::Call(c, a) = &next
-                            && c == fname {
-                                next = substitute(body, &params[0], a);
-                            }
-                }
-                if next == cur {
-                    break;
-                }
-                cur = next;
-            }
-            expr = apply_sym_map(&cur, &scope.symbolic);
+    if symbolic::handles(op_id) {
+        let expr = scope.editor_expression(&cell.editor.root).ok().map(|raw| apply_sym_map(&raw, &scope.symbolic));
+        let source = to_latex(&cell.editor.root);
+        let (title, output, steps) = match symbolic::run(op_id, &source, expr.as_ref(), &num_vars, target_var, center_val, order) {
+            Ok((title, latex, steps)) => (title, math_json(parse_auto(&latex)), steps),
+            Err(err) => (err, String::new(), String::new()),
+        };
+        if !out_math.is_null() {
+            unsafe { *out_math = to_c_str(output) };
         }
+        if !out_steps.is_null() {
+            unsafe { *out_steps = to_c_str(steps) };
+        }
+        return to_c_str(title);
     }
 
-    let (title, ltx, steps_str): (String, String, String) = match op_id {
+    let Ok(raw) = scope.editor_expression(&cell.editor.root) else {
+        return to_c_str("Sembolik ifade çözümlenemedi");
+    };
+    let expr = apply_sym_map(&raw, &scope.symbolic);
+
+    let (title, output, steps_str): (String, String, String) = match op_id {
         0 => (
             "Sadeleştirme".into(),
-            expr_to_latex(&simplify_with_assumptions(&expr, &assumptions)),
+            expr_json(&simplify_with_assumptions(&expr, &assumptions)),
             String::new(),
         ),
         1 => match differentiate(&expr, target_var) {
-            Ok(d) => (format!("Türev (d/d{target_var})"), expr_to_latex(&d), String::new()),
+            Ok(d) => (format!("Türev (d/d{target_var})"), expr_json(&d), String::new()),
             Err(err) => (err, String::new(), String::new()),
         },
         2 => match symbolic_integrate(&expr, target_var) {
             Ok(a) => (
                 format!("İntegral (∫ d{target_var})"),
-                format!("{} + C", expr_to_latex(&a)),
+                { let mut nodes=expr_to_mathlist(&a); nodes.nodes.extend(literal("+C").nodes); math_json(nodes) },
                 String::new(),
             ),
             Err(err) => (err, String::new(), String::new()),
         },
-        3 => match solve_equation_steps(&expr, target_var) {
-            Ok(sol) => {
-                let st = sol
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| format!("{}. {} → {}", i + 1, s.explanation, s.latex))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (sol.title, sol.result_latex, st)
-            }
-            Err(err) => (err, String::new(), String::new()),
-        },
+        3 => step_output(solve_math(&expr,target_var)),
         4 => {
             let lim = symbolic_limit(&expr, target_var, lim_point);
             let label = if point_str.is_empty() { "0" } else { point_str };
-            (format!("lim ({target_var} → {label})"), lim.to_latex(), String::new())
+            (format!("lim ({target_var} → {label})"), math_json(match lim {
+                rustmath_core::LimitResult::Finite(n)=>literal(&format_result(n)),
+                rustmath_core::LimitResult::Symbolic(e)=>expr_to_mathlist(&e),
+                rustmath_core::LimitResult::PosInfinity=>literal("∞"),
+                rustmath_core::LimitResult::NegInfinity=>literal("-∞"),
+                rustmath_core::LimitResult::Undefined(msg)=>literal(&msg),
+            }), String::new())
         }
         5 => match taylor_series(&expr, target_var, center_val, order) {
             Ok(t) => (
                 format!("Taylor ({target_var}={}, n={})", format_result(center_val), order),
-                expr_to_latex(&t),
+                expr_json(&t),
                 String::new(),
             ),
             Err(err) => (err, String::new(), String::new()),
         },
-        6 => match differentiate_steps(&expr, target_var) {
-            Ok(sol) => {
-                let st = sol
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| format!("{}. {} → {}", i + 1, s.explanation, s.latex))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (sol.title, sol.result_latex, st)
-            }
-            Err(err) => (err, String::new(), String::new()),
-        },
-        7 => {
-            let sol = simplify_steps(&expr);
-            let st = sol
-                .steps
-                .iter()
-                .enumerate()
-                .map(|(i, s)| format!("{}. {} → {}", i + 1, s.explanation, s.latex))
-                .collect::<Vec<_>>()
-                .join("\n");
-            (sol.title, sol.result_latex, st)
-        }
+        6 => step_output(derivative_math(&expr,target_var)),
+        7 => step_output(Ok(simplify_math(&expr))),
         8 => match gradient(&expr, &["x", "y", "z"]) {
-            Ok(g) => ("Gradyan ∇f".into(), gradient_to_latex(&g), String::new()),
+            Ok(g) => ("Gradyan ∇f".into(), symbolic_matrix(&[g]), String::new()),
             Err(err) => (err, String::new(), String::new()),
         },
         9 => {
@@ -1908,17 +2003,17 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                     .map(|r| format_result(*r))
                     .collect::<Vec<_>>()
                     .join(", ");
-                ("Kökler".into(), format!("{target_var} \\approx {s}"), String::new())
+                ("Kökler".into(), format!("{target_var} ≈ {s}"), String::new())
             }
         }
         10 => (
             "Çarpanlara Ayır".into(),
-            expr_to_latex(&factor_expr(&expr)),
+            expr_json(&rustmath_core::algebra::factor_full(&expr).unwrap_or_else(|| factor_expr(&expr))),
             String::new(),
         ),
-        11 => ("Genişlet".into(), expr_to_latex(&expand(&expr)), String::new()),
+        11 => ("Genişlet".into(), expr_json(&expand(&expr)), String::new()),
         12 => match partial_fractions(&expr, target_var) {
-            Some(pf) => ("Kısmi Kesirler".into(), expr_to_latex(&pf), String::new()),
+            Some(pf) => ("Kısmi Kesirler".into(), expr_json(&pf), String::new()),
             None => (
                 "Rasyonel ifade kısmi kesirlere ayrılamadı".into(),
                 String::new(),
@@ -1926,8 +2021,9 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
             ),
         },
         13 => {
-            let sol = simplify_steps(&expr);
-            let (lean_code, res) = verify_steps_lean4(&sol.steps, "rustmath_steps");
+            let sol = simplify_math(&expr);
+            let lean_code=lean_calc(&sol,"rustmath_steps");
+            let res=verify_lean4_code(&lean_code);
             let badge = if !res.available {
                 "Lean 4 kurulu değil (calc kanıtı üretildi)"
             } else if res.verified {
@@ -1937,37 +2033,25 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
             };
             (
                 badge.into(),
-                sol.result_latex,
+                math_json(sol.answer),
                 format!("{}\n\n--- Lean 4 calc ---\n{}", res.raw_output, lean_code),
             )
         }
-        14 => match solve_inequality_steps(&expr, target_var) {
-            Ok(sol) => {
-                let st = sol
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| format!("{}. {} → {}", i + 1, s.explanation, s.latex))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (sol.title, sol.result_latex, st)
-            }
-            Err(err) => (err, String::new(), String::new()),
-        },
+        14 => step_output(inequality_math(&expr,target_var)),
         15 => match laurent_series(&expr, target_var, center_val, order as i32) {
             Ok(l) => (
                 format!("Laurent ({target_var}={}, n={})", format_result(center_val), order),
-                expr_to_latex(&l),
+                expr_json(&l),
                 String::new(),
             ),
             Err(err) => (err, String::new(), String::new()),
         },
         16 => match hessian(&expr, &["x", "y"]) {
-            Ok(h) => ("Hessian H(f)".into(), symbolic_matrix_to_latex(&h), String::new()),
+            Ok(h) => ("Hessian H(f)".into(), symbolic_matrix(&h), String::new()),
             Err(err) => (err, String::new(), String::new()),
         },
         17 => match laplacian(&expr, &["x", "y", "z"]) {
-            Ok(l) => ("Laplasyen ∇²f".into(), expr_to_latex(&l), String::new()),
+            Ok(l) => ("Laplasyen ∇²f".into(), expr_json(&l), String::new()),
             Err(err) => (err, String::new(), String::new()),
         },
         19 => {
@@ -2010,7 +2094,7 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
                     let final_y = sol.ys.last().and_then(|v| v.first()).copied().unwrap_or(0.0);
                     (
                         format!("ODE RK45 (y({})={})", format_result(x0), format_result(y0)),
-                        format!("y({}) \\approx {}", format_result(x_end), format_result(final_y)),
+                        format!("y({}) ≈ {}", format_result(x_end), format_result(final_y)),
                         preview.join("   |   "),
                     )
                 }
@@ -2040,8 +2124,8 @@ pub unsafe extern "C" fn rm_run_cas_with_options(
         _ => (String::new(), String::new(), String::new()),
     };
 
-    if !out_latex.is_null() {
-        unsafe { *out_latex = to_c_str(ltx) };
+    if !out_math.is_null() {
+        unsafe { *out_math = to_c_str(encode_output(output)) };
     }
     if !out_steps.is_null() {
         unsafe { *out_steps = to_c_str(steps_str) };
@@ -2102,7 +2186,11 @@ pub unsafe extern "C" fn rm_row_lean_code(e: *const RustMathEngine, row: i32) ->
 pub unsafe extern "C" fn rm_set_row_lean_code(e: *mut RustMathEngine, row: i32, code: *const c_char) {
     let eng = unsafe { &mut *e };
     if let Some(cell) = eng.sheet_mut().cells.get_mut(row as usize) {
-        cell.lean_code = from_c_str(code).to_string();
+        let code = from_c_str(code);
+        if cell.lean_code != code {
+            cell.lean_result = None;
+        }
+        cell.lean_code = code.to_string();
         cell.lean_custom_edited = true;
     }
 }
@@ -2130,8 +2218,8 @@ pub unsafe extern "C" fn rm_row_lean_steps_calc(e: *mut RustMathEngine, row: i32
     };
     let rep = analyze_mathlist(&cell.editor.root, &num_vars);
     if let Some(ex) = rep.expr.as_ref() {
-        let sol = solve_equation_steps(ex, "x").unwrap_or_else(|_| simplify_steps(ex));
-        let calc = steps_to_lean4_calc(&sol.steps, &format!("eq_{}_calc", r + 1));
+        let sol = simplify_math(ex);
+        let calc = lean_calc(&sol, &format!("eq_{}_calc", r + 1));
         if !calc.is_empty()
             && let Some(cell_mut) = eng.sheet_mut().cells.get_mut(r) {
                 cell_mut.lean_code = calc;
@@ -2163,31 +2251,6 @@ fn format_lean_result_msg(res: &Lean4VerifyResult) -> (i32, String) {
     (status, msg)
 }
 
-/// # Safety
-/// The engine must be live and exclusively borrowed for this call.
-/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_verify_row_lean(
-    e: *mut RustMathEngine,
-    row: i32,
-    out_status: *mut i32,
-) -> *mut c_char {
-    let eng = unsafe { &mut *e };
-    let r = row as usize;
-    let Some(code) = eng.sheet().cells.get(r).map(|c| c.lean_code.clone()) else {
-        return to_c_str("");
-    };
-    let res = verify_lean4_code(&code);
-    let (status, msg) = format_lean_result_msg(&res);
-    if let Some(cell) = eng.sheet_mut().cells.get_mut(r) {
-        cell.lean_result = Some(res);
-    }
-    if !out_status.is_null() {
-        unsafe { *out_status = status };
-    }
-    to_c_str(msg)
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn rm_warmup_lean_server() {
     static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -2216,7 +2279,7 @@ pub unsafe extern "C" fn rm_start_lean_verify(e: *mut RustMathEngine, row: i32) 
     eng.lean_running = Some((s_idx, r_idx));
     std::thread::spawn(move || {
         let res = verify_lean4_code(&code);
-        let _ = tx.send((s_idx, r_idx, res));
+        let _ = tx.send((s_idx, r_idx, code, res));
     });
     1
 }
@@ -2244,14 +2307,24 @@ pub unsafe extern "C" fn rm_poll_lean_verify(
         return ptr::null_mut();
     };
     match rx.try_recv() {
-        Ok((s_idx, r_idx, res)) => {
+        Ok((s_idx, mut r_idx, code, res)) => {
             eng.lean_rx = None;
             eng.lean_running = None;
-            let (status, msg) = format_lean_result_msg(&res);
-            if let Some(sheet) = eng.sheets.get_mut(s_idx)
-                && let Some(cell) = sheet.cells.get_mut(r_idx) {
-                    cell.lean_result = Some(res);
-                }
+            let (mut status, mut msg) = format_lean_result_msg(&res);
+            // Rows may have moved or changed while Lean ran; the verdict belongs to the code.
+            let cells = eng.sheets.get_mut(s_idx).map(|sheet| &mut sheet.cells);
+            let target = cells.and_then(|cells| {
+                let same = |cell: &MathCell| cell.lean_code == code;
+                let row = if cells.get(r_idx).is_some_and(same) { Some(r_idx) } else { cells.iter().position(same) };
+                row.map(|row| (row, &mut cells[row]))
+            });
+            if let Some((row, cell)) = target {
+                r_idx = row;
+                cell.lean_result = Some(res);
+            } else {
+                status = 0;
+                msg = "Kod doğrulama sırasında değişti; yeniden doğrulayın.".into();
+            }
             if !out_sheet.is_null() {
                 unsafe { *out_sheet = s_idx as i32 };
             }
@@ -2348,7 +2421,7 @@ pub unsafe extern "C" fn rm_render_export(
     let Some(cell) = sheet.cells.get(sheet.active_cell) else {
         return to_c_str("Hücre yok");
     };
-    if cell.kind != CellKind::Equation || cell.editor.to_latex().trim().is_empty() {
+    if cell.kind != CellKind::Equation || cell.editor.root.is_empty() {
         return to_c_str("Dışa aktarmak için bir denklem seçin.");
     }
     let lo = match eng.formula_font() {
@@ -2392,20 +2465,7 @@ fn plot_expression_for_cell(
     let Ok(mut expr) = rustmath_core::evaluation_scope::expression_for_evaluation(rhs, &aliases) else {
         return rhs.to_string();
     };
-    for _ in 0..4 {
-        let mut next = expr.clone();
-        for (fname, (params, body)) in &scope.functions {
-            if params.len() == 1
-                && let Expr::Call(c, a) = &next
-                    && c == fname {
-                        next = substitute(body, &params[0], a);
-                    }
-        }
-        if next == expr {
-            break;
-        }
-        expr = next;
-    }
+    expr = scope.expand_functions(&expr);
     expr = apply_sym_map(&expr, &scope.symbolic);
     rustmath_core::to_unicode_plain(&rustmath_core::cas::expr_to_mathlist(&expr))
 }
@@ -2420,20 +2480,6 @@ pub unsafe extern "C" fn rm_plot_input(e: *const RustMathEngine) -> *mut c_char 
     let scope = sheet.scope_before(sheet.active_cell);
     let rhs = plot_expression_for_cell(cell, &scope);
     to_c_str(serde_json::json!({"expression":rhs,"variables":scope.numeric}).to_string())
-}
-
-/// # Safety
-/// The engine must be live and immutably borrowed for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_plot_segments(e: *const RustMathEngine, min: f64, max: f64) -> *mut c_char {
-    let sheet = unsafe { &*e }.sheet();
-    let Some(cell) = sheet.cells.get(sheet.active_cell) else {return to_c_str("[]")};
-    let scope = sheet.scope_before(sheet.active_cell);
-    let aliases = scope.numeric.keys().cloned().collect::<Vec<_>>();
-    let expression = plot_expression_for_cell(cell, &scope);
-    let segments = rustmath_plot::sample_plot_curve(&expression,"x",min,max,600,scope.numeric,&aliases)
-        .ok().and_then(|curve| serde_json::to_string(&curve.segments).ok());
-    to_c_str(segments.unwrap_or_else(|| "[]".to_string()))
 }
 
 /// # Safety
@@ -2572,6 +2618,8 @@ struct NotebookCellDto {
     worksheet_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<String>,
+    #[serde(default, rename = "rustMath", skip_serializing_if = "Option::is_none")]
+    math: Option<rustmath_core::MathList>,
     kind: String,
     content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2582,7 +2630,8 @@ struct NotebookCellDto {
 struct NotebookVarDto {
     name: String,
     symbolic: bool,
-    numeric: f64,
+    /// `null` in files written while a variable was infinite or NaN.
+    numeric: Option<f64>,
     expr: String,
 }
 
@@ -2613,6 +2662,148 @@ mod transfer_tests {
     }
 
     #[test]
+    fn native_notebook_roundtrip_prefers_tree_and_reads_legacy_content() {
+        let mut sheet = CalcSheet::blank("test".into(), SheetEngine::RustCas);
+        sheet.cells[0] = MathCell::equation(r"\frac{x^2}{\sqrt{3}}");
+        for session in [false, true] {
+            let dto = notebook::notebook_from_sheet(&sheet, session);
+            let mut json = serde_json::to_value(dto).unwrap();
+            assert!(json["cells"][0]["rustMath"]["nodes"][0]["Fraction"].is_object());
+            assert!(!json["cells"][0]["content"].as_str().unwrap().contains('\\'));
+            json["cells"][0]["content"] = "unrelated".into();
+            let restored = notebook::sheet_from_notebook(serde_json::from_value(json).unwrap(),0);
+            assert_eq!(restored.cells[0].editor.root, sheet.cells[0].editor.root);
+        }
+        let mut legacy = notebook::notebook_from_sheet(&sheet,false);
+        legacy.cells[0].math = None;
+        legacy.cells[0].content = r"\frac{x^2}{\sqrt{3}}".into();
+        assert_eq!(notebook::sheet_from_notebook(legacy,0).cells[0].editor.root, sheet.cells[0].editor.root);
+    }
+
+    fn text(value: &str) -> CString {
+        CString::new(value).unwrap()
+    }
+
+    #[test]
+    fn a_saved_notebook_keeps_lean_proofs_and_always_reopens() {
+        let dir = std::env::temp_dir().join(format!("rustmath-notebook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("defter.rustmath");
+        let path = text(file.to_str().unwrap());
+        let mut engine = RustMathEngine::new();
+        let sheet = engine.sheet_mut();
+        sheet.cells = vec![MathCell::equation("x^2")];
+        sheet.active_cell = 0;
+        sheet.cells[0].lean_code = "theorem mine : 1 = 1 := rfl".into();
+        sheet.cells[0].lean_custom_edited = true;
+        unsafe {
+            for (name, value) in [("p", "inf"), ("q", "nan"), ("r", "2.5")] {
+                rm_var_add(&mut engine, text(name).as_ptr(), 0, text(value).as_ptr());
+            }
+            rm_var_set_numeric(&mut engine, text("r").as_ptr(), f64::INFINITY);
+            assert!(read_string(rm_notebook_save_json(&engine, path.as_ptr())).starts_with("Kaydedildi"));
+            assert_eq!(rm_notebook_load_json(&mut engine, path.as_ptr()), 1);
+        }
+        assert_eq!(engine.sheet().cells[0].lean_code, "theorem mine : 1 = 1 := rfl");
+        assert!(engine.sheet().cells[0].lean_custom_edited);
+        assert!(matches!(engine.sheet().variables["r"], VarDef::Numeric(2.5)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Files written by earlier versions hold `null` for an infinite variable.
+        let old = std::fs::read_to_string(&file).unwrap().replace("2.5", "null");
+        std::fs::write(&file, old).unwrap();
+        assert_eq!(unsafe { rm_notebook_load_json(&mut engine, path.as_ptr()) }, 1);
+        assert!(matches!(engine.sheet().variables["r"], VarDef::Symbolic(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_file() {
+        let dir = std::env::temp_dir().join(format!("rustmath-failed-save-{}", std::process::id()));
+        // The target is a directory, so the final swap fails.
+        std::fs::create_dir_all(dir.join("defter.rustmath")).unwrap();
+        let engine = RustMathEngine::new();
+        let path = text(dir.join("defter.rustmath").to_str().unwrap());
+        assert!(read_string(unsafe { rm_notebook_save_json(&engine, path.as_ptr()) }).contains("hatası"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_a_row_moves_the_cursor_into_the_new_formula() {
+        let mut engine = RustMathEngine::new();
+        engine.sheet_mut().cells = vec![MathCell::equation(r"\frac{a+b+c+d}{\sqrt{x}}")];
+        engine.sheet_mut().active_cell = 0;
+        engine.sheet_mut().cells[0].editor.move_left(false);
+        unsafe { rm_set_row_latex(&mut engine, 0, text("y").as_ptr()) };
+        let editor = &mut engine.sheet_mut().cells[0].editor;
+        editor.insert_char('2');
+        editor.backspace();
+        assert_eq!(rustmath_core::to_latex(&editor.root), "y");
+    }
+
+    #[test]
+    fn cas_returns_editable_trees_and_reinserts_them_without_parsing_text() {
+        for (id, input) in [(0,"x^2+0"),(1,"x^3"),(2,"x"),(3,"2x=1"),(4,"x"),(5,"x^2"),
+            (6,"x^2"),(7,"x+x"),(8,"x+y"),(10,"x^2-1"),(11,"(x+1)^2"),(14,"x<3"),
+            (16,"x^2+y^2"),(17,"x^2"),(18,r"\begin{bmatrix}1&2\\3&4\end{bmatrix}")] {
+            let mut engine = RustMathEngine::new();
+            engine.sheet_mut().cells = vec![MathCell::equation(input)];
+            engine.sheet_mut().active_cell = 0;
+            let (mut math,mut detail) = (ptr::null_mut(),ptr::null_mut());
+            let title=read_string(unsafe{rm_cas_math(&mut engine,id,&mut math,&mut detail)});
+            let json=read_string(math);
+            let _ = read_string(detail);
+            let tree:MathList=serde_json::from_str(&json).unwrap_or_else(|_|panic!("{id} {title} {json}"));
+            assert!(!tree.is_empty(),"{id} {title}");
+            if id==3 { assert!(matches!(tree.nodes.last(),Some(Node::Fraction{..}))); }
+            let bytes=CString::new(json).unwrap();
+            unsafe { rm_add_row_after(&mut engine,0,bytes.as_ptr()); }
+            assert_eq!(engine.sheet().cells[1].editor.root,tree);
+        }
+    }
+
+    #[test]
+    fn extended_symbolic_actions_return_editable_answers() {
+        for (id, input, expected) in [
+            (25, r"\frac{1}{x}+\frac{1}{x+1}", "x"),
+            (26, "y'=y, y(0)=1", "e"),
+            (27, "y''+y=0", "x"),
+            (28, r"u_t+2u_x=0, u(x,0)=\sin(x)", "sin"),
+            (29, r"\sin(t)", "s"),
+            (30, r"\frac{1}{s^2+1}", "sin"),
+            (31, "e^{-t^2}", r"\omega"),
+            (33, "2^n", "z"),
+            (34, r"\frac{z}{z-2}", "n"),
+            (35, "e^{-x}", "Gamma"),
+            (36, "e^{-r^2}", "k"),
+            (37, r"\sum_{n=1}^{\infty}\frac{1}{n^2}", "pi"),
+            (38, r"\begin{pmatrix}1&2\\3&4\end{pmatrix}^{-1}", "matrix"),
+            (39, r"\{1,2\}\cup\{3\}", "3"),
+            (40, r"\sqrt{2}", "1.41421356237309504880168872421"),
+        ] {
+            let mut engine = RustMathEngine::new();
+            engine.sheet_mut().cells = vec![MathCell::equation(input)];
+            engine.sheet_mut().active_cell = 0;
+            let (mut math, mut detail) = (ptr::null_mut(), ptr::null_mut());
+            let title = read_string(unsafe { rm_cas_math(&mut engine, id, &mut math, &mut detail) });
+            let json = read_string(math);
+            let _ = read_string(detail);
+            let tree: MathList = serde_json::from_str(&json).unwrap_or_else(|_| panic!("{id} {title} {json}"));
+            let latex = to_latex(&tree);
+            assert!(latex.contains(expected), "{id} {title}: {latex}");
+        }
+        // A row that does not fit the action gives its reason and no result.
+        let mut engine = RustMathEngine::new();
+        engine.sheet_mut().cells = vec![MathCell::equation("x+1")];
+        engine.sheet_mut().active_cell = 0;
+        let (mut math, mut detail) = (ptr::null_mut(), ptr::null_mut());
+        let title = read_string(unsafe { rm_cas_math(&mut engine, 28, &mut math, &mut detail) });
+        assert!(!title.is_empty() && read_string(math).is_empty());
+        let _ = read_string(detail);
+    }
+
+    #[test]
     fn renders_three_formats_without_a_filesystem_destination() {
         let mut engine = RustMathEngine::new();
         engine.sheet_mut().cells = vec![MathCell::equation("x^2")];
@@ -2635,6 +2826,20 @@ mod transfer_tests {
     }
 
     #[test]
+    fn variable_controls_reject_reserved_names() {
+        let mut engine = RustMathEngine::new();
+        engine.sheet_mut().variables.clear();
+        unsafe {
+            rm_var_add(&mut engine, c"pi".as_ptr(), 0, c"2".as_ptr());
+            rm_var_set_numeric(&mut engine, c" d ".as_ptr(), 7.0);
+            rm_var_set_symbolic(&mut engine, c"sin".as_ptr(), c"x".as_ptr());
+            assert_eq!(rm_var_count(&engine), 0);
+            rm_var_add(&mut engine, c"θ".as_ptr(), 0, c"2".as_ptr());
+            assert_eq!(rm_var_count(&engine), 1);
+        }
+    }
+
+    #[test]
     fn transfers_current_draft_and_only_preceding_plot_bindings() {
         let mut engine = RustMathEngine::new();
         let sheet = engine.sheet_mut();
@@ -2653,9 +2858,87 @@ mod transfer_tests {
 
 #[cfg(test)]
 #[test]
+fn result_badge_renders_only_math_warnings_as_answers() {
+    let mut scope = rustmath_core::evaluation_scope::Scope::default();
+    for (source, label) in [
+        (r"\frac{0}{0}", "0/0"), ("0/0", "0/0"), ("1/0", "tanımsız"),
+        ("limit(1/x^2,x,0)", "+∞"), ("limit(-1/x^2,x,0)", "−∞"),
+        ("limit(1/x,x,0)", "tanımsız"),
+    ] {
+        let mut cell = MathCell::equation("");
+        cell.editor.root = parse_auto(source);
+        let (text, status, math) = badge_for(&cell, 0, &mut scope);
+        assert_eq!(text, format!("= {label}"), "{source}");
+        assert_eq!(status, 2);
+        let list = serde_json::from_str(&math).unwrap();
+        assert_eq!(rustmath_core::to_unicode_plain(&list), format!("={label}"));
+    }
+    let (text, status, math) = badge_for(&MathCell::equation("1+"), 0, &mut scope);
+    assert!(status == 2 && !text.is_empty() && math.is_empty(), "{text}");
+}
+
+#[cfg(test)]
+#[test]
 fn result_badge_preserves_fraction_notation() {
     let mut scope = rustmath_core::evaluation_scope::Scope::default();
-    let (_, status, latex) = badge_for(&MathCell::equation(r"\frac{1}{3}"), 0, &mut scope);
+    let (_, status, math) = badge_for(&MathCell::equation(r"\frac{1}{3}"), 0, &mut scope);
     assert_ne!(status, 2);
-    assert!(latex.starts_with("= ") && latex.contains(r"\frac"), "{latex}");
+    let list: rustmath_core::MathList = serde_json::from_str(&math).unwrap();
+    assert!(matches!(list.nodes.as_slice(), [Node::Symbol{display,..}, Node::Fraction{..}] if display=="="));
+}
+
+#[cfg(test)]
+#[test]
+fn a_lean_verdict_belongs_to_the_code_it_checked() {
+    let passed = || Lean4VerifyResult {
+        available: true,
+        verified: true,
+        messages: Vec::new(),
+        raw_output: String::new(),
+    };
+    let mut engine = RustMathEngine::new();
+    engine.active_sheet = 1;
+    engine.sheet_mut().cells[0].lean_result = Some(passed());
+    unsafe { rm_set_row_lean_code(&mut engine, 0, c"theorem t : False := by".as_ptr()) };
+    assert!(engine.sheet().cells[0].lean_result.is_none(), "edited code kept its verdict");
+
+    let finish = |engine: &mut RustMathEngine, code: &str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((1, 0, code.to_string(), passed())).unwrap();
+        engine.lean_rx = Some(rx);
+        engine.lean_running = Some((1, 0));
+        let (mut row, mut status) = (-1, -1);
+        let text = unsafe { rm_poll_lean_verify(engine, ptr::null_mut(), &mut row, &mut status) };
+        unsafe { rm_free_str(text) };
+        (row, status)
+    };
+    // The code changed while Lean ran.
+    assert_eq!(finish(&mut engine, "old code").1, 0);
+    assert!(engine.sheet().cells.iter().all(|cell| cell.lean_result.is_none()));
+    // The row moved while Lean ran.
+    let code = engine.sheet().cells[0].lean_code.clone();
+    engine.sheet_mut().cells.swap(0, 1);
+    assert_eq!(finish(&mut engine, &code), (1, 1));
+    assert!(engine.sheet().cells[1].lean_result.is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn plots_expand_functions_inside_expressions() {
+    let mut scope = rustmath_core::evaluation_scope::Scope::default();
+    for row in ["f(x,y)=x-y", "g(x)=x^2"] {
+        scope.evaluate(row);
+    }
+    let value = |source: &str| {
+        let text = plot_expression_for_cell(&MathCell::equation(source), &scope);
+        let expr = mathlist_to_expr(&parse_auto(&text)).unwrap();
+        rustmath_core::eval(&expr, &HashMap::from([("x".to_string(), 3.0)])).unwrap()
+    };
+    assert_eq!(value("2 g(x)+1"), 19.0);
+    assert_eq!(value("f(1,x)"), -2.0);
+    let swap = HashMap::from([
+        ("a".to_string(), Expr::Var("b".into())),
+        ("b".to_string(), Expr::Num(2.0)),
+    ]);
+    assert_eq!(apply_sym_map(&Expr::Var("a".into()), &swap), Expr::Num(2.0));
 }

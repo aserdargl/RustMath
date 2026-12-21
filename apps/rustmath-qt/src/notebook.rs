@@ -11,7 +11,22 @@ pub unsafe extern "C" fn rm_bind_worksheet_row(e: *mut RustMathEngine, row: usiz
     }
 }
 
-pub(super) fn notebook_from_sheet(sheet: &CalcSheet, include_custom_lean: bool) -> NotebookFileDto {
+/// Write beside the target and swap it in, so a failed save keeps the previous file.
+fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = path.with_file_name(name);
+    let written = std::fs::File::create(&temp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|_| file.sync_all()))
+        .and_then(|_| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// `session` adds what only a restored session needs: worksheet links and the typed source.
+pub(super) fn notebook_from_sheet(sheet: &CalcSheet, session: bool) -> NotebookFileDto {
     NotebookFileDto {
         name: sheet.name.clone(),
         lean_mode: sheet.engine == SheetEngine::Lean4,
@@ -19,8 +34,9 @@ pub(super) fn notebook_from_sheet(sheet: &CalcSheet, include_custom_lean: bool) 
             .cells
             .iter()
             .map(|c| NotebookCellDto {
-                worksheet_id: if include_custom_lean { c.worksheet_id.clone() } else { None },
-                source: (include_custom_lean && c.kind == CellKind::Equation).then(|| c.source()),
+                worksheet_id: if session { c.worksheet_id.clone() } else { None },
+                source: (session && c.kind == CellKind::Equation).then(|| c.source()),
+                math: (c.kind == CellKind::Equation).then(|| c.editor.root.clone()),
                 kind: if c.kind == CellKind::Note {
                     "note".into()
                 } else {
@@ -29,9 +45,9 @@ pub(super) fn notebook_from_sheet(sheet: &CalcSheet, include_custom_lean: bool) 
                 content: if c.kind == CellKind::Note {
                     c.note_text.clone()
                 } else {
-                    c.editor.to_latex()
+                    companion_text(&c.editor.root)
                 },
-                custom_lean: (include_custom_lean && c.lean_custom_edited)
+                custom_lean: c.lean_custom_edited
                     .then(|| c.lean_code.clone()),
             })
             .collect(),
@@ -40,13 +56,13 @@ pub(super) fn notebook_from_sheet(sheet: &CalcSheet, include_custom_lean: bool) 
                 VarDef::Numeric(n) => NotebookVarDto {
                     name: k.clone(),
                     symbolic: false,
-                    numeric: *n,
+                    numeric: Some(*n),
                     expr: String::new(),
                 },
                 VarDef::Symbolic(s) => NotebookVarDto {
                     name: k.clone(),
                     symbolic: true,
-                    numeric: 0.0,
+                    numeric: Some(0.0),
                     expr: s.clone(),
                 },
             })
@@ -65,7 +81,7 @@ pub unsafe extern "C" fn rm_notebook_save_json(
     let eng = unsafe { &*e };
     let path_str = from_c_str(path);
     match serde_json::to_string_pretty(&notebook_from_sheet(eng.sheet(), false)) {
-        Ok(json) => match std::fs::write(path_str, json) {
+        Ok(json) => match write_whole(std::path::Path::new(path_str), &json) {
             Ok(_) => to_c_str(format!("Kaydedildi: {}", path_str)),
             Err(err) => to_c_str(format!("Kaydetme hatası: {}", err)),
         },
@@ -94,11 +110,11 @@ pub unsafe extern "C" fn rm_notebook_load_json(e: *mut RustMathEngine, path: *co
 pub(super) fn sheet_from_notebook(dto: NotebookFileDto, active_cell: usize) -> CalcSheet {
     let mut vars = HashMap::new();
     for v in dto.variables {
-        if v.symbolic {
-            vars.insert(v.name, VarDef::Symbolic(v.expr));
-        } else {
-            vars.insert(v.name, VarDef::Numeric(v.numeric));
-        }
+        let def = match v.numeric.filter(|n| !v.symbolic && n.is_finite()) {
+            Some(n) => VarDef::Numeric(n),
+            None => VarDef::Symbolic(v.expr),
+        };
+        vars.insert(v.name, def);
     }
     let mut cells: Vec<MathCell> = dto
         .cells
@@ -108,10 +124,16 @@ pub(super) fn sheet_from_notebook(dto: NotebookFileDto, active_cell: usize) -> C
             let mut restored = if c.kind == "note" {
                 MathCell::note(&c.content)
             } else {
-                let mut cell = MathCell::equation(&c.content);
+                let mut cell = MathCell::equation("");
+                cell.editor = match c.math {
+                    Some(root) => MathEditor::from_nodes(root),
+                    None => match c.source.as_deref() {
+                        Some(source) => MathEditor::from_auto(source),
+                        None => MathEditor::from_latex(&c.content), // Legacy Notebook file.
+                    },
+                };
                 if let Some(source) = c.source {
-                    cell.editor = MathEditor::from_auto(&source);
-                    cell.origin = Some((source,cell.editor.to_latex()));
+                    cell.origin = Some((source, cell.editor.root.clone()));
                 }
                 cell.refresh_lean_code(index);
                 if let Some(code) = c.custom_lean {

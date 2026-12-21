@@ -21,7 +21,7 @@
 use serde::{Deserialize, Serialize};
 
 use rustmath_core::ast::{
-    DelimiterKind, FractionKind, MathList, MatrixKind, Node, SlotId, SymbolClass,
+    BigOpKind, DelimiterKind, FractionKind, MathList, MatrixKind, Node, SlotId, SymbolClass,
 };
 use rustmath_core::codegen::{generate_code, TargetLang};
 use rustmath_core::cursor::{
@@ -49,6 +49,11 @@ pub struct ReferenceCompletionRange {
     end: usize,
     text: String,
     pub token: String,
+}
+
+fn is_formula_space(node: &Node) -> bool {
+    matches!(node, Node::Styled { style: rustmath_core::ast::StyleKind::Space(_), .. })
+        || matches!(node, Node::Symbol { display, .. } if display.trim().is_empty())
 }
 
 fn reference_fragment(node: &Node) -> Option<&str> {
@@ -168,6 +173,13 @@ impl MathEditor {
         ed.set_latex(latex);
         ed.clear_history();
         ed
+    }
+
+    pub fn from_nodes(root: MathList) -> Self {
+        let mut editor = Self::new();
+        editor.selection = Selection::collapsed(Cursor::root(root.len()));
+        editor.root = root;
+        editor
     }
 
     pub fn from_auto(text: &str) -> Self {
@@ -327,10 +339,24 @@ impl MathEditor {
 
     pub fn extend_selection_to(&mut self, cursor: Cursor) {
         let clamped = clamp_cursor(&self.root, &cursor);
-        if clamped.path == self.selection.anchor.path {
+        let anchor = &self.selection.anchor;
+        if clamped.path == anchor.path {
             self.selection.focus = clamped;
         } else {
-            self.selection = Selection::collapsed(clamped);
+            // Across slots, select complete structures in their nearest common list.
+            let depth = anchor.path.steps.iter().zip(&clamped.path.steps)
+                .take_while(|(a, b)| a == b).count();
+            let mut path = anchor.path.clone();
+            path.steps.truncate(depth);
+            let a = anchor.path.steps.get(depth).map(|s| s.node_index);
+            let b = clamped.path.steps.get(depth).map(|s| s.node_index);
+            let start = a.unwrap_or(anchor.offset);
+            let end = b.unwrap_or(clamped.offset);
+            let forward = start < end || (start == end && b.is_some());
+            self.selection = Selection {
+                anchor: Cursor::new(path.clone(), start + usize::from(!forward && a.is_some())),
+                focus: Cursor::new(path, end + usize::from(forward && b.is_some())),
+            };
         }
         self.command_input = None;
     }
@@ -413,19 +439,16 @@ impl MathEditor {
         }
     }
 
-    // --- Clipboard (LaTeX) ---
-
-    pub fn copy_latex(&self) -> String {
+    pub fn copy_nodes(&self) -> MathList {
         if let Some((path, start, end)) = self.selection.same_list_range()
             && let Some(list) = resolve_list(&self.root, path) {
-                let slice = MathList::from_nodes(list.nodes[start..end].to_vec());
-                return to_latex(&slice);
+                return MathList::from_nodes(list.nodes[start..end].to_vec());
             }
-        self.to_latex()
+        self.root.clone()
     }
 
-    pub fn cut_latex(&mut self) -> String {
-        let copied = self.copy_latex();
+    pub fn cut_nodes(&mut self) -> MathList {
+        let copied = self.copy_nodes();
         if self.selection.same_list_range().is_some() {
             self.push_undo();
             self.take_selected_nodes();
@@ -433,8 +456,19 @@ impl MathEditor {
         copied
     }
 
+    pub fn copy_latex(&self) -> String {
+        to_latex(&self.copy_nodes())
+    }
+
+    pub fn cut_latex(&mut self) -> String {
+        to_latex(&self.cut_nodes())
+    }
+
     pub fn paste_latex(&mut self, latex: &str) {
-        let parsed = parse_latex(latex);
+        self.paste_nodes(parse_latex(latex));
+    }
+
+    pub fn paste_nodes(&mut self, parsed: MathList) {
         if parsed.is_empty() {
             return;
         }
@@ -450,13 +484,20 @@ impl MathEditor {
                 list.nodes.insert(pos + i, node);
             }
             self.selection = Selection::collapsed(Cursor::new(path, pos + count));
+            if pos > 0 {
+                self.match_integral_measure();
+            }
         }
     }
 
     /// Insert a Word-style formula template (e.g. `\int_{\square}^{\square} \square \, dx`)
     /// and automatically move the cursor to the first placeholder inside the inserted template.
     pub fn insert_template_latex(&mut self, latex: &str) {
-        let parsed = parse_latex(latex);
+        self.insert_template_nodes(parse_latex(latex));
+    }
+
+    /// Insert an already structured template and focus its first tab stop.
+    pub fn insert_template_nodes(&mut self, parsed: MathList) {
         if parsed.is_empty() {
             return;
         }
@@ -495,8 +536,9 @@ impl MathEditor {
 
     /// Insert a matrix of arbitrary `rows x cols` dimensions and enter cell `(0, 0)`.
     pub fn insert_matrix(&mut self, kind: MatrixKind, rows: usize, cols: usize) {
-        let r = rows.clamp(1, 12);
-        let c = cols.clamp(1, 12);
+        // Bound the initial allocation for native callers (MathSheet matrix picker).
+        let r = rows.clamp(1, 64);
+        let c = cols.clamp(1, 64);
         self.push_undo();
         self.take_selected_nodes();
         self.consume_placeholder_at_cursor();
@@ -524,6 +566,14 @@ impl MathEditor {
         if let Some(list) = resolve_list_mut(&mut self.root, &path) {
             if offset < list.len() && matches!(list.nodes[offset], Node::Placeholder) {
                 list.nodes.remove(offset);
+            } else if offset == list.len()
+                && matches!(list.nodes.first(), Some(Node::BigOp { kind, .. }) if kind.is_integral())
+                && matches!(list.nodes.get(1), Some(Node::Placeholder))
+                && list.nodes[2..].iter().all(is_formula_space)
+            {
+                // Deleting the differential can leave the caret after the empty integrand.
+                list.nodes.truncate(1);
+                self.selection = Selection::collapsed(Cursor::new(path, 1));
             } else if offset > 0
                 && list.len() == 1
                 && matches!(list.nodes[0], Node::Placeholder)
@@ -595,23 +645,7 @@ impl MathEditor {
 
     /// Paste either LaTeX or Datenburg FormulaEngine expression at the cursor.
     pub fn paste_auto(&mut self, text: &str) {
-        let parsed = parse_auto(text);
-        if parsed.is_empty() {
-            return;
-        }
-        self.push_undo();
-        self.take_selected_nodes();
-        self.consume_placeholder_at_cursor();
-        let path = self.selection.focus.path.clone();
-        let offset = self.selection.focus.offset;
-        let count = parsed.nodes.len();
-        if let Some(list) = resolve_list_mut(&mut self.root, &path) {
-            let pos = offset.min(list.len());
-            for (i, node) in parsed.nodes.into_iter().enumerate() {
-                list.nodes.insert(pos + i, node);
-            }
-            self.selection = Selection::collapsed(Cursor::new(path, pos + count));
-        }
+        self.paste_nodes(parse_auto(text));
     }
 
     // --- Character & Smart Typing ---
@@ -750,7 +784,42 @@ impl MathEditor {
             self.move_right(false);
         } else if !self.is_inside_text_mode() {
             self.try_apply_auto_shortcut();
+            if c.is_alphabetic() {
+                self.match_integral_measure();
+            }
         }
+    }
+
+    // Only a live edit of a complete unbounded integral changes its visible sign.
+    // Parsing a saved expression must still reject a mismatched differential count.
+    fn match_integral_measure(&mut self) {
+        let cursor = &self.selection.focus;
+        let Some(list) = resolve_list_mut(&mut self.root, &cursor.path) else { return };
+        if cursor.offset != list.len() { return; }
+        let Some((Node::BigOp { kind, lower: None, upper: None }, body)) = list.nodes.split_first_mut() else { return };
+        if !matches!(kind, BigOpKind::Integral | BigOpKind::DoubleIntegral | BigOpKind::TripleIntegral) {
+            return;
+        }
+        let mut tail = body.iter().rev().filter(|n| !is_formula_space(n)).peekable();
+        let mut order = 0;
+        while let Some(Node::Symbol { display, .. }) = tail.next() {
+            if display.chars().count()!=1 || !display.chars().all(char::is_alphabetic)
+                || !matches!(tail.peek(), Some(Node::Symbol { display, .. }) if display=="d") { break; }
+            tail.next();
+            if display == "A" || display == "V" {
+                if order == 0 && !matches!(kind, BigOpKind::Integral) {
+                    *kind = if display == "A" { BigOpKind::DoubleIntegral } else { BigOpKind::TripleIntegral };
+                }
+                return;
+            }
+            order += 1;
+        }
+        *kind = match order {
+            1 => BigOpKind::Integral,
+            2 => BigOpKind::DoubleIntegral,
+            3 => BigOpKind::TripleIntegral,
+            _ => return,
+        };
     }
 
     fn is_inside_text_mode(&self) -> bool {
@@ -1527,38 +1596,103 @@ impl MathEditor {
         })
     }
 
-    /// Evaluate the current formula (or selection) and append `= <exact>` or `\approx <approx>` inline.
+    /// Evaluate the current formula and append `= <exact>` or `\approx <approx>` inline.
+    /// A selected part is replaced by its value, provided the whole formula keeps its value.
     pub fn evaluate_inline(&mut self) -> Option<rustmath_core::Number> {
-        let target = if let Some((path, start, end)) = self.selection.same_list_range() {
-            let list = resolve_list(&self.root, path)?;
-            MathList::from_nodes(list.nodes[start..end].to_vec())
+        let part = self.selection.same_list_range()
+            .map(|(path, start, end)| (path.clone(), start, end))
+            .filter(|(path, start, end)| {
+                !(path.steps.is_empty() && *start == 0 && *end == self.root.len())
+            });
+        let target = if let Some((path, start, end)) = &part {
+            MathList::from_nodes(resolve_list(&self.root, path)?.nodes[*start..*end].to_vec())
         } else {
             self.root.clone()
         };
         let expr = rustmath_core::mathlist_to_expr(&target).ok()?;
+        if matches!(expr, rustmath_core::Expr::Equation(..) | rustmath_core::Expr::Compare(..)) {
+            return None;
+        }
         let val = rustmath_core::evaluate(&expr, &std::collections::HashMap::new()).ok()?;
-        let suffix_latex = match val {
-            rustmath_core::Number::Exact(r) => {
-                if r.den == 1 {
-                    format!(" = {}", r.num)
-                } else {
-                    format!(r" = \frac{{{}}}{{{}}}", r.num, r.den)
-                }
+        let (value, relation) = number_nodes(&val)?;
+        if let Some((path, start, end)) = part {
+            let mut root = self.root.clone();
+            let end_offset = start + value.len();
+            resolve_list_mut(&mut root, &path)?.nodes.splice(start..end, value);
+            // `1+2` inside `1+2\cdot 4` is no operand: replacing it would change the formula.
+            if !same_value(&self.root, &root) {
+                return None;
             }
-            rustmath_core::Number::Approx(v) => {
-                let s = format!("{v:.6}");
-                let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-                format!(r" \approx {trimmed}")
-            }
-        };
-        let parsed = parse_latex(&suffix_latex);
-        self.push_undo();
-        let end = self.root.len();
-        self.root.nodes.extend(parsed.nodes);
-        self.selection = Selection::collapsed(Cursor::root(self.root.len()));
-        let _ = end;
+            self.push_undo();
+            self.root = root;
+            self.selection = Selection::collapsed(Cursor { path, offset: end_offset });
+        } else {
+            self.push_undo();
+            self.root.push(relation);
+            self.root.nodes.extend(value);
+            self.selection = Selection::collapsed(Cursor::root(self.root.len()));
+        }
         Some(val)
     }
+}
+
+/// Editor nodes of a number and the relation that links a formula to it.
+fn number_nodes(value: &rustmath_core::Number) -> Option<(Vec<Node>, Node)> {
+    let digits = |s: &str| MathList::from_nodes(s.chars().map(Node::char_symbol).collect());
+    match value {
+        rustmath_core::Number::Exact(r) => {
+            let num = digits(&r.num.to_string());
+            let nodes = if r.den == 1 {
+                num.nodes
+            } else {
+                vec![Node::Fraction { num, den: digits(&r.den.to_string()), kind: FractionKind::Standard }]
+            };
+            Some((nodes, Node::char_symbol('=')))
+        }
+        rustmath_core::Number::Approx(v) => {
+            if !v.is_finite() {
+                return None;
+            }
+            let short = |v: f64| {
+                let s = format!("{v:.6}");
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            };
+            let text = if *v != 0.0 && !(1e-3..1e15).contains(&v.abs()) {
+                let exponent = v.abs().log10().floor() as i32;
+                format!("{}\\cdot 10^{{{exponent}}}", short(v / 10f64.powi(exponent)))
+            } else {
+                short(*v)
+            };
+            let nodes = rustmath_core::parse_latex(&text).nodes;
+            Some((nodes, Node::symbol("≈", r"\approx", SymbolClass::Relation)))
+        }
+    }
+}
+
+/// Compare two formulas at a few points. Formulas that cannot be evaluated count as different.
+fn same_value(before: &MathList, after: &MathList) -> bool {
+    let (Ok(a), Ok(b)) = (rustmath_core::mathlist_to_expr(before), rustmath_core::mathlist_to_expr(after)) else {
+        return false;
+    };
+    let mut names = std::collections::BTreeSet::new();
+    rustmath_core::cas::collect_vars(&a, &mut names);
+    let mut compared = 0;
+    for shift in [0.37, 1.61, 2.83] {
+        let vars = names.iter().enumerate()
+            .map(|(i, name)| (name.clone(), shift + 0.71 * i as f64))
+            .collect();
+        match (rustmath_core::eval(&a, &vars), rustmath_core::eval(&b, &vars)) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                if (x - y).abs() > 1e-5 * (1.0 + x.abs()) {
+                    return false;
+                }
+                compared += 1;
+            }
+            (Err(_), Err(_)) => {}
+            _ => return false,
+        }
+    }
+    compared > 0
 }
 
 mod navigation;

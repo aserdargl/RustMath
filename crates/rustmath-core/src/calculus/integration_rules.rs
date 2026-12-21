@@ -466,7 +466,7 @@ pub(super) fn constant_ratio_expr(a: &Expr, b: &Expr, var: &str) -> Option<Expr>
 
 fn has_extra_free_vars(expr: &Expr, var: &str) -> bool {
     let mut vars = BTreeSet::new();
-    collect_vars_calc(expr, &mut vars);
+    crate::cas::collect_vars(expr, &mut vars);
     vars.remove(var);
     vars.remove("pi");
     vars.remove("π");

@@ -116,8 +116,9 @@ fn nested_midpoints_and_domains() {
     for s in ["sqrt(-2)^2/4", "sqrt(0)^(-2)", "1/sin(0)"] {
         assert!(evaluate_decimal(s, &vars, 0).is_err(), "{s}");
     }
+    // Constants are reserved names; a binding that tries to shadow one is refused.
     let shadow = HashMap::from([("pi".into(), "0".into())]);
-    assert_eq!(evaluate_decimal("sin(pi/6)+1", &shadow, 2).unwrap(), "1.00");
+    assert!(evaluate_decimal("sin(pi/6)+1", &shadow, 2).is_err());
 }
 
 #[test]

@@ -112,8 +112,8 @@ fn interval_set_algebra() {
     assert_eq!(set(r"\mathbb{R} \setminus \{0\}"), r"\left(-\infty, 0\right) \cup \left(0, \infty\right)");
     assert_eq!(
         set(r"\bigcup_{k=1}^{3} [k, k+\frac{1}{2}]"),
-        r"\left[1, 1.5\right] \cup \left[2, 2.5\right] \cup \left[3, 3.5\right]"
+        r"\left[1, \frac{3}{2}\right] \cup \left[2, \frac{5}{2}\right] \cup \left[3, \frac{7}{2}\right]"
     );
-    assert_eq!(set(r"\bigcap_{n=1}^{5} (-\frac{1}{n}, \frac{1}{n})"), r"\left(-0.2, 0.2\right)");
+    assert_eq!(set(r"\bigcap_{n=1}^{5} (-\frac{1}{n}, \frac{1}{n})"), r"\left(-\frac{1}{5}, \frac{1}{5}\right)");
     assert_eq!(set(r"\{1,2,3\} \cup [2,4]"), r"\left[2, 4\right] \cup \left\{ 1 \right\}");
 }

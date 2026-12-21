@@ -9,7 +9,7 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.
 
 ```sh
-cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.1
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.2.0
 ```
 
 ```rust
@@ -43,6 +43,13 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
   * Varsayım bağlamlı (`AssumptionContext`: `Positive`, `Integer`, `Even`/`Odd`) sadeleştirme, türev alma ve adım adım çözümler (`simplify_steps`, `differentiate_steps`, `solve_equation_steps`, `solve_inequality_steps`).
   * Sembolik integral (değişken değiştirme, kısmi kesirler, Hermite indirgemesi, `erf`/`Si`/`Ei`), L'Hôpital limitleri, Taylor/Laurent serileri, gradyan, Jakobiyen, Hessian, diverjans, rotasyonel ve Laplasyen.
   * Tek ve çok değişkenli polinom cebiri (`UniPoly`, `MultiPoly`, çarpanlara ayırma, EBOB, kısmi kesirler) ve keyfî hassasiyetli **Gröbner tabanları** (`groebner_basis`, `groebner_basis_with_order` — `Lex`/`Grevlex`, `solve_poly_system`).
+* **Diferansiyel Denklemler, Dönüşümler ve Özel Fonksiyonlar**
+  * Birinci ve yüksek mertebeden denklemler ile doğrusal sistemler için `dsolve` (Airy, Bessel, Legendre ve Jacobi çözümleri dahil), Frobenius ve Taylor serileri için `ode::series`; taşınım, ısı, dalga ve Laplace problemleri için `pde::pdsolve`.
+  * Laplace, Fourier, Z, Mellin ve Hankel dönüşümleri, tablodaki ters dönüşümler, FFT ve konvolüsyon.
+  * Tek ve çok değişkenli limitler, çok katlı ve kontur integralleri, dilogaritma ve eliptik integraller, belirli integral ve serilerin kapalı biçimleri (`calculus::closed_form`).
+  * Değer olarak matrisler (`A := …; A^{-1}B`, kesin özdeğerler, Jordan biçimi, matris fonksiyonları), kümeler ve aralıklar.
+  * `evaluate_decimal_certified`; temel fonksiyonlar, `Γ`, `erf`, `Si`, `Ci`, `Ei`, `ζ`, Bessel ve Airy için kanıtlı basamaklar verir.
+  * Motorun bilinen sınırları [docs/ROADMAP.md](docs/ROADMAP.md) içindedir.
 * **Sayısal Analiz, Lineer Cebir ve Mühendislik**
   * `Matrix` (determinant, ters, RREF, rank, LU, Cholesky, QR, SVD, sözde ters, özdeğerler), kesin `RationalMatrix` / `BigRationalMatrix` ve tam sayı **Hermite** / **Smith** Normal Formları.
   * Uyarlamalı **RK45** ODE çözücü (olay yakalamalı), sert **TR-BDF2** ODE çözücü, çok değişkenli denklem sistemi çözücü, Levenberg-Marquardt eğri uydurma, aralık aritmetiği (`Interval`, kök izolasyonu).
@@ -89,11 +96,11 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # çizim gerekiyorsa
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # editör gerekiyorsa
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # grafik örnekleme gerekiyorsa
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # Lean denetimi gerekiyorsa
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # çizim gerekiyorsa
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # editör gerekiyorsa
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # grafik örnekleme gerekiyorsa
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # Lean denetimi gerekiyorsa
 ```
 
 Örnek: kesin hesaplama ve Lean 4 teorem üretimi:
@@ -175,6 +182,8 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 **Opsiyonel özellik notları:**
 * `rustmath-layout` varsayılan olarak [STIX Two Math](crates/rustmath-layout/assets/OFL.txt) içerir. Gömülü fontu kapatmak için `default-features = false` kullanın. Bu durumda sistem fontu aranır.
 * `rustmath-lean` Lean 4'ü gömülü olarak içermez; canlı doğrulama için `elan`/`lean` kurulu olmalı ve Mathlib için `RUSTMATH_LEAN_PROJECT` ayarlanmalıdır.
+* 600 saniyeden uzun süren Lean denetimi durdurulur ve doğrulanmamış sayılır. Süreyi `RUSTMATH_LEAN_TIMEOUT_SECS` ile değiştirebilirsiniz.
+* Studio açık sayfaları 15 saniyede bir ve kapanırken kaydeder, sonraki açılışta geri getirir. Windows'ta dosya `%APPDATA%\RustMath\Studio\session.json` konumundadır; başka dosya için `RUSTMATH_SESSION_FILE` ayarlayın. Aynı anda açılan ikinci pencere kendi dosyasını kullanır.
 
 ---
 
@@ -185,6 +194,12 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 - `eval_batch` aynı ifade ağacını birden fazla noktada çalıştırır. Python'da `rustmath_py.evaluate_batch("a/x", "x", [-1, 0, 1], {"a": 2})` sonucu `[-2.0, None, 2.0]` olur. WebAssembly'de `evaluate_batch_json` son parametreyi JSON metni olarak alır ve tanımsız noktaları `null` olarak döndürür.
 - RK45 ve TR-BDF2, adım bütçesi dolduğunda bitiş zamanına ulaşamadıysa hata döndürür. Sayısal limit ve kök araması yaklaşık yöntemlerdir.
 - `rustmath-cli --to lean4-verify-value "1/3+1/6"` kesin sonucu Mathlib ile denetler. Çıkış kodu doğrulamada 0, geçersiz veya yaklaşık ifadede 2, doğrulanamayan teoremde 3 olur. Önceden yapılandırılmış bir Lean ortamında `LEAN_PATH` ve `RUSTMATH_LEAN_MODE=stdin` ile doğrudan derleyiciyi kullanabilirsiniz.
+- Bir sonuç yalnızca kod, Lean'in standart aksiyomlarıyla tamamlanmış bir teoremi ispatlıyorsa doğrulanmış sayılır. `sorry`, kendi `axiom` tanımı içeren veya teoremsiz kod doğrulanmamış olarak bildirilir.
+- 400 düzeyden derin ifadeler, örneğin 400'den fazla terimli toplamlar, yığını taşırmak yerine hata döndürür. Bunları parçalara bölün.
+- `m = 15 kg` tanımından sonra `12 m/s` yine metre/saniye demektir: `m` ve `s`, başka bir birimin yanında birim anlamını korur. `2*m` gibi bir çarpım değişkeni kullanır.
+- `MathWorksheet`; matris işlemi, toplam, türev/integral ve çok değişkenli fonksiyon içeren satırları Studio'nun kullandığı motora aktarır. Tanımsız ad `MathWorksheet` içinde hatadır, Studio'da sembolik kalır.
+- Editörde formülün seçili bir parçası hesaplatılınca o parçanın yerine değeri yazılır. Bu işlem formülü değiştirecekse (`1+2*4` içinde `1+2` gibi) seçim olduğu gibi kalır.
+- Santigrat ve Fahrenheit değerleri sıcaklık noktasıdır: `20 degC` 293.15 K eder. Sıcaklık farkını `20 degC + 5 K` gibi kelvinle yazın.
 
 [Doğruluk testleri](crates/rustmath-core/tests/reliability.rs) için `cargo test -p rustmath-core --test reliability` çalıştırın.
 

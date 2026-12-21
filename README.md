@@ -9,7 +9,7 @@ Use RustMath to evaluate LaTeX, differentiate expressions and render equations i
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.
 
 ```sh
-cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.1.1
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.2.0
 ```
 
 ```rust
@@ -43,6 +43,13 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
   * Expression simplification (with `AssumptionContext` rules like `Positive`, `Integer`, `Even`/`Odd`), differentiation, step-by-step solutions (`simplify_steps`, `differentiate_steps`, `solve_equation_steps`, `solve_inequality_steps`).
   * Symbolic integration (substitution, partial fractions, Hermite reduction, special integrals `erf`, `Si`, `Ei`), limits (L'Hôpital), Taylor & Laurent series, gradient, Jacobian, Hessian, divergence, curl, Laplacian.
   * Univariate & multivariate polynomial algebra (`UniPoly`, `MultiPoly`, factoring, GCD, partial fractions) and arbitrary-precision **Gröbner bases** (`groebner_basis`, `groebner_basis_with_order` with `Lex` / `Grevlex`, `solve_poly_system`).
+* **Differential Equations, Transforms & Special Functions**
+  * `dsolve` for first- and higher-order equations and linear systems (Airy, Bessel, Legendre and Jacobi solutions included), `ode::series` for Frobenius and Taylor series, `pde::pdsolve` for transport, heat, wave and Laplace problems.
+  * Laplace, Fourier, Z, Mellin and Hankel transforms with inverses where tabulated, plus FFT and convolution.
+  * One-variable and multivariable limits, multiple and contour integrals, dilogarithm and elliptic antiderivatives, closed forms of definite integrals and series (`calculus::closed_form`).
+  * Matrices as values (`A := …; A^{-1}B`, exact eigenvalues, Jordan form, matrix functions), sets and intervals.
+  * `evaluate_decimal_certified` returns proven digits for elementary functions, `Γ`, `erf`, `Si`, `Ci`, `Ei`, `ζ`, Bessel and Airy functions.
+  * Known limits of the engine are listed in [docs/ROADMAP.md](docs/ROADMAP.md).
 * **Numerical Analysis, Linear Algebra & Engineering**
   * Dense `Matrix` (determinant, inverse, RREF, rank, LU, Cholesky, QR, SVD, pseudoinverse, eigenvalues) and exact `RationalMatrix` / `BigRationalMatrix` + integer **Hermite** & **Smith** Normal Forms.
   * Adaptive **RK45** ODE solver (with event detection), stiff **TR-BDF2** ODE solver, nonlinear system solver, Levenberg-Marquardt curve fitting, interval arithmetic (`Interval`, root isolation).
@@ -89,11 +96,11 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # for SVG/PNG/PDF rendering
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" } # for interactive editing
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # for 2D/3D sampling
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.1.1" }   # for live Lean 4 verification
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # for SVG/PNG/PDF rendering
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # for interactive editing
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # for 2D/3D sampling
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # for live Lean 4 verification
 ```
 
 Example: exact evaluation and Lean 4 theorem generation:
@@ -175,6 +182,8 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 **Notes on optional features:**
 * `rustmath-layout` embeds [STIX Two Math](crates/rustmath-layout/assets/OFL.txt) by default. Set `default-features = false` to use system discovery instead.
 * `rustmath-lean` does not bundle Lean 4; install `elan`/`lean` and point `RUSTMATH_LEAN_PROJECT` to a Lake/Mathlib project directory for live verification.
+* A Lean check that runs longer than 600 seconds is stopped and reported as unverified. Set `RUSTMATH_LEAN_TIMEOUT_SECS` to change the limit.
+* Studio saves the open sheets every 15 seconds and on close, and restores them at the next start. On Windows the file is `%APPDATA%\RustMath\Studio\session.json`; set `RUSTMATH_SESSION_FILE` to use another file. A second open window gets its own file.
 
 ---
 
@@ -185,6 +194,12 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 - `eval_batch` reuses a parsed expression across samples. Python's `rustmath_py.evaluate_batch("a/x", "x", [-1, 0, 1], {"a": 2})` returns `[-2.0, None, 2.0]`. The WebAssembly export `evaluate_batch_json` accepts JSON text for the last argument and returns a JSON array with `null` at undefined points.
 - RK45 and TR-BDF2 report an error when the step budget expires before reaching the endpoint. Numerical limit and root searches remain approximate.
 - `rustmath-cli --to lean4-verify-value "1/3+1/6"` checks an exact result using Mathlib. Exit codes are 0 for success, 2 for invalid or approximate inputs and 3 for unverified claims. With a preconfigured `LEAN_PATH`, set `RUSTMATH_LEAN_MODE=stdin` to invoke the compiler directly.
+- A result counts as verified only when the code proves a finished theorem from Lean's standard axioms. Code with `sorry`, its own `axiom` or no theorem is reported as unverified.
+- Expressions deeper than 400 levels, such as a sum of more than 400 terms, return an error instead of exhausting the stack. Split them into parts.
+- Celsius and Fahrenheit values are temperature points: `20 degC` is 293.15 K. Write a temperature difference in kelvin, as in `20 degC + 5 K`.
+- After `m = 15 kg`, `12 m/s` still means metres per second: next to another unit, `m` and `s` keep their unit meaning. A product such as `2*m` uses the variable.
+- `MathWorksheet` passes rows with matrix algebra, sums, calculus or functions of several variables to the scope engine that Studio uses. An undefined name stays an error in `MathWorksheet`, while Studio keeps it symbolic.
+- Evaluating a selected part of a formula in the editor replaces that part by its value. The selection stays unchanged if this would alter the formula, as for `1+2` in `1+2*4`.
 
 Run the [reliability tests](crates/rustmath-core/tests/reliability.rs) with `cargo test -p rustmath-core --test reliability`.
 

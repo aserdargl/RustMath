@@ -1,0 +1,93 @@
+# RustMath — Mükemmelliğe Yol Haritası
+
+Durum: WP1–WP19 çekirdekleri tamam; bütün testler, clippy ve probe grupları temiz. Her paketin altında
+**Yapıldı** / **Kalan** satırları var. Bu belge kalan eksikleri iş paketlerine (WP) böler; her paket aynı
+kabul kapısından geçer.
+
+## Kabul kapısı (her WP için)
+
+1. `cargo test --workspace --exclude rustmath-qt` ve `cargo clippy ... -- -D warnings` temiz.
+2. Paketin kendi test dosyası; beklenen değerler bağımsız kaynaktan (ders kitabı, mpmath/scipy, elle hesap).
+3. Kör test: yazarın görmediği en az 20 örnek, sayısal doğrulama (türev ↔ sonlu fark, integral ↔ türevi,
+   kök ↔ yerine koyma, ODE ↔ denkleme koyma, dönüşüm ↔ sayısal integral).
+4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
+5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
+
+## WP11 — Cebir çekirdeği
+- Kübik için kesin Cardano (Δ>0 kök ifadesi, Δ<0 trigonometrik biçim), dördüncü derece için Ferrari.
+- ℚ üzerinde çarpanlara ayırma: kare-serbest ayrışım + rasyonel kök + Kronecker (derece ≤ 8), çok değişkenli
+  ikinci dereceden biçimler.
+- CLI: `--to factor`, `--to expand`, `--to apart`, `--to together`, `--to collect`.
+- **Yapıldı:** Cardano (rasyonel √Δ'de `1 + ∛6` gibi sade biçim), trigonometrik kübik, Ferrari, ℚ üzerinde çarpanlara
+  ayırma (derece ≤ 16), çok değişkenli ve homojen çarpanlar, `factor/expand/apart/together/collect` CLI hedefleri,
+  adım adım çözümde ikinci derece kökleri kesin (`−2 ± √3`).
+
+## WP12 — Sadeleştirme 2
+- Toplamlarda kesirleri birleştirme (`together`) ve ortak çarpan çıkarma; `x/√(1+x²)` türevi → `(1+x²)^{-3/2}`.
+- İç içe kök açma: `√(a+b√c) = √m + √n`.
+- trigsimp: çift/yarım açı, toplam-çarpım, `1+tan² = sec²`; log kuralları varsayımlarla (`assumptions.rs`).
+- **Yapıldı:** `together`, iç içe kök açma (`√(3+2√2) = 1+√2`), `sin²+cos² = 1`, `2 sin x cos x = sin 2x`.
+- **Yapıldı (2):** `1+tan² = sec²`, `sin x cos y + cos x sin y = sin(x+y)`.
+- **Kalan:** varsayımlı log birleştirme; tanım kümesini genişleten `sin 2x / cos x → 2 sin x` bilerek yapılmaz.
+
+## WP13 — Denklem, eşitsizlik, küme eksikleri
+- Trigonometrik ve üstel eşitsizlikler (periyodik aralık aileleri, monoton dönüşüm).
+- İrrasyonel aralık uçlarını kesin yazma (`1 ± √2`).
+- Polinom sistemlerinde karmaşık çözümler; Gröbner sonuçlarında kök ifadeleri.
+- Karışık parantezli aralıklar `[a,b)`, `ℕ`, `ℤ` kümeleri, küme üyeliği.
+- **Yapıldı:** periyodik trigonometrik ve üstel eşitsizlikler, kesin aralık uçları, `[a,b)`, `ℕ`, `ℤ`, tümleyen.
+- **Yapıldı (2):** polinom sistemlerinde kesin karmaşık çözümler, `x = ±a + 2kπ` yazımı.
+
+## WP14 — Matris 2
+- Adlı matris değişkenleri (`A := …` worksheet tanımları).
+- 3×3/4×4 kesin özdeğerler (karakteristik polinom + WP11 kapalı formlar).
+- Jordan biçimi, matris fonksiyonları `sin/cos/log/√` (Schur–Parlett / özdeğer ayrışımı).
+- **Yapıldı:** QR özdeğer takılmasında karakteristik polinoma düşen doğrulama (eski hata: `[[1,2,0],[0,1,3],[1,0,1]]`
+  için λ = 1,1,1; 400 rastgele matriste numpy ile 400/400), 3×3/4×4 kesin özdeğerler, `sin/cos/tan/sinh/cosh/tanh/√/log`
+  matris fonksiyonları (scipy ile 49/49, negatif özdeğerde gerçel kök/log uydurulmaz).
+- **Yapıldı (2):** `A := …; A^{-1}B` programları, `\operatorname{jordan}`, `x⁴+1` köklerinin kesin biçimi.
+
+## WP15 — Analiz 2
+- Çok değişkenli limitler (yol testleri + kutupsal koordinat).
+- Genel yollarda kontur integralleri, kalıntıların kesin hesabı.
+- Mellin, Hankel dönüşümleri; tablo dışı ters Laplace için Bromwich sayısal ters dönüşüm.
+- Risch-lite: temel olmayan integralleri tanıma (`∫e^{x²}` → `erfi`, `∫sin x/x` → `Si`) ve "temel kapalı form yok" kanıtı
+  (Liouville testi, basit durumlar).
+- **Yapıldı:** belirli integral ve sonsuz seri/çarpımların kapalı form tanıması (`--to closed`: π²/6, π⁴/90, π⁶/945,
+  ζ(3), G, ln 2, Wallis 2/π, π coth π …), sonsuz seri ıraksama tespiti, `∫e^{x²}` → `erfi`.
+- **Yapıldı (2):** çok değişkenli limitler, genel yollarda kontur integrali, Mellin/Hankel, dilogaritma ve eliptik integraller,
+  `1/√(s²±a²)` ve `e^{-k√s}` ters Laplace dönüşümleri, `ψ⁽ⁿ⁾(x)`.
+- **Kalan:** tam Risch algoritması ("temel kapalı form yok" kanıtı), Bromwich sayısal ters dönüşüm.
+
+## WP16 — ODE 2
+- Airy/Bessel tipi denklemler özel fonksiyon çözümleriyle; Frobenius seri çözümleri.
+- Lineer sistemlerde tekrarlı karmaşık özdeğerler (Jordan blokları).
+- Ayrılabilir PDE'ler: ısı, dalga, Laplace (dikdörtgen bölge, Fourier serisi).
+- **Yapıldı:** Airy (`y'' = (ax+b)y`), Bessel J/Y ve I/K, `u'' + a xᵐ u = 0`, Legendre P/Q, Riccati → Airy/Bessel
+  (`y' = y² + x`, `y' = x² + y²`), mertebe düşürme (y veya x içermeyen 2. mertebe). Özel fonksiyonlar scipy ile 13/13.
+- **Yapıldı (2):** Frobenius ve Taylor seri çözümleri (`--to ode-series`), tekrarlı karmaşık özdeğerler, `y'' = a y³ + b y` ve sarkaç
+  (Jacobi fonksiyonları), PDE'ler (`--to pdsolve`: taşınım, Burgers tipi, ısı, dalga, Laplace).
+- **Kalan:** değişken katsayılı genel sistemler, ikiden çok uzay boyutunda PDE'ler.
+
+## WP17 — Sertifikalı hassasiyet
+- atan, asin, acos, sinh ailesi, Γ, erf için aralık aritmetiğiyle kanıtlı kapsama (certified mode).
+- **Yapıldı:** arctan, arcsin, arccos, arccot, atan2, sinh/cosh/tanh/coth/sech/csch, arsinh/arcosh/artanh, cot/sec/csc,
+  log₂, log_b, erf, erfc, Γ (x! ve negatif kesirli x dahil), Beta, hypot; 40 basamakta bağımsız referansla 21/21.
+- **Yapıldı (2):** γ, Si, Ci, Ei, E₁, li, ζ, Bessel J/Y/I/K, Airy ve türevleri.
+- **Kalan:** polilogaritma, Lambert W ve eliptik fonksiyonlar için sertifikalı kapsama.
+
+## WP18 — Adlandırma ve arayüz
+- `\operatorname{Ai}'(x)`, `\operatorname{Bi}'(x)`, `\psi^{(n)}(x)` LaTeX adları ve gidiş-dönüş.
+- Yeni CLI hedeflerinin (`sets`, `matrix`, `dsolve`, dönüşümler, `factor` …) Qt uygulamasına bağlanması.
+- **Yapıldı:** `\operatorname{Ai}'(x)`, `\operatorname{Bi}'(x)` yazımı ve geri okunması.
+
+- **Yapıldı (2):** `\psi^{(n)}(x)` yazımı; Studio CAS panelinde 16 yeni işlem (dif. denklem, seri, KDD, dönüşümler, kapalı form,
+  matris programı, küme, 30 sertifikalı basamak).
+
+## WP19 — Kalite kapıları
+- Özellik tabanlı fuzz: rastgele ifade üret → türev/sonlu fark, integral/türev, tidy/sayısal eşitlik.
+- Performans ölçümleri (büyük polinom, 100 basamak, 50×50 matris) ve CI'da regresyon eşiği.
+- **Yapıldı:** `tests/fuzz_properties.rs`, `tests/performance.rs`; özyinelemeli çözücüler geniş yığınlı iş parçacığında çalışır.
+
+## Sıra
+Sıradaki: her paketin **Kalan** satırları.

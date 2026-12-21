@@ -26,7 +26,7 @@ fn print_usage() {
          Desteklenen formatlar (--to):\n\
            Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
            Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf (--math-font path.ttf) | json\n\
-           CAS & Analiz: decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | limit | taylor | gradient | sets | matrix\n\
+           CAS & Analiz: decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | mellin | hankel (--order ν) | pdsolve (--ic \"u(x,0)=...\") | ode-series (--point 0 --order 6) | limit | taylor | gradient | sets | matrix | closed | factor | expand | apart | together | collect\n\
                          steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-integrate (--conditional) | lean4-limit --point 0 | lean4-definite --point 0,1\n\
          \n\
          Seçenekler:\n\
@@ -44,6 +44,14 @@ fn print_usage() {
 }
 
 fn main() {
+    // Deep symbolic recursion needs more than the 1 MiB Windows main-thread stack.
+    let worker = std::thread::Builder::new().stack_size(256 << 20).spawn(real_main).expect("çalışma iş parçacığı başlatılamadı");
+    if worker.join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn real_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
@@ -69,6 +77,7 @@ fn main() {
     let mut ics_raw: Vec<String> = Vec::new();
     let mut point_str = String::from("0");
     let mut order: usize = 5;
+    let mut order_explicit = false;
     let mut target_unit: Option<String> = None;
     let mut dpi: f32 = 300.0;
     let mut bg_color: Option<String> = None;
@@ -193,6 +202,7 @@ fn main() {
                 if let Some(v) = args.get(i + 1) {
                     if let Ok(n) = v.parse::<usize>() {
                         order = n.min(12);
+                        order_explicit = true;
                     }
                     i += 2;
                     continue;
@@ -392,7 +402,7 @@ fn main() {
         "json" | "ast" => {
             println!("{}", serde_json::to_string_pretty(&ast).unwrap_or_default());
         }
-        "matrix" => match rustmath_core::matrix_expr::evaluate_matrix_expr(&ast, &vars) {
+        "matrix" => match rustmath_core::matrix_expr::evaluate_matrix_program(&input, &vars) {
             Ok(v) => println!("{}", v.to_latex()),
             Err(e) => {
                 eprintln!("Hata: {}", e);
@@ -457,6 +467,28 @@ fn main() {
                     rep.error.unwrap_or_else(|| "Hesaplanamadı".into())
                 );
                 std::process::exit(2);
+            }
+        }
+        "factor" | "expand" | "apart" | "together" | "collect" => {
+            let rep = analyze_mathlist(&ast, &vars);
+            let Some(expr) = rep.expr else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            };
+            use rustmath_core::algebra;
+            let out = match target.as_str() {
+                "factor" => algebra::factor_full(&expr),
+                "expand" => Some(rustmath_core::poly::expand(&expr)),
+                "apart" => algebra::apart(&expr, &wrt),
+                "together" => algebra::together(&expr),
+                _ => algebra::collect(&expr, &wrt),
+            };
+            match out {
+                Some(e) => println!("{}", expr_to_latex(&e)),
+                None => {
+                    eprintln!("Hata: Bu ifade için {target} uygulanamadı (rasyonel katsayılı polinom/rasyonel ifade gerekir).");
+                    std::process::exit(2);
+                }
             }
         }
         "simplify" => {
@@ -536,6 +568,31 @@ fn main() {
             };
             match result {
                 Ok(res) => println!("{}", expr_to_latex(&res)),
+                Err(e) => {
+                    eprintln!("Hata: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "mellin" | "hankel" => {
+            let expr = rustmath_core::mathlist_to_expr(&ast).unwrap_or_else(|e| {
+                eprintln!("Hata: {e}");
+                std::process::exit(2);
+            });
+            let result = if target == "mellin" {
+                let from = if wrt_explicit { wrt.as_str() } else { "x" };
+                rustmath_core::transforms_mellin::mellin(&expr, from, to_var.as_deref().unwrap_or("s")).map(|m| {
+                    let end = |v: f64| if v == f64::INFINITY { "\\infty".to_string() } else if v == f64::NEG_INFINITY { "-\\infty".to_string() } else { v.to_string() };
+                    format!("{},\\quad {} < \\operatorname{{Re}} s < {}", expr_to_latex(&m.transform), end(m.strip.0), end(m.strip.1))
+                })
+            } else {
+                // `--order` is the order ν of the Bessel kernel (default 0).
+                let from = if wrt_explicit { wrt.as_str() } else { "r" };
+                let nu = if order_explicit { order as f64 } else { 0.0 };
+                rustmath_core::transforms_mellin::hankel(&expr, from, to_var.as_deref().unwrap_or("k"), nu).map(|e| expr_to_latex(&e))
+            };
+            match result {
+                Ok(text) => println!("{text}"),
                 Err(e) => {
                     eprintln!("Hata: {e}");
                     std::process::exit(2);
@@ -634,8 +691,8 @@ fn main() {
                 }
             }
         }
-        "sets" => match rustmath_core::sets::evaluate_set(&ast) {
-            Ok(set) => println!("{}", set.to_latex()),
+        "sets" => match rustmath_core::sets::evaluate_set_latex(&input) {
+            Ok(set) => println!("{set}"),
             Err(e) => {
                 eprintln!("Hata: {}", e);
                 std::process::exit(2);
@@ -713,6 +770,23 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        "closed" => {
+            let Ok(expr) = rustmath_core::mathlist_to_expr(&ast) else {
+                eprintln!("Hata: İfade ayrıştırılamadı.");
+                std::process::exit(2);
+            };
+            match rustmath_core::calculus::closed_form::closed_form(&expr) {
+                Some(cf) if cf.recognised => println!("{}  (sayısal tanıma, 1e-12 göreli doğrulukla; ≈ {})", cf.latex, cf.value),
+                Some(cf) => println!("{}  (≈ {})", cf.latex, cf.value),
+                None => {
+                    match rustmath_core::eval(&expr, &HashMap::new()) {
+                        Err(e) => eprintln!("Hata: {e}"),
+                        Ok(v) => eprintln!("Hata: Kapalı form bulunamadı (sayısal değer ≈ {v})."),
+                    }
+                    std::process::exit(2);
+                }
+            }
+        }
         "exact" | "rational" => {
             if let Ok(expr) = rustmath_core::mathlist_to_expr(&ast) {
                 let rvars: HashMap<String, rustmath_core::Rational> = vars
@@ -784,6 +858,36 @@ fn main() {
                 }
             }
             match rustmath_core::dsolve(&expr, &func, &var, &ics) {
+                Ok(sol) => println!("{}", sol.to_latex()),
+                Err(e) => {
+                    eprintln!("ODE Hatası: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "pdsolve" => {
+            let conditions: Vec<&str> = ics_raw.iter().map(String::as_str).collect();
+            match rustmath_core::pde::pdsolve(&input, &conditions) {
+                Ok(sol) => println!("{}", sol.to_latex()),
+                Err(e) => {
+                    eprintln!("KDD Hatası: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "ode-series" => {
+            let result = rustmath_core::mathlist_to_expr(&ast).and_then(|expr| {
+                let (func, inferred) = rustmath_core::infer_ode_func_and_var(&ast, &expr);
+                let var = dsolve_var.clone().unwrap_or(inferred);
+                let order = if order_explicit { order } else { 6 };
+                if ics_raw.is_empty() {
+                    let x0 = rustmath_core::mathlist_to_expr(&rustmath_core::parse_auto(&point_str)).and_then(|e| rustmath_core::eval(&e, &HashMap::new()))?;
+                    return rustmath_core::ode::series::frobenius(&expr, &func, &var, x0, order);
+                }
+                let ics = ics_raw.iter().map(|r| rustmath_core::parse_ic(r, Some(&func)).map(|(_, x, k, v)| (x, k, v))).collect::<Result<Vec<_>, _>>()?;
+                rustmath_core::ode::series::taylor(&expr, &func, &var, &ics, order)
+            });
+            match result {
                 Ok(sol) => println!("{}", sol.to_latex()),
                 Err(e) => {
                     eprintln!("ODE Hatası: {e}");

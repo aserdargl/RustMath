@@ -472,14 +472,6 @@ pub fn tex_inter_atom_space(
     (mu / 18.0) * size
 }
 
-/// Legacy inter-atom horizontal spacing helper (kept for backwards compatibility).
-pub fn inter_atom_space(prev: Option<SymbolClass>, next: Option<SymbolClass>, size: f32) -> f32 {
-    let (Some(p), Some(n)) = (prev, next) else {
-        return 0.0;
-    };
-    tex_inter_atom_space(AtomClass::from(p), AtomClass::from(n), MathStyle::Display, size)
-}
-
 /// Script font scaling factor by nesting depth (0 = display, 1 = script, 2+ = scriptscript).
 pub fn script_size(base_size: f32, depth: u8) -> f32 {
     script_size_with_constants(base_size, depth, &MathConstants::default())

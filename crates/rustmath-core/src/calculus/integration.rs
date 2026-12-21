@@ -365,6 +365,11 @@ pub(super) fn integrate_staged(
         return Ok(res);
     }
 
+    // Dilogarithm family and elliptic integrals: recognised shapes only, each one verified.
+    if let Some(res) = super::integration_special::try_special_functions(expr, var) {
+        return Ok(res);
+    }
+
     // Stage 4 (early): Trig & hyperbolic powers and products
     if let Some(res) = try_trig_integrate(expr, var, depth) {
         return Ok(res);
@@ -777,8 +782,8 @@ pub(super) fn verify_antiderivative(integrand: &Expr, candidate: &Expr, var: &st
 
     // Collect extra free variables (parameters like `a`, `y`, etc.)
     let mut free_vars = BTreeSet::new();
-    collect_vars_calc(integrand, &mut free_vars);
-    collect_vars_calc(candidate, &mut free_vars);
+    crate::cas::collect_vars(integrand, &mut free_vars);
+    crate::cas::collect_vars(candidate, &mut free_vars);
     free_vars.remove(var);
     free_vars.remove("pi");
     free_vars.remove("π");

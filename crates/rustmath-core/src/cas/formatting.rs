@@ -6,7 +6,13 @@ pub fn expr_to_latex(expr: &Expr) -> String {
 }
 
 pub(super) fn format_num(v: f64) -> String {
-    v.to_string()
+    if v == f64::INFINITY {
+        "\\infty".into()
+    } else if v == f64::NEG_INFINITY {
+        "-\\infty".into()
+    } else {
+        v.to_string()
+    }
 }
 
 pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
@@ -14,7 +20,7 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
         Expr::Num(v) if parent_prec >= 4 && *v < 0.0 => format!("\\left({v}\\right)"),
         Expr::Num(v) => format_num(*v),
         Expr::Var(v) => {
-            if v == "pi" {
+            if v == "pi" || v == "π" {
                 "\\pi".into()
             } else if v == "ω" || v == "omega" {
                 "\\omega".into()
@@ -57,6 +63,8 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             let ls = expr_to_latex_prec(a, 2);
             let rs = expr_to_latex_prec(b, 2);
             let sep = match (a.as_ref(), b.as_ref()) {
+                // `3·1^2` must not run together as `31^2`
+                _ if rs.starts_with(|c: char| c.is_ascii_digit()) => " \\cdot ",
                 (Expr::Var(_), Expr::Call(_, _)) |
                 (Expr::Num(_), Expr::Var(_) | Expr::Call(_, _) | Expr::Pow(_, _)) => "",
                 _ => " \\cdot ",
@@ -132,6 +140,12 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             "airy_bi" | "Bi" => {
                 format!("\\operatorname{{Bi}}\\left({}\\right)", expr_to_latex_prec(arg, 0))
             }
+            "airy_ai_prime" | "Ai_prime" | "aiprime" => {
+                format!("\\operatorname{{Ai}}'\\left({}\\right)", expr_to_latex_prec(arg, 0))
+            }
+            "airy_bi_prime" | "Bi_prime" | "biprime" => {
+                format!("\\operatorname{{Bi}}'\\left({}\\right)", expr_to_latex_prec(arg, 0))
+            }
             "elliptic_k" | "ellipk" | "K" => {
                 format!("\\operatorname{{K}}\\left({}\\right)", expr_to_latex_prec(arg, 0))
             }
@@ -169,6 +183,11 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             ("log", [x, b]) => format!(
                 "\\log_{{{}}}\\left({}\\right)",
                 expr_to_latex_prec(b, 0),
+                expr_to_latex_prec(x, 0)
+            ),
+            ("polygamma", [n, x]) => format!(
+                "\\psi^{{\\left({}\\right)}}\\left({}\\right)",
+                expr_to_latex_prec(n, 0),
                 expr_to_latex_prec(x, 0)
             ),
             ("beta" | "Beta", [a, b]) => format!(
@@ -328,6 +347,6 @@ pub(super) fn cond_to_latex(cond: &Condition) -> String {
 }
 
 pub fn expr_to_mathlist(expr: &Expr) -> MathList {
-    parse_latex(&expr_to_latex(expr))
+    super::notation::build(expr, 0)
 }
 

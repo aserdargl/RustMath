@@ -46,69 +46,81 @@ use crate::rational::Rational;
 /// Compute the unilateral symbolic Laplace transform
 /// `L{f(t)}(s) = ∫_{0^-}^{∞} f(t) e^{-s t} dt`.
 pub fn laplace(f: &Expr, t: &str, s: &str) -> Result<Expr, String> {
-    if t.is_empty() || s.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let t_var = resolve_input_var(f, t);
-    let expanded = expand_for_laplace(f, &t_var);
-    let raw = laplace_expr(&expanded, &t_var, s, 0)?;
-    Ok(simplify_laplace_output(&clean_transform_expr(&raw), s))
+    crate::calculus::big_stack(move || {
+        if t.is_empty() || s.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let t_var = resolve_input_var(f, t);
+        let expanded = expand_for_laplace(f, &t_var);
+        let raw = laplace_expr(&expanded, &t_var, s, 0)?;
+        Ok(simplify_laplace_output(&clean_transform_expr(&raw), s))
+    })
 }
 
 /// Compute the symbolic inverse Laplace transform `L^{-1}{F(s)}(t)`.
 pub fn inverse_laplace(f: &Expr, s: &str, t: &str) -> Result<Expr, String> {
-    if s.is_empty() || t.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let s_var = resolve_input_var(f, s);
-    let raw = inverse_laplace_expr(f, &s_var, t, 0)?;
-    Ok(clean_transform_expr(&raw))
+    crate::calculus::big_stack(move || {
+        if s.is_empty() || t.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let s_var = resolve_input_var(f, s);
+        let raw = inverse_laplace_expr(f, &s_var, t, 0)?;
+        Ok(clean_transform_expr(&raw))
+    })
 }
 
 /// Compute the symbolic continuous Fourier transform under the convention
 /// `F{f(t)}(ω) = ∫_{-∞}^{∞} f(t) e^{-i ω t} dt`.
 pub fn fourier(f: &Expr, t: &str, omega: &str) -> Result<Expr, String> {
-    if t.is_empty() || omega.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let t_var = resolve_input_var(f, t);
-    let expanded = expand_for_transform(f, &t_var);
-    let raw = fourier_expr(&expanded, &t_var, omega, 0)?;
-    Ok(clean_fourier_expr(&raw))
+    crate::calculus::big_stack(move || {
+        if t.is_empty() || omega.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let t_var = resolve_input_var(f, t);
+        let expanded = expand_for_transform(f, &t_var);
+        let raw = fourier_expr(&expanded, &t_var, omega, 0)?;
+        Ok(clean_fourier_expr(&raw))
+    })
 }
 
 /// Compute the symbolic inverse continuous Fourier transform under the convention
 /// `F^{-1}{F(ω)}(t) = (1 / 2π) ∫_{-∞}^{∞} F(ω) e^{i ω t} dω`.
 pub fn inverse_fourier(f: &Expr, omega: &str, t: &str) -> Result<Expr, String> {
-    if omega.is_empty() || t.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let w_var = resolve_input_var(f, omega);
-    let expanded = expand_for_transform(f, &w_var);
-    let raw = inverse_fourier_expr(&expanded, &w_var, t, 0)?;
-    Ok(clean_fourier_expr(&raw))
+    crate::calculus::big_stack(move || {
+        if omega.is_empty() || t.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let w_var = resolve_input_var(f, omega);
+        let expanded = expand_for_transform(f, &w_var);
+        let raw = inverse_fourier_expr(&expanded, &w_var, t, 0)?;
+        Ok(clean_fourier_expr(&raw))
+    })
 }
 
 /// Compute the unilateral symbolic Z-transform
 /// `Z{x[n]}(z) = ∑_{n=0}^{∞} x[n] z^{-n}`.
 pub fn z_transform(f: &Expr, n: &str, z: &str) -> Result<Expr, String> {
-    if n.is_empty() || z.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let n_var = resolve_input_var(f, n);
-    let expanded = expand_for_transform(f, &n_var);
-    let raw = z_transform_expr(&expanded, &n_var, z, 0)?;
-    Ok(clean_transform_expr(&raw))
+    crate::calculus::big_stack(move || {
+        if n.is_empty() || z.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let n_var = resolve_input_var(f, n);
+        let expanded = expand_for_transform(f, &n_var);
+        let raw = z_transform_expr(&expanded, &n_var, z, 0)?;
+        Ok(clean_transform_expr(&raw))
+    })
 }
 
 /// Compute the causal symbolic inverse Z-transform `Z^{-1}{X(z)}(n)` for rational `X(z)`.
 pub fn inverse_z_transform(f: &Expr, z: &str, n: &str) -> Result<Expr, String> {
-    if z.is_empty() || n.is_empty() {
-        return Err("Dönüşüm değişken adları boş olamaz".into());
-    }
-    let z_var = resolve_input_var(f, z);
-    let raw = inverse_z_expr(f, &z_var, n, 0)?;
-    Ok(clean_transform_expr(&raw))
+    crate::calculus::big_stack(move || {
+        if z.is_empty() || n.is_empty() {
+            return Err("Dönüşüm değişken adları boş olamaz".into());
+        }
+        let z_var = resolve_input_var(f, z);
+        let raw = inverse_z_expr(f, &z_var, n, 0)?;
+        Ok(clean_transform_expr(&raw))
+    })
 }
 
 // ============================================================================
@@ -2312,7 +2324,59 @@ fn inverse_laplace_expr(expr: &Expr, s: &str, t: &str, depth: usize) -> Result<E
         )));
     }
 
+    if let Some(res) = inverse_laplace_root(&e, s, t) {
+        return Ok(res);
+    }
+
     Err("Bu ifadenin sembolik ters Laplace dönüşümü desteklenmiyor".into())
+}
+
+/// `c/√(s²±a²) → c·J₀(at), c·I₀(at)`, `e^{-k√s} → k/(2√(πt³))·e^{-k²/4t}`, `e^{-k√s}/s → erfc(k/(2√t))`.
+fn inverse_laplace_root(e: &Expr, s: &str, t: &str) -> Option<Expr> {
+    let time = || Expr::Var(t.into());
+    let root = |x: Expr| Expr::Call("sqrt".into(), Box::new(x));
+    // k in e^{-k√s}
+    let decay = |e: &Expr| -> Option<f64> {
+        let exponent = match e {
+            Expr::Call(f, u) if f == "exp" => u.as_ref(),
+            Expr::Pow(b, u) if matches!(b.as_ref(), Expr::Var(v) if v == "e") => u.as_ref(),
+            _ => return None,
+        };
+        let at = |v: f64| eval(exponent, &HashMap::from([(s.to_string(), v)])).ok();
+        let k = -at(1.0)?;
+        let fits = [0.25, 2.0, 9.0].iter().all(|&v: &f64| at(v).is_some_and(|y| (y + k * v.sqrt()).abs() < 1e-12 * k.abs()));
+        (k > 0.0 && fits).then_some(k)
+    };
+    if let Some(k) = decay(e) {
+        let tail = Expr::Call("exp".into(), Box::new(div_e(clean_f64_expr(-k * k / 4.0), time())));
+        let scale = mul_e(Expr::Num(2.0), root(mul_e(Expr::Var("pi".into()), pow_e(time(), Expr::Num(3.0)))));
+        return Some(div_e(mul_e(clean_f64_expr(k), tail), scale));
+    }
+    let Expr::Div(num, den) = e else { return None };
+    if matches!(den.as_ref(), Expr::Var(v) if v == s)
+        && let Some(k) = decay(num)
+    {
+        let arg = div_e(clean_f64_expr(k), mul_e(Expr::Num(2.0), root(time())));
+        return Some(Expr::Call("erfc".into(), Box::new(arg)));
+    }
+    if has_var(num, s) {
+        return None;
+    }
+    let inside = match den.as_ref() {
+        Expr::Call(f, u) if f == "sqrt" => u.as_ref(),
+        Expr::Pow(u, p) if eval_const_real(p) == Some(0.5) => u.as_ref(),
+        _ => return None,
+    };
+    let p = crate::poly::UniPoly::from_expr(inside, s)?;
+    let c: Vec<f64> = p.coeffs.iter().map(|c| c.to_f64()).collect();
+    let [c0, c1, c2] = c[..] else { return None };
+    if c1 != 0.0 || c0 == 0.0 || c2 <= 0.0 {
+        return None;
+    }
+    let a = simplify(&root(clean_f64_expr((c0 / c2).abs())));
+    let kernel = if c0 > 0.0 { "bessel_j" } else { "bessel_i" };
+    let value = Expr::CallMulti(kernel.into(), vec![Expr::Num(0.0), simplify(&mul_e(a, time()))]);
+    Some(simplify(&mul_e(div_e((**num).clone(), root(clean_f64_expr(c2))), value)))
 }
 
 fn contains_exp_of_var(expr: &Expr, var: &str) -> bool {

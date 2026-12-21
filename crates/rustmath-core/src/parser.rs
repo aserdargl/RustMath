@@ -140,11 +140,14 @@ struct LatexParser<'a> {
     pos: usize,
     depth: usize,
     in_abs: bool,
+    /// Positions after an opening bracket that has no partner. Without this, every
+    /// enclosing bracket would parse the rest again and the work would double per bracket.
+    unclosed: std::collections::HashSet<usize>,
 }
 
 impl<'a> LatexParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0, depth: 0, in_abs: false }
+        Self { src, pos: 0, depth: 0, in_abs: false, unclosed: Default::default() }
     }
 
     fn rest(&self) -> &'a str {
@@ -216,10 +219,12 @@ impl<'a> LatexParser<'a> {
                 self.bump();
             }
             list
-        } else if let Some(node) = self.parse_atom() {
-            MathList::single(node)
         } else {
-            MathList::new()
+            // `\frac\frac…` nests without braces, so it counts towards the depth too.
+            self.depth += 1;
+            let node = self.parse_atom();
+            self.depth -= 1;
+            node.map(MathList::single).unwrap_or_default()
         }
     }
 
@@ -500,7 +505,8 @@ impl<'a> LatexParser<'a> {
     }
 
     fn try_parse_delimited(&mut self, closing: char) -> Option<MathList> {
-        if self.depth >= MAX_PARSE_DEPTH {
+        let start = self.pos;
+        if self.depth >= MAX_PARSE_DEPTH || self.unclosed.contains(&start) {
             return None;
         }
         self.depth += 1;
@@ -539,6 +545,9 @@ impl<'a> LatexParser<'a> {
             }
         };
         self.depth -= 1;
+        if res.is_none() {
+            self.unclosed.insert(start);
+        }
         res
     }
 
@@ -966,43 +975,6 @@ impl<'a> LatexParser<'a> {
                 }
             }
             _ => '.',
-        }
-    }
-
-    #[allow(dead_code)]
-    fn read_delimiter_token(&mut self) -> DelimiterKind {
-        self.skip_ws();
-        match self.peek() {
-            Some('(') | Some(')') => {
-                self.bump();
-                DelimiterKind::Paren
-            }
-            Some('[') | Some(']') => {
-                self.bump();
-                DelimiterKind::Bracket
-            }
-            Some('|') => {
-                self.bump();
-                DelimiterKind::Abs
-            }
-            Some('.') => {
-                self.bump();
-                DelimiterKind::Paren
-            }
-            Some('\\') => {
-                self.bump();
-                let name = self.read_command_name();
-                match name.as_str() {
-                    "{" | "}" => DelimiterKind::Brace,
-                    "|" | "Vert" | "lVert" | "rVert" => DelimiterKind::Norm,
-                    "vert" | "lvert" | "rvert" => DelimiterKind::Abs,
-                    "langle" | "rangle" => DelimiterKind::Angle,
-                    "lfloor" | "rfloor" => DelimiterKind::Floor,
-                    "lceil" | "rceil" => DelimiterKind::Ceil,
-                    _ => DelimiterKind::Paren,
-                }
-            }
-            _ => DelimiterKind::Paren,
         }
     }
 }
@@ -1980,6 +1952,13 @@ pub(crate) fn is_callable_latex_command(cmd: &str) -> bool {
             | "Si"
             | "Ci"
             | "Ei"
+            | "Ti2"
+            | "Cl2"
+            | "sn"
+            | "cn"
+            | "dn"
+            | "EllipticF"
+            | "EllipticE"
             | "li"
             | "Ai"
             | "Bi"

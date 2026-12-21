@@ -576,10 +576,10 @@ impl PyMathEditor {
     // --- Built-in CAS Utilities ---
 
     #[pyo3(signature = (vars = None))]
-    fn evaluate(&self, vars: Option<HashMap<String, f64>>) -> Option<f64> {
-        let map = vars.unwrap_or_default();
+    fn evaluate(&self, vars: Option<HashMap<String, f64>>) -> PyResult<Option<f64>> {
+        let map = checked_bindings(vars)?;
         let rep = analyze_mathlist(&self.inner.root, &map);
-        rep.matrix_determinant.or(rep.numeric_value)
+        Ok(rep.matrix_determinant.or(rep.numeric_value))
     }
 
     #[pyo3(signature = (var = "x"))]
@@ -602,7 +602,7 @@ impl PyMathEditor {
 
     #[pyo3(signature = (var = "x", vars = None))]
     fn find_roots(&self, var: &str, vars: Option<HashMap<String, f64>>) -> PyResult<Vec<f64>> {
-        let map = vars.unwrap_or_default();
+        let map = checked_bindings(vars)?;
         let rep = analyze_mathlist(&self.inner.root, &map);
         let expr = rep
             .expr
@@ -717,7 +717,7 @@ impl PyMathEditor {
 
     #[pyo3(signature = (vars = None))]
     fn analyze_matrix_json(&self, vars: Option<HashMap<String, f64>>) -> PyResult<String> {
-        let map = vars.unwrap_or_default();
+        let map = checked_bindings(vars)?;
         if self.inner.root.nodes.len() == 1
             && let Node::Matrix { rows, .. } = &self.inner.root.nodes[0]
         {
@@ -777,6 +777,7 @@ impl PyMathWorksheet {
         self.inner.replace_rows(rows);
     }
 
+    #[allow(clippy::type_complexity)]
     fn results(&self) -> Vec<(&str, bool, Option<(&str, f64)>)> {
         self.inner
             .rows
@@ -827,24 +828,28 @@ impl PyMathWorksheet {
 }
 
 #[pyfunction]
-fn convert_formula(text: &str, target: &str) -> PyResult<String> {
-    let lang = TargetLang::from_cli_name(target)
-        .ok_or_else(|| PyValueError::new_err(format!("Unknown target format: {target}")))?;
-    let ast = parse_auto(text);
-    Ok(generate_code(&ast, lang))
+fn convert_formula(py: Python<'_>, text: &str, target: &str) -> PyResult<String> {
+    py.detach(move || {
+        let lang = TargetLang::from_cli_name(target)
+            .ok_or_else(|| PyValueError::new_err(format!("Unknown target format: {target}")))?;
+        let ast = parse_auto(text);
+        Ok(generate_code(&ast, lang))
+    })
 }
 
 #[pyfunction]
-fn try_convert_formula(text: &str, target: &str) -> PyResult<String> {
-    let lang = TargetLang::from_cli_name(target)
-        .ok_or_else(|| PyValueError::new_err(format!("Unknown target format: {target}")))?;
-    let trimmed = text.trim();
-    let ast = if trimmed.contains('\\') {
-        parse_auto(trimmed)
-    } else {
-        try_parse_datenburg_formula(trimmed).map_err(PyValueError::new_err)?
-    };
-    try_generate_code(&ast, lang).map_err(PyValueError::new_err)
+fn try_convert_formula(py: Python<'_>, text: &str, target: &str) -> PyResult<String> {
+    py.detach(move || {
+        let lang = TargetLang::from_cli_name(target)
+            .ok_or_else(|| PyValueError::new_err(format!("Unknown target format: {target}")))?;
+        let trimmed = text.trim();
+        let ast = if trimmed.contains('\\') {
+            parse_auto(trimmed)
+        } else {
+            try_parse_datenburg_formula(trimmed).map_err(PyValueError::new_err)?
+        };
+        try_generate_code(&ast, lang).map_err(PyValueError::new_err)
+    })
 }
 
 #[pyfunction]
@@ -927,90 +932,111 @@ impl PySvgRenderer {
 
 #[pyfunction]
 #[pyo3(signature = (text, font_size = 32.0, fg = "#111827", bg = None))]
-fn formula_to_svg(text: &str, font_size: f32, fg: &str, bg: Option<&str>) -> String {
-    let ast = parse_auto(text);
-    let ot = OpenTypeMathFont::from_embedded_or_system();
-    let layout = if let Some(ref f) = ot {
-        layout_math_with_aliases(&ast, f, font_size, None, false, &[])
-    } else {
-        layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
-    };
-    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &rustmath_layout::SvgRenderOptions {
-            fg_color: fg.into(), bg_color: bg.map(str::to_owned), ..rustmath_layout::SvgRenderOptions::vector_paths()
-        }).svg
+fn formula_to_svg(py: Python<'_>, text: &str, font_size: f32, fg: &str, bg: Option<&str>) -> String {
+    py.detach(move || {
+        let ast = parse_auto(text);
+        let ot = OpenTypeMathFont::from_embedded_or_system();
+        let layout = if let Some(ref f) = ot {
+            layout_math_with_aliases(&ast, f, font_size, None, false, &[])
+        } else {
+            layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
+        };
+        rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &rustmath_layout::SvgRenderOptions {
+                fg_color: fg.into(), bg_color: bg.map(str::to_owned), ..rustmath_layout::SvgRenderOptions::vector_paths()
+            }).svg
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, font_size = 18.0, fg = "currentColor", padding = 2.0, aliases = None))]
 fn render_inline_svg_json(
+    py: Python<'_>,
     text: &str,
     font_size: f32,
     fg: &str,
     padding: f32,
     aliases: Option<Vec<String>>,
 ) -> PyResult<String> {
-    let mut renderer = SvgRenderCache::new(16);
-    let list = aliases.unwrap_or_default();
-    let res = renderer.render_formula(None, text, font_size, fg, padding, true, &list, None);
-    serde_json::to_string(&res).map_err(|e| PyValueError::new_err(e.to_string()))
+    py.detach(move || {
+        let mut renderer = SvgRenderCache::new(16);
+        let list = aliases.unwrap_or_default();
+        let res = renderer.render_formula(None, text, font_size, fg, padding, true, &list, None);
+        serde_json::to_string(&res).map_err(|e| PyValueError::new_err(e.to_string()))
+    })
+}
+
+fn checked_bindings(vars: Option<HashMap<String, f64>>) -> PyResult<HashMap<String, f64>> {
+    let map = vars.unwrap_or_default();
+    rustmath_core::evaluation_scope::check_bindings(&map).map_err(PyValueError::new_err)?;
+    Ok(map)
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, vars = None))]
-fn evaluate_formula(text: &str, vars: Option<HashMap<String, f64>>) -> Option<f64> {
-    let ast = parse_auto(text);
-    let map = vars.unwrap_or_default();
-    let rep = analyze_mathlist(&ast, &map);
-    rep.matrix_determinant.or(rep.numeric_value)
+fn evaluate_formula(py: Python<'_>, text: &str, vars: Option<HashMap<String, f64>>) -> PyResult<Option<f64>> {
+    py.detach(move || {
+        let ast = parse_auto(text);
+        let map = checked_bindings(vars)?;
+        let rep = analyze_mathlist(&ast, &map);
+        Ok(rep.matrix_determinant.or(rep.numeric_value))
+    })
 }
 
 /// Decimal inputs and output are strings to preserve all supplied digits.
 #[pyfunction]
 #[pyo3(signature = (source, digits=50, vars=None, rounding="half-away", certified=false))]
-fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>, rounding: &str, certified: bool) -> PyResult<String> {
-    let mode = rounding.parse().map_err(PyValueError::new_err)?;
-    let evaluate=if certified {rustmath_core::evaluate_decimal_certified}else{rustmath_core::evaluate_decimal_with_rounding};
-    evaluate(source, &vars.unwrap_or_default(), digits, mode)
-        .map_err(PyValueError::new_err)
+fn evaluate_decimal(py: Python<'_>, source: &str, digits: u32, vars: Option<HashMap<String,String>>, rounding: &str, certified: bool) -> PyResult<String> {
+    py.detach(move || {
+        let mode = rounding.parse().map_err(PyValueError::new_err)?;
+        let evaluate=if certified {rustmath_core::evaluate_decimal_certified}else{rustmath_core::evaluate_decimal_with_rounding};
+        evaluate(source, &vars.unwrap_or_default(), digits, mode)
+            .map_err(PyValueError::new_err)
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (source, names, initial, bounds=None, method="lbfgs", constraints=None, starts=None, scale=false, workers=1))]
-fn minimize_json(source: &str, names: Vec<String>, initial: Vec<f64>,
+#[allow(clippy::too_many_arguments)]
+fn minimize_json(py: Python<'_>, source: &str, names: Vec<String>, initial: Vec<f64>,
     bounds: Option<Vec<(f64,f64)>>, method: &str, constraints: Option<Vec<String>>, starts: Option<Vec<Vec<f64>>>, scale: bool, workers:usize) -> PyResult<String> {
-    let options = rustmath_core::OptimizeOptions {
-        bounds: bounds.unwrap_or_default(),
-        method: match method {
-            "bfgs" => rustmath_core::Method::Bfgs,
-            "lbfgs" => rustmath_core::Method::Lbfgs(10),
-            _ => return Err(PyValueError::new_err("Expected bfgs or lbfgs")),
-        },
-        ..Default::default()
-    };
-    if scale || starts.is_some() {
-        let mut points = vec![initial];
-        points.extend(starts.unwrap_or_default());
-        let report=rustmath_core::search::multi_start(source,&names,&points,&constraints.unwrap_or_default(),&options,scale,workers)
+    py.detach(move || {
+        let options = rustmath_core::OptimizeOptions {
+            bounds: bounds.unwrap_or_default(),
+            method: match method {
+                "bfgs" => rustmath_core::Method::Bfgs,
+                "lbfgs" => rustmath_core::Method::Lbfgs(10),
+                _ => return Err(PyValueError::new_err("Expected bfgs or lbfgs")),
+            },
+            ..Default::default()
+        };
+        if scale || starts.is_some() {
+            let mut points = vec![initial];
+            points.extend(starts.unwrap_or_default());
+            let report=rustmath_core::search::multi_start(source,&names,&points,&constraints.unwrap_or_default(),&options,scale,workers)
+                .map_err(PyValueError::new_err)?;
+            return serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()));
+        }
+        if let Some(items) = constraints.filter(|items| !items.is_empty()) {
+            let result = rustmath_core::minimize_constrained(source, &names, &initial, &items, &options)
+                .map_err(PyValueError::new_err)?;
+            return serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()));
+        }
+        let result = rustmath_core::minimize_formula(source, &names, &initial, &options)
             .map_err(PyValueError::new_err)?;
-        return serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()));
-    }
-    if let Some(items) = constraints.filter(|items| !items.is_empty()) {
-        let result = rustmath_core::minimize_constrained(source, &names, &initial, &items, &options)
-            .map_err(PyValueError::new_err)?;
-        return serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()));
-    }
-    let result = rustmath_core::minimize_formula(source, &names, &initial, &options)
-        .map_err(PyValueError::new_err)?;
-    serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()))
+        serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()))
+    })
 }
 
 /// Parse once and evaluate many points. A domain error affects only that point.
 #[pyfunction]
 #[pyo3(signature = (text, variable, samples, vars = None))]
-fn evaluate_batch(text: &str, variable: &str, samples: Vec<f64>, vars: Option<HashMap<String,f64>>) -> PyResult<Vec<Option<f64>>> {
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text)).map_err(PyValueError::new_err)?;
-    Ok(rustmath_core::eval_batch(&expr,variable,&samples,&vars.unwrap_or_default())
-        .into_iter().map(Result::ok).collect())
+fn evaluate_batch(py: Python<'_>, text: &str, variable: &str, samples: Vec<f64>, vars: Option<HashMap<String,f64>>) -> PyResult<Vec<Option<f64>>> {
+    py.detach(move || {
+        let expr = rustmath_core::mathlist_to_expr(&parse_auto(text)).map_err(PyValueError::new_err)?;
+        rustmath_core::evaluation_scope::check_variable_binding(variable).map_err(PyValueError::new_err)?;
+        Ok(rustmath_core::eval_batch(&expr,variable,&samples,&checked_bindings(vars)?)
+            .into_iter().map(Result::ok).collect())
+    })
 }
 
 #[pyclass(name = "PlotSampler")]
@@ -1039,8 +1065,10 @@ impl PyPlotSampler {
         self.inner.var_name().to_string()
     }
 
-    fn set_var(&mut self, name: &str, value: f64) {
+    fn set_var(&mut self, name: &str, value: f64) -> PyResult<()> {
+        rustmath_core::evaluation_scope::check_variable_binding(name).map_err(PyValueError::new_err)?;
         self.inner.set_var(name, value);
+        Ok(())
     }
 
     fn eval_at(&self, x: f64) -> Option<f64> {
@@ -1049,15 +1077,17 @@ impl PyPlotSampler {
 
     /// Return flat `(xs, ys)` float vectors with `NaN` breaks — zero-JSON direct feed for CarbonPlot / NumPy.
     #[pyo3(signature = (x_min = -10.0, x_max = 10.0, num_samples = 600))]
-    fn sample_xy(&self, x_min: f64, x_max: f64, num_samples: usize) -> (Vec<f64>, Vec<f64>) {
-        let data = self.inner.sample(x_min, x_max, num_samples);
+    fn sample_xy(slf: Bound<'_, Self>, x_min: f64, x_max: f64, num_samples: usize) -> (Vec<f64>, Vec<f64>) {
+        let inner = slf.borrow().inner.clone();
+        let data = slf.py().detach(move || inner.sample(x_min, x_max, num_samples));
         (data.xs, data.ys)
     }
 
     /// Return full JSON payload: `segments`, `discontinuities` (jump/asymptote/hole), `roots`, `extrema`, `y_min`, `y_max`.
     #[pyo3(signature = (x_min = -10.0, x_max = 10.0, num_samples = 600))]
-    fn sample_json(&self, x_min: f64, x_max: f64, num_samples: usize) -> PyResult<String> {
-        let data = self.inner.sample(x_min, x_max, num_samples);
+    fn sample_json(slf: Bound<'_, Self>, x_min: f64, x_max: f64, num_samples: usize) -> PyResult<String> {
+        let inner = slf.borrow().inner.clone();
+        let data = slf.py().detach(move || inner.sample(x_min, x_max, num_samples));
         serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
@@ -1066,6 +1096,7 @@ impl PyPlotSampler {
 #[pyo3(signature = (text, var_name = "x", x_min = -10.0, x_max = 10.0, num_samples = 600, vars = None, aliases = None))]
 #[allow(clippy::too_many_arguments)]
 fn sample_curve_xy(
+    py: Python<'_>,
     text: &str,
     var_name: &str,
     x_min: f64,
@@ -1074,24 +1105,27 @@ fn sample_curve_xy(
     vars: Option<HashMap<String, f64>>,
     aliases: Option<Vec<String>>,
 ) -> PyResult<(Vec<f64>, Vec<f64>)> {
-    let alias_list = aliases.unwrap_or_default();
-    let data = sample_plot_curve(
-        text,
-        var_name,
-        x_min,
-        x_max,
-        num_samples,
-        vars.unwrap_or_default(),
-        &alias_list,
-    )
-    .map_err(PyValueError::new_err)?;
-    Ok((data.xs, data.ys))
+    py.detach(move || {
+        let alias_list = aliases.unwrap_or_default();
+        let data = sample_plot_curve(
+            text,
+            var_name,
+            x_min,
+            x_max,
+            num_samples,
+            vars.unwrap_or_default(),
+            &alias_list,
+        )
+        .map_err(PyValueError::new_err)?;
+        Ok((data.xs, data.ys))
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, var_name = "x", x_min = -10.0, x_max = 10.0, num_samples = 600, vars = None, aliases = None))]
 #[allow(clippy::too_many_arguments)]
 fn sample_curve_json(
+    py: Python<'_>,
     text: &str,
     var_name: &str,
     x_min: f64,
@@ -1100,41 +1134,45 @@ fn sample_curve_json(
     vars: Option<HashMap<String, f64>>,
     aliases: Option<Vec<String>>,
 ) -> PyResult<String> {
-    let alias_list = aliases.unwrap_or_default();
-    let data = sample_plot_curve(
-        text,
-        var_name,
-        x_min,
-        x_max,
-        num_samples,
-        vars.unwrap_or_default(),
-        &alias_list,
-    )
-    .map_err(PyValueError::new_err)?;
-    serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+    py.detach(move || {
+        let alias_list = aliases.unwrap_or_default();
+        let data = sample_plot_curve(
+            text,
+            var_name,
+            x_min,
+            x_max,
+            num_samples,
+            vars.unwrap_or_default(),
+            &alias_list,
+        )
+        .map_err(PyValueError::new_err)?;
+        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+    })
 }
 
 #[pyfunction]
-fn sample_curves_batch_json(requests_json: &str) -> PyResult<String> {
-    let reqs: Vec<BatchPlotRequest> = serde_json::from_str(requests_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid batch plot request JSON: {e}")))?;
-    let raw = sample_plot_curves_batch(&reqs);
-    let out: Vec<serde_json::Value> = raw
-        .into_iter()
-        .enumerate()
-        .map(|(idx, res)| match res {
-            Ok(data) => serde_json::to_value(data).unwrap_or_else(|_| serde_json::json!({})),
-            Err(err) => serde_json::json!({
-                "id": reqs.get(idx).and_then(|r| r.id.clone()),
-                "error": err,
-                "segments": [],
-                "discontinuities": [],
-                "roots": [],
-                "extrema": []
-            }),
-        })
-        .collect();
-    serde_json::to_string(&out).map_err(|e| PyValueError::new_err(e.to_string()))
+fn sample_curves_batch_json(py: Python<'_>, requests_json: &str) -> PyResult<String> {
+    py.detach(move || {
+        let reqs: Vec<BatchPlotRequest> = serde_json::from_str(requests_json)
+            .map_err(|e| PyValueError::new_err(format!("Invalid batch plot request JSON: {e}")))?;
+        let raw = sample_plot_curves_batch(&reqs);
+        let out: Vec<serde_json::Value> = raw
+            .into_iter()
+            .enumerate()
+            .map(|(idx, res)| match res {
+                Ok(data) => serde_json::to_value(data).unwrap_or_else(|_| serde_json::json!({})),
+                Err(err) => serde_json::json!({
+                    "id": reqs.get(idx).and_then(|r| r.id.clone()),
+                    "error": err,
+                    "segments": [],
+                    "discontinuities": [],
+                    "roots": [],
+                    "extrema": []
+                }),
+            })
+            .collect();
+        serde_json::to_string(&out).map_err(|e| PyValueError::new_err(e.to_string()))
+    })
 }
 
 fn mesh_to_flat_buffers(mesh: Mesh3DData) -> (Vec<f64>, Vec<f64>, Vec<u32>, f64, f64) {
@@ -1176,8 +1214,10 @@ impl PySurfaceSampler {
         Ok(Self { inner })
     }
 
-    fn set_var(&mut self, name: &str, value: f64) {
+    fn set_var(&mut self, name: &str, value: f64) -> PyResult<()> {
+        rustmath_core::evaluation_scope::check_variable_binding(name).map_err(PyValueError::new_err)?;
         self.inner.set_var(name, value);
+        Ok(())
     }
 
     fn eval_at(&self, x: f64, y: f64) -> Option<f64> {
@@ -1187,7 +1227,7 @@ impl PySurfaceSampler {
     /// Return flat `(vertices_xyz, normals_xyz, indices_u32, z_min, z_max)` for direct GPU / CarbonPlot upload.
     #[pyo3(signature = (x_min = -4.0, x_max = 4.0, y_min = -4.0, y_max = 4.0, nx = 48, ny = 48))]
     fn sample_buffers(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1195,12 +1235,15 @@ impl PySurfaceSampler {
         nx: usize,
         ny: usize,
     ) -> (Vec<f64>, Vec<f64>, Vec<u32>, f64, f64) {
-        mesh_to_flat_buffers(self.inner.sample_grid(x_min, x_max, y_min, y_max, nx, ny))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            mesh_to_flat_buffers(inner.sample_grid(x_min, x_max, y_min, y_max, nx, ny))
+        })
     }
 
     #[pyo3(signature = (x_min = -4.0, x_max = 4.0, y_min = -4.0, y_max = 4.0, nx = 48, ny = 48))]
     fn sample_grid_json(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1208,15 +1251,18 @@ impl PySurfaceSampler {
         nx: usize,
         ny: usize,
     ) -> PyResult<String> {
-        let data = self.inner.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 
     /// Extract Marching Squares iso-elevation contour lines as JSON.
     #[pyo3(signature = (x_min = -4.0, x_max = 4.0, y_min = -4.0, y_max = 4.0, nx = 48, ny = 48, num_levels = 10))]
     #[allow(clippy::too_many_arguments)]
     fn sample_contours_json(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1225,10 +1271,12 @@ impl PySurfaceSampler {
         ny: usize,
         num_levels: usize,
     ) -> PyResult<String> {
-        let levels = self
-            .inner
-            .sample_contours(x_min, x_max, y_min, y_max, nx, ny, num_levels);
-        serde_json::to_string(&levels).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let levels = inner
+                .sample_contours(x_min, x_max, y_min, y_max, nx, ny, num_levels);
+            serde_json::to_string(&levels).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 }
 
@@ -1268,7 +1316,7 @@ impl PyParametricSurfaceSampler {
 
     #[pyo3(signature = (u_min = 0.0, u_max = std::f64::consts::TAU, v_min = 0.0, v_max = std::f64::consts::TAU, nu = 48, nv = 32))]
     fn sample_buffers(
-        &self,
+        slf: Bound<'_, Self>,
         u_min: f64,
         u_max: f64,
         v_min: f64,
@@ -1276,12 +1324,15 @@ impl PyParametricSurfaceSampler {
         nu: usize,
         nv: usize,
     ) -> (Vec<f64>, Vec<f64>, Vec<u32>, f64, f64) {
-        mesh_to_flat_buffers(self.inner.sample_grid(u_min, u_max, v_min, v_max, nu, nv))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            mesh_to_flat_buffers(inner.sample_grid(u_min, u_max, v_min, v_max, nu, nv))
+        })
     }
 
     #[pyo3(signature = (u_min = 0.0, u_max = std::f64::consts::TAU, v_min = 0.0, v_max = std::f64::consts::TAU, nu = 48, nv = 32))]
     fn sample_grid_json(
-        &self,
+        slf: Bound<'_, Self>,
         u_min: f64,
         u_max: f64,
         v_min: f64,
@@ -1289,8 +1340,11 @@ impl PyParametricSurfaceSampler {
         nu: usize,
         nv: usize,
     ) -> PyResult<String> {
-        let data = self.inner.sample_grid(u_min, u_max, v_min, v_max, nu, nv);
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.sample_grid(u_min, u_max, v_min, v_max, nu, nv);
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 }
 
@@ -1327,19 +1381,25 @@ impl PyParametricCurve3DSampler {
 
     #[pyo3(signature = (t_min = 0.0, t_max = 12.5663706, num_samples = 500))]
     fn sample_xyz(
-        &self,
+        slf: Bound<'_, Self>,
         t_min: f64,
         t_max: f64,
         num_samples: usize,
     ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-        let data = self.inner.sample(t_min, t_max, num_samples);
-        (data.xs, data.ys, data.zs)
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.sample(t_min, t_max, num_samples);
+            (data.xs, data.ys, data.zs)
+        })
     }
 
     #[pyo3(signature = (t_min = 0.0, t_max = 12.5663706, num_samples = 500))]
-    fn sample_json(&self, t_min: f64, t_max: f64, num_samples: usize) -> PyResult<String> {
-        let data = self.inner.sample(t_min, t_max, num_samples);
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+    fn sample_json(slf: Bound<'_, Self>, t_min: f64, t_max: f64, num_samples: usize) -> PyResult<String> {
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.sample(t_min, t_max, num_samples);
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 }
 
@@ -1375,7 +1435,7 @@ impl PyVectorField3DSampler {
     #[pyo3(signature = (x_min = -2.0, x_max = 2.0, y_min = -2.0, y_max = 2.0, z_min = -2.0, z_max = 2.0, nx = 6, ny = 6, nz = 6))]
     #[allow(clippy::too_many_arguments)]
     fn sample_grid_json(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1386,23 +1446,28 @@ impl PyVectorField3DSampler {
         ny: usize,
         nz: usize,
     ) -> PyResult<String> {
-        let data = self
-            .inner
-            .sample_grid([x_min, y_min, z_min], [x_max, y_max, z_max], nx, ny, nz);
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner
+                .sample_grid([x_min, y_min, z_min], [x_max, y_max, z_max], nx, ny, nz);
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 
     #[pyo3(signature = (x, y, z, step_size = 0.08, max_steps = 200))]
     fn trace_streamline_json(
-        &self,
+        slf: Bound<'_, Self>,
         x: f64,
         y: f64,
         z: f64,
         step_size: f64,
         max_steps: usize,
     ) -> PyResult<String> {
-        let data = self.inner.trace_streamline([x, y, z], step_size, max_steps);
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.trace_streamline([x, y, z], step_size, max_steps);
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 }
 
@@ -1430,7 +1495,7 @@ impl PyImplicitSurface3DSampler {
     #[pyo3(signature = (x_min = -2.5, x_max = 2.5, y_min = -2.5, y_max = 2.5, z_min = -2.5, z_max = 2.5, nx = 28, ny = 28, nz = 28, iso = 0.0))]
     #[allow(clippy::too_many_arguments)]
     fn sample_buffers(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1442,20 +1507,23 @@ impl PyImplicitSurface3DSampler {
         nz: usize,
         iso: f64,
     ) -> (Vec<f64>, Vec<f64>, Vec<u32>, f64, f64) {
-        mesh_to_flat_buffers(self.inner.sample_mesh(
-            [x_min, y_min, z_min],
-            [x_max, y_max, z_max],
-            nx,
-            ny,
-            nz,
-            iso,
-        ))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            mesh_to_flat_buffers(inner.sample_mesh(
+                [x_min, y_min, z_min],
+                [x_max, y_max, z_max],
+                nx,
+                ny,
+                nz,
+                iso,
+            ))
+        })
     }
 
     #[pyo3(signature = (x_min = -2.5, x_max = 2.5, y_min = -2.5, y_max = 2.5, z_min = -2.5, z_max = 2.5, nx = 28, ny = 28, nz = 28, iso = 0.0))]
     #[allow(clippy::too_many_arguments)]
     fn sample_mesh_json(
-        &self,
+        slf: Bound<'_, Self>,
         x_min: f64,
         x_max: f64,
         y_min: f64,
@@ -1467,15 +1535,18 @@ impl PyImplicitSurface3DSampler {
         nz: usize,
         iso: f64,
     ) -> PyResult<String> {
-        let data = self.inner.sample_mesh(
-            [x_min, y_min, z_min],
-            [x_max, y_max, z_max],
-            nx,
-            ny,
-            nz,
-            iso,
-        );
-        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let inner = slf.borrow().inner.clone();
+        slf.py().detach(move || {
+            let data = inner.sample_mesh(
+                [x_min, y_min, z_min],
+                [x_max, y_max, z_max],
+                nx,
+                ny,
+                nz,
+                iso,
+            );
+            serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
     }
 }
 
@@ -1483,6 +1554,7 @@ impl PyImplicitSurface3DSampler {
 #[pyo3(signature = (text, x_min = -4.0, x_max = 4.0, y_min = -4.0, y_max = 4.0, nx = 40, ny = 40, vars = None, aliases = None))]
 #[allow(clippy::too_many_arguments)]
 fn sample_surface_json(
+    py: Python<'_>,
     text: &str,
     x_min: f64,
     x_max: f64,
@@ -1493,85 +1565,95 @@ fn sample_surface_json(
     vars: Option<HashMap<String, f64>>,
     aliases: Option<Vec<String>>,
 ) -> PyResult<String> {
-    let alias_list = aliases.unwrap_or_default();
-    let sampler = SurfaceSampler::compile(text, "x", "y", vars.unwrap_or_default(), &alias_list)
-        .map_err(PyValueError::new_err)?;
-    let data = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
-    serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+    py.detach(move || {
+        let alias_list = aliases.unwrap_or_default();
+        let sampler = SurfaceSampler::compile(text, "x", "y", vars.unwrap_or_default(), &alias_list)
+            .map_err(PyValueError::new_err)?;
+        let data = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
+        serde_json::to_string(&data).map_err(|e| PyValueError::new_err(e.to_string()))
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, font_size = 28.0, fg = "currentColor", bg = None, padding = 6.0))]
 fn formula_to_vector_svg(
+    py: Python<'_>,
     text: &str,
     font_size: f32,
     fg: &str,
     bg: Option<&str>,
     padding: f32,
 ) -> String {
-    let ast = parse_auto(text);
-    let ot = OpenTypeMathFont::from_embedded_or_system();
-    let layout = if let Some(ref f) = ot {
-        layout_math_with_aliases(&ast, f, font_size, None, false, &[])
-    } else {
-        layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
-    };
-    let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
-    opts.fg_color = fg.to_string();
-    opts.bg_color = bg.map(str::to_string);
-    opts.padding = padding;
-    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+    py.detach(move || {
+        let ast = parse_auto(text);
+        let ot = OpenTypeMathFont::from_embedded_or_system();
+        let layout = if let Some(ref f) = ot {
+            layout_math_with_aliases(&ast, f, font_size, None, false, &[])
+        } else {
+            layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
+        };
+        let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
+        opts.fg_color = fg.to_string();
+        opts.bg_color = bg.map(str::to_string);
+        opts.padding = padding;
+        rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, font_size = 24.0, max_width = 320.0, fg = "currentColor"))]
-fn formula_to_wrapped_svg(text: &str, font_size: f32, max_width: f32, fg: &str) -> String {
-    let ast = parse_auto(text);
-    let ot = OpenTypeMathFont::from_embedded_or_system();
-    let layout = if let Some(ref f) = ot {
-        rustmath_layout::layout_math_wrapped(
-            &ast,
-            f,
-            font_size,
-            rustmath_layout::MathStyle::Display,
-            max_width,
-            None,
-            false,
-            &[],
-        )
-    } else {
-        rustmath_layout::layout_math_wrapped(
-            &ast,
-            &DefaultMetrics,
-            font_size,
-            rustmath_layout::MathStyle::Display,
-            max_width,
-            None,
-            false,
-            &[],
-        )
-    };
-    let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
-    opts.fg_color = fg.to_string();
-    opts.padding = 6.0;
-    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+fn formula_to_wrapped_svg(py: Python<'_>, text: &str, font_size: f32, max_width: f32, fg: &str) -> String {
+    py.detach(move || {
+        let ast = parse_auto(text);
+        let ot = OpenTypeMathFont::from_embedded_or_system();
+        let layout = if let Some(ref f) = ot {
+            rustmath_layout::layout_math_wrapped(
+                &ast,
+                f,
+                font_size,
+                rustmath_layout::MathStyle::Display,
+                max_width,
+                None,
+                false,
+                &[],
+            )
+        } else {
+            rustmath_layout::layout_math_wrapped(
+                &ast,
+                &DefaultMetrics,
+                font_size,
+                rustmath_layout::MathStyle::Display,
+                max_width,
+                None,
+                false,
+                &[],
+            )
+        };
+        let mut opts = rustmath_layout::SvgRenderOptions::vector_paths();
+        opts.fg_color = fg.to_string();
+        opts.padding = 6.0;
+        rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &opts).svg
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (markdown, title = "RustMath Document", vector_paths = true, number_equations = true))]
 fn render_doc_html(
+    py: Python<'_>,
     markdown: &str,
     title: &str,
     vector_paths: bool,
     number_equations: bool,
 ) -> String {
-    let opts = rustmath_layout::DocRenderOptions {
-        title: title.to_string(),
-        vector_paths,
-        number_equations,
-        ..rustmath_layout::DocRenderOptions::default()
-    };
-    rustmath_layout::render_markdown_math_html(markdown, &opts)
+    py.detach(move || {
+        let opts = rustmath_layout::DocRenderOptions {
+            title: title.to_string(),
+            vector_paths,
+            number_equations,
+            ..rustmath_layout::DocRenderOptions::default()
+        };
+        rustmath_layout::render_markdown_math_html(markdown, &opts)
+    })
 }
 
 mod bindings;

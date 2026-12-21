@@ -220,14 +220,14 @@ dependencies = [
 
 [[package]]
 name = "rustmath-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rustmath-editor"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rustmath-core",
  "serde",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-layout"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "rustmath-core",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-lean"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rustmath-core",
  "serde",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-plot"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rustmath-core",
  "serde",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-py"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pyo3",
  "rustmath-core",

@@ -19,6 +19,7 @@
 //! println!("verified: {}", result.verified);
 //! ```
 
+mod audit;
 mod verify;
 
 pub use verify::{Lean4VerifyResult, verify_lean4_code, warmup_lean4_server};

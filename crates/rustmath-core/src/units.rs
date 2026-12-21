@@ -8,13 +8,13 @@ use crate::cas::Expr;
 /// SI base dimension exponents: `[Mass (kg), Length (m), Time (s), Current (A), Temperature (K), Amount (mol), Luminosity (cd)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Dimension {
-    pub mass: i8,
-    pub length: i8,
-    pub time: i8,
-    pub current: i8,
-    pub temperature: i8,
-    pub amount: i8,
-    pub luminosity: i8,
+    pub mass: i32,
+    pub length: i32,
+    pub time: i32,
+    pub current: i32,
+    pub temperature: i32,
+    pub amount: i32,
+    pub luminosity: i32,
 }
 
 impl Dimension {
@@ -65,7 +65,7 @@ impl Dimension {
         }
     }
 
-    pub fn pow(self, exp: i8) -> Self {
+    pub fn pow(self, exp: i32) -> Self {
         Self {
             mass: self.mass * exp,
             length: self.length * exp,
@@ -174,6 +174,14 @@ impl Quantity {
         Ok((self.si_value - u.offset_si) / u.to_si)
     }
 
+    /// A reading on a scale whose zero is not 0 K, such as `20 degC`.
+    fn is_temperature_point(&self) -> bool {
+        self.display_unit
+            .as_deref()
+            .and_then(|unit| lookup_atomic_unit(unit.trim()))
+            .is_some_and(|unit| unit.offset_si != 0.0)
+    }
+
     pub fn add(&self, rhs: &Self) -> Result<Self, String> {
         if self.dimension != rhs.dimension {
             return Err(format!(
@@ -181,6 +189,9 @@ impl Quantity {
                 self.dimension.canonical_si_symbol(),
                 rhs.dimension.canonical_si_symbol()
             ));
+        }
+        if self.is_temperature_point() && rhs.is_temperature_point() {
+            return Err("İki sıcaklık noktası toplanamaz; sıcaklık farkını K ile yazın (örn. 20 degC + 5 K)".into());
         }
         Ok(Self {
             si_value: self.si_value + rhs.si_value,
@@ -213,7 +224,7 @@ impl Quantity {
     }
 
     pub fn div(&self, rhs: &Self) -> Result<Self, String> {
-        if rhs.si_value.abs() < 1e-18 {
+        if rhs.si_value == 0.0 {
             return Err("Sıfıra bölme hatası".into());
         }
         Ok(Self {
@@ -234,9 +245,16 @@ impl Quantity {
         if (p - p.round()).abs() > 1e-9 {
             return Err("Birimli büyüklük yalnızca tam sayı kuvvete yükseltilebilir".into());
         }
-        let pi = p.round() as i8;
+        if p.abs() > 1000.0 {
+            return Err("Birimli büyüklüğün üssü çok büyük (en fazla 1000)".into());
+        }
+        let pi = p.round() as i32;
+        let si_value = self.si_value.powi(pi);
+        if !si_value.is_finite() {
+            return Err(if self.si_value == 0.0 { "Sıfıra bölme hatası" } else { "Sayısal taşma" }.into());
+        }
         Ok(Self {
-            si_value: self.si_value.powi(pi as i32),
+            si_value,
             dimension: self.dimension.pow(pi),
             display_unit: None,
         })
@@ -263,11 +281,26 @@ impl fmt::Display for Quantity {
     }
 }
 
-fn fmt_qty(v: f64) -> String {
+pub(crate) fn fmt_qty(v: f64) -> String {
     if !v.is_finite() {
         return format!("{}", v);
     }
-    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 {
+    let size = v.abs();
+    // Six decimals would print `1.6e-19` as 0.
+    if size != 0.0 && !(1e-3..1e12).contains(&size) {
+        if v.fract() == 0.0 && size < 1e15 {
+            return format!("{v:.0}");
+        }
+        let text = format!("{v:.6e}");
+        return match text.split_once('e') {
+            Some((mantissa, exponent)) => format!(
+                "{}e{exponent}",
+                mantissa.trim_end_matches('0').trim_end_matches('.')
+            ),
+            None => text,
+        };
+    }
+    if (v - v.round()).abs() < 1e-10 {
         format!("{}", v.round() as i64)
     } else {
         let s = format!("{:.6}", v);
@@ -415,7 +448,7 @@ pub fn parse_unit(spec: &str) -> Result<UnitDef, String> {
 
 fn apply_unit_factors(
     chunk: &str,
-    sign: i8,
+    sign: i32,
     dim: &mut Dimension,
     scale: &mut f64,
 ) -> Result<(), String> {
@@ -427,18 +460,20 @@ fn apply_unit_factors(
             continue;
         }
         let (sym, exp) = if let Some((s, e)) = factor.split_once('^') {
-            let p: i8 = e
+            let p: i32 = e
                 .parse()
-                .map_err(|_| format!("Geçersiz birim üssü: '{}'", factor))?;
+                .ok()
+                .filter(|p: &i32| p.abs() <= 1000)
+                .ok_or_else(|| format!("Geçersiz birim üssü: '{}'", factor))?;
             (s, p)
         } else {
-            (factor, 1i8)
+            (factor, 1i32)
         };
         let u = lookup_atomic_unit(sym)
             .ok_or_else(|| format!("Bilinmeyen mühendislik birimi: '{}'", sym))?;
         let total_exp = exp * sign;
         *dim = dim.mul(u.dimension.pow(total_exp));
-        *scale *= u.to_si.powi(total_exp as i32);
+        *scale *= u.to_si.powi(total_exp);
     }
     Ok(())
 }
@@ -446,8 +481,71 @@ fn apply_unit_factors(
 /// Evaluate a symbolic `Expr` with physical quantities (`HashMap<String, Quantity>`),
 /// checking dimensional consistency and automatically recognizing unit identifiers.
 pub fn eval_quantity(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
+    match temperature_point(expr, vars) {
+        Some(point) => Ok(point),
+        None => eval_quantity_node(expr, vars),
+    }
+}
+
+/// Read `20 degC` as a point on its scale (293.15 K). A bare unit or a compound such as
+/// `J/(kg degC)` only means a temperature difference and keeps the plain scale factor.
+fn temperature_point(expr: &Expr, vars: &HashMap<String, Quantity>) -> Option<Quantity> {
+    if let Expr::Neg(inner) = expr {
+        let Expr::Mul(value, unit) = inner.as_ref() else { return None };
+        return temperature_point(&Expr::Mul(Box::new(Expr::Neg(value.clone())), unit.clone()), vars);
+    }
+    // Products parse to the left; a product on the right side was written in parentheses.
+    let mut factors = Vec::new();
+    let mut rest = expr;
+    while let Expr::Mul(left, right) = rest {
+        factors.push(right.as_ref());
+        rest = left;
+    }
+    factors.push(rest);
+    factors.reverse();
+
+    let mut symbol = String::new();
+    let mut found = None;
+    for (i, factor) in factors.iter().enumerate().skip(1).rev().take(5) {
+        let Expr::Var(name) = factor else { break };
+        if vars.contains_key(name) {
+            break;
+        }
+        symbol.insert_str(0, name);
+        if let Some(unit) = lookup_atomic_unit(&symbol) {
+            found = Some((i, unit));
+        }
+    }
+    let (count, unit) = found.filter(|(_, unit)| unit.offset_si != 0.0)?;
+    let mut value = 1.0;
+    for factor in &factors[..count] {
+        let q = eval_quantity_node(factor, vars).ok()?;
+        if !q.dimension.is_dimensionless() {
+            return None;
+        }
+        value *= q.si_value;
+    }
+    Some(Quantity {
+        si_value: value * unit.to_si + unit.offset_si,
+        dimension: unit.dimension,
+        display_unit: Some(unit.symbol),
+    })
+}
+
+fn eval_factor(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
+    if temperature_point(expr, vars).is_some() {
+        return Err("Sıcaklık noktası çarpma veya bölmede belirsiz; değeri K ile yazın veya önce bir değişkene atayın".into());
+    }
+    eval_quantity_node(expr, vars)
+}
+
+fn eval_quantity_node(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
     match expr {
         Expr::Num(v) => Ok(Quantity::dimensionless(*v)),
+        Expr::ExactInt(digits) => digits
+            .parse()
+            .map(Quantity::dimensionless)
+            .map_err(|_| format!("Geçersiz tam sayı: {digits}")),
         Expr::Var(name) => {
             if let Some(q) = vars.get(name) {
                 return Ok(q.clone());
@@ -483,6 +581,11 @@ pub fn eval_quantity(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Qu
         Expr::Add(a, b) => eval_quantity(a, vars)?.add(&eval_quantity(b, vars)?),
         Expr::Sub(a, b) => eval_quantity(a, vars)?.sub(&eval_quantity(b, vars)?),
         Expr::Mul(a, b) => {
+            for side in [a, b] {
+                if matches!(side.as_ref(), Expr::Mul(..) | Expr::Neg(..)) && temperature_point(side, vars).is_some() {
+                    return eval_factor(side, vars);
+                }
+            }
             // Recombine adjacent single/multi-letter symbol chains into compound unit symbols
             // (e.g., `k * g` -> `kg`, `M * P * a` -> `MPa`, `k * N` -> `kN`),
             // UNLESS any individual variable in the chain is already defined (e.g., `m * g` != `mg`).
@@ -500,10 +603,10 @@ pub fn eval_quantity(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Qu
                 && let Some(q) = try_eval_mul_with_unit_merge(a, b, vars) {
                     return q;
                 }
-            Ok(eval_quantity(a, vars)?.mul(&eval_quantity(b, vars)?))
+            Ok(eval_factor(a, vars)?.mul(&eval_factor(b, vars)?))
         }
-        Expr::Div(a, b) => eval_quantity(a, vars)?.div(&eval_quantity(b, vars)?),
-        Expr::Pow(a, b) => eval_quantity(a, vars)?.pow(&eval_quantity(b, vars)?),
+        Expr::Div(a, b) => eval_factor(a, vars)?.div(&eval_factor(b, vars)?),
+        Expr::Pow(a, b) => eval_factor(a, vars)?.pow(&eval_factor(b, vars)?),
         Expr::Abs(a) => {
             let q = eval_quantity(a, vars)?;
             Ok(Quantity {
@@ -639,7 +742,7 @@ fn try_eval_mul_with_unit_merge(
             }));
             i += matched_len;
         } else {
-            merged.push(eval_quantity(factors[i], vars));
+            merged.push(eval_quantity_node(factors[i], vars));
             i += 1;
         }
     }

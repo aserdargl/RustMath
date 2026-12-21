@@ -3,6 +3,10 @@
 #include "rustmath_ffi.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QMimeData>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMenu>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -33,6 +37,7 @@ public:
     bool caretVisible = true;
     std::function<void(int)> onActivate;
     std::function<void()> onModified;
+    std::function<bool()> copyRows;
     std::function<void()> onRecalculate;
     std::function<void(MathCanvasWidget*, int)> onSuggest;
 
@@ -94,6 +99,52 @@ public:
         }
     }
 
+    static constexpr auto equationMime="application/x-rustmath-mathlist+json";
+    QJsonObject mathPayload(bool selection=false, bool cut=false) const {
+        auto* raw=rm_math_payload(engine,rowIndex,selection,cut);
+        if (!raw) return {};
+        const auto result=QJsonDocument::fromJson(raw).object();
+        rm_free_str(raw);
+        return result;
+    }
+    void pasteEquation() {
+        const auto* data=QApplication::clipboard()->mimeData();
+        if (!data) return;
+        const auto payload=QJsonDocument::fromJson(data->data(equationMime)).object();
+        const auto math=payload["math"].toObject();
+        if (math.isEmpty() || !rm_paste_math(engine,rowIndex,QJsonDocument(math).toJson(QJsonDocument::Compact).constData()))
+            rm_row_paste(engine,rowIndex,data->text().toUtf8().constData());
+        if (onModified) onModified();
+    }
+    void selectEquation() {
+        if (onActivate && !isActive) onActivate(rowIndex);
+        setFocus();
+        caretVisible=true;
+        rm_row_select_all(engine,rowIndex);
+        refreshImage();
+    }
+    void copyEquation(bool cut=false) {
+        if (!cut && copyRows && copyRows()) return;
+        const auto payload=mathPayload(true,cut);
+        if (payload["expression"].toString().isEmpty()) return;
+        auto* data=new QMimeData;
+        data->setText(payload["text"].toString());
+        data->setData(equationMime,QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        if (property("equationStyle").isValid())
+            data->setData("application/x-rustmath-style",property("equationStyle").toByteArray());
+        QApplication::clipboard()->setMimeData(data);
+        if (cut && onModified) onModified();
+    }
+    void addEquationActions(QMenu* menu) {
+        menu->addAction("Denklemi seç\tCtrl+A",this,[this]{ selectEquation(); });
+        menu->addAction("Kopyala\tCtrl+C",this,[this]{ copyEquation(); });
+        menu->addAction("Kes\tCtrl+X",this,[this]{ copyEquation(true); });
+        menu->addAction("Yapıştır\tCtrl+V",this,[this]{
+            pasteEquation();
+        });
+        menu->addSeparator();
+    }
+
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
@@ -123,36 +174,54 @@ protected:
     void mousePressEvent(QMouseEvent* ev) override {
         if (onActivate) onActivate(rowIndex);
         setFocus(Qt::MouseFocusReason);
-        int ox = 6;
-        int oy = formulaTop();
-        float lx = static_cast<float>(ev->position().x() - ox - pad_);
-        float ly = static_cast<float>(ev->position().y() - oy - pad_);
-        bool shift = (ev->modifiers() & Qt::ShiftModifier) != 0;
-        rm_row_click(engine, rowIndex, lx, ly, fontPx, shift ? 1 : 0);
+        if (ev->button()==Qt::LeftButton) placeCaret(ev);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* ev) override {
+        if (ev->button()==Qt::LeftButton) selectEquation();
+        else QWidget::mouseDoubleClickEvent(ev);
+    }
+
+    void mouseMoveEvent(QMouseEvent* ev) override {
+        if (ev->buttons().testFlag(Qt::LeftButton)) placeCaret(ev, true);
+        else QWidget::mouseMoveEvent(ev);
+    }
+
+    void placeCaret(QMouseEvent* ev, bool dragging = false) {
+        const auto point = ev->position() - QPointF(6 + pad_, formulaTop() + pad_);
+        const bool extend = dragging || ev->modifiers().testFlag(Qt::ShiftModifier);
+        rm_row_click(engine, rowIndex, point.x(), point.y(), fontPx, extend);
         caretVisible = true;
         refreshImage();
     }
 
+    bool event(QEvent* event) override {
+        if (event->type()==QEvent::ShortcutOverride) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            if (key->matches(QKeySequence::Copy) || key->matches(QKeySequence::Cut)
+                || key->matches(QKeySequence::Paste) || key->matches(QKeySequence::SelectAll)) {
+                key->accept();
+                return true;
+            }
+        }
+        return QWidget::event(event);
+    }
+
     void keyPressEvent(QKeyEvent* ev) override {
+        caretVisible = true;
         bool ctrl = (ev->modifiers() & Qt::ControlModifier) != 0;
         bool shift = (ev->modifiers() & Qt::ShiftModifier) != 0;
 
         if (ev->matches(QKeySequence::SelectAll)) {
-            rm_row_select_all(engine, rowIndex);
-            refreshImage();
+            selectEquation();
             return;
         }
         if (ev->matches(QKeySequence::Copy) || ev->matches(QKeySequence::Cut)) {
-            const bool cut = ev->matches(QKeySequence::Cut);
-            auto* latex = rm_row_copy(engine, rowIndex, cut);
-            if (latex) QApplication::clipboard()->setText(QString::fromUtf8(latex));
-            rm_free_str(latex);
-            if (cut && onModified) onModified();
+            copyEquation(ev->matches(QKeySequence::Cut));
             return;
         }
         if (ev->matches(QKeySequence::Paste)) {
-            rm_row_paste(engine, rowIndex, QApplication::clipboard()->text().toUtf8().constData());
-            if (onModified) onModified();
+            pasteEquation();
             return;
         }
         if (ctrl && ev->key() == Qt::Key_Z) {
@@ -210,6 +279,11 @@ protected:
         }
         if (code != 0) {
             rm_row_key(engine, rowIndex, code, shift ? 1 : 0);
+            // Moving the caret or extending a selection never edits the document.
+            if (code >= 3 && code <= 8) {
+                refreshImage();
+                return;
+            }
             if (onModified) onModified();
             return;
         }

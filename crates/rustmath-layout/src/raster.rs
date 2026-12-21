@@ -69,6 +69,9 @@ fn render_pixmap(
     let logical_w = (layout.width + padding * 2.0).max(20.0);
     let logical_h = (layout.total_height() + padding * 2.0).max(20.0);
 
+    // A formula larger than the bitmap limit is scaled down, never cut off.
+    const MAX_SIDE: f32 = 8192.0;
+    let scale = scale.min(MAX_SIDE / logical_w).min(MAX_SIDE / logical_h);
     let px_w = ((logical_w * scale).ceil() as u32).clamp(16, 8192);
     let px_h = ((logical_h * scale).ceil() as u32).clamp(16, 8192);
 
@@ -272,7 +275,7 @@ impl OutlineBuilder for SkiaOutlineBuilder {
 
 pub(crate) fn parse_color(spec: &str, fallback: Color) -> Color {
     let s = spec.trim();
-    if let Some(hex) = s.strip_prefix('#') {
+    if let Some(hex) = s.strip_prefix('#').filter(|hex| hex.is_ascii()) {
         if hex.len() == 6 {
             if let (Ok(r), Ok(g), Ok(b)) = (
                 u8::from_str_radix(&hex[0..2], 16),
@@ -302,5 +305,27 @@ pub(crate) fn parse_color(spec: &str, fallback: Color) -> Color {
         "gold" | "yellow" => Color::from_rgba8(234, 179, 8, 255),
         "gray" | "grey" => Color::from_rgba8(100, 116, 139, 255),
         _ => fallback,
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_formula_is_scaled_down_instead_of_cut() {
+        let list = rustmath_core::parse_latex(&"x+".repeat(200));
+        let layout = crate::layout_math(&list, &crate::DefaultMetrics, 24.0, None, false);
+        let pixmap = render_pixmap(&layout, None, "#000000", Some("#ffffff"), 8.0, 4.0).unwrap();
+        assert!(layout.width * 4.0 > 8192.0 && pixmap.width() <= 8192);
+        let ratio = pixmap.width() as f32 / pixmap.height() as f32;
+        assert!((ratio / ((layout.width + 16.0) / (layout.total_height() + 16.0)) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_colour_with_multibyte_text_falls_back() {
+        for spec in ["#aşbc", "#şşş", "#é1"] {
+            assert_eq!(parse_color(spec, Color::BLACK), Color::BLACK);
+        }
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::cas::{differentiate, eval, expr_to_latex, simplify, Expr};
+use crate::cas::{collect_vars, differentiate, eval, expr_to_latex, simplify, Expr};
 
 // ============================================================================
 // Variable Substitution & Multivariable Calculus
@@ -9,129 +9,74 @@ use crate::cas::{differentiate, eval, expr_to_latex, simplify, Expr};
 /// Substitute `var -> replacement` throughout an expression, respecting bound variables
 /// in `Sum`, `Prod`, and `Integral`.
 pub fn substitute(expr: &Expr, var: &str, replacement: &Expr) -> Expr {
+    substitute_many(expr, &[(var, replacement)])
+}
+
+/// Replace several variables at once, so `f(x, y) = x - y` called as `f(y, x)` gives `y - x`.
+/// Indices bound by sums, products and integrals stay local and are renamed when a
+/// replacement mentions the same name.
+pub fn substitute_many(expr: &Expr, bindings: &[(&str, &Expr)]) -> Expr {
+    if bindings.is_empty() {
+        return expr.clone();
+    }
     match expr {
-        Expr::Num(v) => Expr::Num(*v),
-        Expr::ExactInt(s) => Expr::ExactInt(s.clone()),
-        Expr::Var(v) => {
-            if v == var {
-                replacement.clone()
+        Expr::Var(v) => bindings
+            .iter()
+            .find(|(name, _)| name == v)
+            .map_or_else(|| expr.clone(), |(_, replacement)| (*replacement).clone()),
+        Expr::Sum { var, start, end, body } | Expr::Prod { var, start, end, body } => {
+            let (var, body) = substitute_bound(var, body, bindings);
+            let start = Box::new(substitute_many(start, bindings));
+            let end = Box::new(substitute_many(end, bindings));
+            let body = Box::new(body);
+            if matches!(expr, Expr::Sum { .. }) {
+                Expr::Sum { var, start, end, body }
             } else {
-                Expr::Var(v.clone())
+                Expr::Prod { var, start, end, body }
             }
         }
-        Expr::Neg(a) => Expr::Neg(Box::new(substitute(a, var, replacement))),
-        Expr::Add(a, b) => Expr::Add(
-            Box::new(substitute(a, var, replacement)),
-            Box::new(substitute(b, var, replacement)),
-        ),
-        Expr::Sub(a, b) => Expr::Sub(
-            Box::new(substitute(a, var, replacement)),
-            Box::new(substitute(b, var, replacement)),
-        ),
-        Expr::Mul(a, b) => Expr::Mul(
-            Box::new(substitute(a, var, replacement)),
-            Box::new(substitute(b, var, replacement)),
-        ),
-        Expr::Div(a, b) => Expr::Div(
-            Box::new(substitute(a, var, replacement)),
-            Box::new(substitute(b, var, replacement)),
-        ),
-        Expr::Pow(a, b) => Expr::Pow(
-            Box::new(substitute(a, var, replacement)),
-            Box::new(substitute(b, var, replacement)),
-        ),
-        Expr::Call(n, a) => Expr::Call(n.clone(), Box::new(substitute(a, var, replacement))),
-        Expr::CallMulti(n, args) => Expr::CallMulti(
-            n.clone(),
-            args.iter().map(|a| substitute(a, var, replacement)).collect(),
-        ),
-        Expr::Index(base, indices) => Expr::Index(
-            Box::new(substitute(base, var, replacement)),
-            indices.iter().map(|i| substitute(i, var, replacement)).collect(),
-        ),
-        Expr::Piecewise(branches) => Expr::Piecewise(
-            branches
-                .iter()
-                .map(|(v, c)| (substitute(v, var, replacement), substitute_cond(c, var, replacement)))
-                .collect(),
-        ),
-        Expr::Sum {
-            var: v,
-            start,
-            end,
-            body,
-        } => Expr::Sum {
-            var: v.clone(),
-            start: Box::new(substitute(start, var, replacement)),
-            end: Box::new(substitute(end, var, replacement)),
-            body: if v == var {
-                body.clone()
-            } else {
-                Box::new(substitute(body, var, replacement))
-            },
-        },
-        Expr::Prod {
-            var: v,
-            start,
-            end,
-            body,
-        } => Expr::Prod {
-            var: v.clone(),
-            start: Box::new(substitute(start, var, replacement)),
-            end: Box::new(substitute(end, var, replacement)),
-            body: if v == var {
-                body.clone()
-            } else {
-                Box::new(substitute(body, var, replacement))
-            },
-        },
-        Expr::Integral {
-            var: v,
-            lower,
-            upper,
-            body,
-        } => Expr::Integral {
-            var: v.clone(),
-            lower: Box::new(substitute(lower, var, replacement)),
-            upper: Box::new(substitute(upper, var, replacement)),
-            body: if v == var {
-                body.clone()
-            } else {
-                Box::new(substitute(body, var, replacement))
-            },
-        },
-        Expr::Abs(a) => Expr::Abs(Box::new(substitute(a, var, replacement))),
-        Expr::Factorial(a) => Expr::Factorial(Box::new(substitute(a, var, replacement))),
-        Expr::Equation(l, r) => Expr::Equation(
-            Box::new(substitute(l, var, replacement)),
-            Box::new(substitute(r, var, replacement)),
-        ),
-        Expr::Compare(l, op, r) => Expr::Compare(
-            Box::new(substitute(l, var, replacement)),
-            *op,
-            Box::new(substitute(r, var, replacement)),
-        ),
+        Expr::Integral { var, lower, upper, body } => {
+            let (var, body) = substitute_bound(var, body, bindings);
+            Expr::Integral {
+                var,
+                lower: Box::new(substitute_many(lower, bindings)),
+                upper: Box::new(substitute_many(upper, bindings)),
+                body: Box::new(body),
+            }
+        }
+        _ => expr.map_children(&mut |child| substitute_many(child, bindings)),
     }
 }
 
-fn substitute_cond(cond: &crate::cas::Condition, var: &str, replacement: &Expr) -> crate::cas::Condition {
-    use crate::cas::Condition;
-    match cond {
-        Condition::Always => Condition::Always,
-        Condition::Compare(l, op, r) => Condition::Compare(
-            Box::new(substitute(l, var, replacement)),
-            *op,
-            Box::new(substitute(r, var, replacement)),
-        ),
-        Condition::And(a, b) => Condition::And(
-            Box::new(substitute_cond(a, var, replacement)),
-            Box::new(substitute_cond(b, var, replacement)),
-        ),
-        Condition::Or(a, b) => Condition::Or(
-            Box::new(substitute_cond(a, var, replacement)),
-            Box::new(substitute_cond(b, var, replacement)),
-        ),
+fn substitute_bound(var: &str, body: &Expr, bindings: &[(&str, &Expr)]) -> (String, Expr) {
+    let mut free = BTreeSet::new();
+    collect_vars(body, &mut free);
+    let outer: Vec<_> = bindings
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != var && free.contains(*name))
+        .collect();
+    let mut incoming = BTreeSet::new();
+    for (_, replacement) in &outer {
+        collect_vars(replacement, &mut incoming);
     }
+    if !incoming.contains(var) {
+        return (var.to_string(), substitute_many(body, &outer));
+    }
+    let (fresh, body) = rename_bound(var, body, &incoming);
+    (fresh, substitute_many(&body, &outer))
+}
+
+/// Rename a bound index to a name used neither in `body` nor in `taken`.
+pub(crate) fn rename_bound(var: &str, body: &Expr, taken: &BTreeSet<String>) -> (String, Expr) {
+    let mut used = BTreeSet::new();
+    collect_vars(body, &mut used);
+    let fresh = (1..)
+        .map(|n| format!("{var}_{n}"))
+        .find(|name| !used.contains(name) && !taken.contains(name))
+        .expect("an unused index name always exists");
+    let renamed = substitute_many(body, &[(var, &Expr::Var(fresh.clone()))]);
+    (fresh, renamed)
 }
 
 /// Partial derivative `∂f/∂var`.
@@ -607,38 +552,120 @@ fn numeric_limit(expr: &Expr, var: &str, point: LimitPoint) -> LimitResult {
                 return result;
             }
             let sign = if point == LimitPoint::PosInfinity { 1.0 } else { -1.0 };
-            // Try transforming x -> 1/t as t -> 0^+ or 0^-
-            let inv_t = Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Var("__lim_t".into())));
-            let transformed = simplify(&substitute(target, var, &inv_t));
-            let side = if sign > 0.0 { 1.0 } else { -1.0 };
-            if let LimitResult::Finite(v) = eval_onesided_limit_raw(&transformed, "__lim_t", 0.0, side) {
-                return LimitResult::Finite(v);
-            }
-            let mut env = HashMap::new();
-            let xs = [1e3 * sign, 1e5 * sign, 1e7 * sign];
-            let mut vals = Vec::new();
-            for x in xs {
-                env.insert(var.to_string(), x);
-                if let Ok(v) = eval(target, &env) {
-                    vals.push(v);
-                }
-            }
-            if vals.len() >= 2 {
-                let last = *vals.last().unwrap();
-                let prev = vals[vals.len() - 2];
-                if last.is_finite() && prev.is_finite() && (last - prev).abs() < 1e-3 * (1.0 + last.abs()) {
-                    return LimitResult::Finite(if last.abs() < 1e-10 { 0.0 } else { last });
-                }
-                if last > 1e6 && last > prev {
-                    return LimitResult::PosInfinity;
-                }
-                if last < -1e6 && last < prev {
-                    return LimitResult::NegInfinity;
-                }
-            }
-            LimitResult::Undefined("Sonsuzda limit yakınsamadı".into())
+            let at = |x: f64| eval(target, &HashMap::from([(var.to_string(), x)])).ok();
+            let sampled = sampled_limit_at_infinity(target, var, sign);
+            // Points between the samples expose oscillation such as `x*sin(x)`.
+            let between = (1..=6).filter_map(|k| at(sign * (1e7 + 1.7 * k as f64)));
+            settled_limit(sampled, |scale| at(sign * scale), at(sign * 1e3), between)
         }
     }
+}
+
+fn sampled_limit_at_infinity(target: &Expr, var: &str, sign: f64) -> LimitResult {
+    // Try transforming x -> 1/t as t -> 0^+ or 0^-
+    let inv_t = Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Var("__lim_t".into())));
+    let transformed = simplify(&substitute(target, var, &inv_t));
+    let side = if sign > 0.0 { 1.0 } else { -1.0 };
+    if let LimitResult::Finite(v) = eval_onesided_limit_raw(&transformed, "__lim_t", 0.0, side) {
+        return LimitResult::Finite(v);
+    }
+    let mut env = HashMap::new();
+    let xs = [1e3 * sign, 1e5 * sign, 1e7 * sign];
+    let mut vals = Vec::new();
+    for x in xs {
+        env.insert(var.to_string(), x);
+        if let Ok(v) = eval(target, &env) {
+            vals.push(v);
+        }
+    }
+    if vals.len() >= 2 {
+        let last = *vals.last().unwrap();
+        let prev = vals[vals.len() - 2];
+        if last.is_finite() && prev.is_finite() && (last - prev).abs() < 1e-3 * (1.0 + last.abs()) {
+            return LimitResult::Finite(if last.abs() < 1e-10 { 0.0 } else { last });
+        }
+        if last > 1e6 && last > prev {
+            return LimitResult::PosInfinity;
+        }
+        if last < -1e6 && last < prev {
+            return LimitResult::NegInfinity;
+        }
+    }
+    LimitResult::Undefined("Sonsuzda limit yakınsamadı".into())
+}
+
+/// Limit from values at `10^(2^k)` for growing `k`. Each step doubles a logarithm, so slow
+/// functions still separate clearly: `ln` grows in ever larger steps, `1/ln` halves.
+fn slow_limit(at: impl Fn(f64) -> Option<f64>) -> Option<LimitResult> {
+    let values: Vec<f64> = (0..8)
+        .map(|k| at(10f64.powi(1 << k)))
+        .take_while(|v| v.is_some_and(f64::is_finite))
+        .flatten()
+        .collect();
+    let tail = &values[values.len().saturating_sub(6)..];
+    if tail.len() < 5 {
+        return None;
+    }
+    let steps: Vec<f64> = tail.windows(2).map(|w| w[1] - w[0]).collect();
+    let last = *tail.last()?;
+    if steps[steps.len() - 2..].iter().all(|d| *d == 0.0) {
+        return Some(LimitResult::Finite(last));
+    }
+    if steps.iter().any(|d| d.signum() != steps[0].signum() || *d == 0.0) {
+        return None;
+    }
+    let ratios: Vec<f64> = steps.windows(2).map(|w| w[1] / w[0]).collect();
+    if ratios.iter().all(|r| *r >= 0.95) && steps[0].abs() > 1e-6 {
+        return Some(if steps[0] > 0.0 { LimitResult::PosInfinity } else { LimitResult::NegInfinity });
+    }
+    if ratios.iter().any(|r| *r > 0.8) {
+        return None;
+    }
+    // The remaining steps form a geometric series.
+    let estimate = |k: usize| tail[k + 2] + steps[k + 1] * ratios[k] / (1.0 - ratios[k]);
+    let (now, before) = (estimate(ratios.len() - 1), estimate(ratios.len() - 2));
+    ((now - before).abs() < 1e-6 * (1.0 + now.abs()))
+        .then_some(LimitResult::Finite(if now.abs() < 1e-9 { 0.0 } else { now }))
+}
+
+/// Check a sampled limit against the slow-growth test and against values between the samples.
+fn settled_limit(
+    sampled: LimitResult,
+    at: impl Fn(f64) -> Option<f64>,
+    far: Option<f64>,
+    between: impl Iterator<Item = f64>,
+) -> LimitResult {
+    let slow = slow_limit(&at);
+    let result = match (&sampled, slow) {
+        (LimitResult::Undefined(_), Some(found)) => found,
+        // Far samples can lose all digits to cancellation, so they only sharpen a value.
+        (LimitResult::Finite(v), Some(LimitResult::Finite(exact)))
+            if (exact - v).abs() < 1e-6 * v.abs()
+                || (exact == 0.0 && far.is_some_and(|f| v.abs() < 0.01 * f.abs())) =>
+        {
+            LimitResult::Finite(exact)
+        }
+        // `sin(x)/x` keeps shrinking although its steps change sign.
+        (LimitResult::Finite(v), None)
+            if *v != 0.0 && v.abs() < 1e-6
+                && [1e16, 1e32].iter().all(|scale| at(*scale).is_some_and(|y| y.abs() < 1e-3 * v.abs())) =>
+        {
+            LimitResult::Finite(0.0)
+        }
+        _ => sampled,
+    };
+    for y in between {
+        let agrees = match result {
+            LimitResult::Finite(v) => (y - v).abs() < 0.1 * (1.0 + v.abs()),
+            LimitResult::PosInfinity => y > 0.0,
+            LimitResult::NegInfinity => y < 0.0,
+            LimitResult::Undefined(_) | LimitResult::Symbolic(_) => true,
+        };
+        if !agrees {
+            return LimitResult::Undefined("Limit yok: değerler salınıyor".into());
+        }
+    }
+    result
 }
 
 fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult {
@@ -791,6 +818,26 @@ fn eval_onesided_limit(target: &Expr, var: &str, a: f64, dir: f64) -> LimitResul
 }
 
 fn eval_onesided_limit_raw(target: &Expr, var: &str, a: f64, dir: f64) -> LimitResult {
+    let sampled = sampled_onesided_limit(target, var, a, dir);
+    // Move the point to zero: distances such as 1e-128 vanish next to any other number.
+    let shifted = if a == 0.0 {
+        target.clone()
+    } else {
+        simplify(&substitute(target, var, &Expr::Add(
+            Box::new(Expr::Num(a)), Box::new(Expr::Var(var.to_string())),
+        )))
+    };
+    let at = |distance: f64| eval(&shifted, &HashMap::from([(var.to_string(), dir * distance)])).ok();
+    if a != 0.0 {
+        return match (&sampled, slow_limit(|scale| at(1.0 / scale))) {
+            (LimitResult::Undefined(_), Some(found @ (LimitResult::PosInfinity | LimitResult::NegInfinity))) => found,
+            _ => sampled,
+        };
+    }
+    settled_limit(sampled, |scale| at(1.0 / scale), at(1e-3), std::iter::empty())
+}
+
+fn sampled_onesided_limit(target: &Expr, var: &str, a: f64, dir: f64) -> LimitResult {
     let mut env = HashMap::new();
     let mut vals = Vec::new();
     for &h in &[1e-3, 1e-5, 1e-7, 1e-9] {
@@ -798,6 +845,16 @@ fn eval_onesided_limit_raw(target: &Expr, var: &str, a: f64, dir: f64) -> LimitR
         if let Ok(v) = eval(target, &env) {
             vals.push(v);
         }
+    }
+    // Settled far out but different closer in: rounding has cancelled every digit
+    // (`(1 - cos t^5)/t^10` reads 0), so the samples prove nothing.
+    if let [a, b, c, d] = vals[..]
+        && (a - b).abs() < 1e-3 * a.abs()
+        && (c - d).abs() < 1e-3 * (1.0 + d.abs())
+        && (b - c).abs() > 1e-2 * b.abs()
+        && b.abs() > 1e-6
+    {
+        return LimitResult::Undefined("Limit sayısal olarak güvenilir biçimde hesaplanamadı".into());
     }
     if vals.len() >= 2 {
         let last = *vals.last().unwrap();
@@ -844,31 +901,8 @@ fn taylor_fraction_limit(num: &Expr, den: &Expr, var: &str, a: f64) -> Option<f6
 
 fn contains_var_calc(expr: &Expr, var: &str) -> bool {
     let mut set = BTreeSet::new();
-    collect_vars_calc(expr, &mut set);
+    collect_vars(expr, &mut set);
     set.contains(var)
-}
-
-fn collect_vars_calc(expr: &Expr, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Num(_) => {}
-        Expr::Var(v) => {
-            out.insert(v.clone());
-        }
-        Expr::Neg(a) | Expr::Abs(a) | Expr::Factorial(a) | Expr::Call(_, a) => {
-            collect_vars_calc(a, out);
-        }
-        Expr::Add(a, b)
-        | Expr::Sub(a, b)
-        | Expr::Mul(a, b)
-        | Expr::Div(a, b)
-        | Expr::Pow(a, b)
-        | Expr::Equation(a, b)
-        | Expr::Compare(a, _, b) => {
-            collect_vars_calc(a, out);
-            collect_vars_calc(b, out);
-        }
-        _ => {}
-    }
 }
 
 /// Extract linear form `a * var + b` if `expr` is affine in `var` with `a != 0`.
@@ -914,7 +948,34 @@ fn as_linear_in(expr: &Expr, var: &str) -> Option<(f64, f64)> {
 /// Uses a staged integrator (table, trig/hyperbolic, rational, u-substitution, radicals, IBP)
 /// with a mandatory numerical differentiation self-check before returning.
 pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
-    integration::symbolic_integrate_impl(expr, var)
+    on_big_stack(expr, var, integration::symbolic_integrate_impl)
+}
+
+fn on_big_stack<T: Send>(expr: &Expr, var: &str, f: fn(&Expr, &str) -> Result<T, String>) -> Result<T, String> {
+    big_stack(|| f(expr, var))
+}
+
+/// Run a deeply recursive solver on a thread with a large stack (the Windows main thread has
+/// only 1 MiB); nested calls already on such a thread run in place.
+pub(crate) fn big_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    thread_local! {
+        static BIG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    // The browser build has no threads.
+    if cfg!(target_arch = "wasm32") || BIG.with(|b| b.get()) {
+        return f();
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn_scoped(scope, || {
+                BIG.with(|b| b.set(true));
+                f()
+            })
+            .map_err(|err| err.to_string())?
+            .join()
+            .map_err(|_| "Sembolik hesaplama başarısız oldu".to_string())?
+    })
 }
 
 /// Compute a symbolic antiderivative together with a Turkish label of the primary method used.
@@ -922,11 +983,12 @@ pub(crate) fn symbolic_integrate_with_method(
     expr: &Expr,
     var: &str,
 ) -> Result<(Expr, &'static str), String> {
-    integration::symbolic_integrate_with_method(expr, var)
+    on_big_stack(expr, var, integration::symbolic_integrate_with_method)
 }
 
 /// Evaluate a definite integral `∫_a^b f(var) d(var)`: tries Fundamental Theorem of Calculus
-/// using `symbolic_integrate`, and falls back to adaptive 15-point Gauss-Kronrod (G7-K15) quadrature.
+/// using `symbolic_integrate`, checked against and backed by adaptive Gauss-Kronrod quadrature.
+/// Divergent integrals and unresolved singularities are errors.
 pub fn definite_integrate(
     expr: &Expr,
     var: &str,
@@ -951,6 +1013,7 @@ pub fn definite_integrate_with_error(
 }
 
 mod definite;
+pub mod closed_form;
 mod iterated;
 pub(crate) use iterated::polynomial_definite;
 mod limits;
@@ -960,3 +1023,24 @@ mod integration_rational;
 mod integration_rules;
 mod integration_table;
 mod integration_trig;
+mod integration_special;
+/// `v` as an exact fraction when it is one within rounding.
+pub(crate) fn nice_number(v: f64) -> Expr {
+    integration_table::nice_num(v)
+}
+/// `x(1-x)` and `t(…)` are products here: the independent variables are not functions.
+pub(crate) fn products(e: &Expr, vars: &[&str]) -> Expr {
+    let e = e.map_children(&mut |c| products(c, vars));
+    match &e {
+        Expr::Call(f, a) if vars.contains(&f.as_str()) => Expr::Mul(Box::new(Expr::Var(f.clone())), a.clone()),
+        _ => e,
+    }
+}
+
+/// `e = c · rest` with `c` free of `var`.
+pub(crate) fn constant_factor(e: &Expr, var: &str) -> (Expr, Expr) {
+    integration::split_const_factor(e, var)
+}
+mod multi_limit;
+pub use multi_limit::multivariable_limit;
+mod quadrature;

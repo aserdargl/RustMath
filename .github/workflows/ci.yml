@@ -58,9 +58,43 @@ jobs:
           path: target/doc/
           if-no-files-found: error
 
+  desktop:
+    name: Studio and Python sheet (Windows)
+    runs-on: windows-latest
+    env:
+      QT_VERSION: 6.10.0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install the Qt SDK
+        shell: bash
+        run: |
+          python -m pip install aqtinstall==3.3.0 "PyQt6==$QT_VERSION"
+          python -m aqt install-qt windows desktop "$QT_VERSION" win64_msvc2022_64 --outputdir 'C:\Qt'
+          echo "RUSTMATH_QT_SDK=C:\\Qt\\$QT_VERSION\\msvc2022_64" >> "$GITHUB_ENV"
+          echo "C:\\Qt\\$QT_VERSION\\msvc2022_64\\bin" >> "$GITHUB_PATH"
+      - name: Test Studio
+        run: cargo test --locked -p rustmath-qt --lib
+      - name: Build and lint Studio
+        run: cargo clippy --locked -p rustmath-qt --all-targets -- -D warnings
+      - name: Build the Python extension
+        run: cargo build --locked --release --manifest-path crates/rustmath-py/Cargo.toml --target-dir target/python
+      - name: Exercise the Python sheet
+        shell: bash
+        run: |
+          mkdir -p target/python-module
+          cp target/python/release/rustmath_py.dll target/python-module/rustmath_py.pyd
+          python python/tests/check_paper_sheet.py target/python-module
+
   package-release:
     name: Package CLI and WASM (${{ matrix.os }})
-    needs: test
+    needs: [test, desktop]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

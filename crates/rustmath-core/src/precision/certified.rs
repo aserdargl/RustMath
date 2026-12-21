@@ -1,6 +1,7 @@
 //! Closed intervals in units of 10^-p. All endpoint operations use integer
 //! arithmetic. A failed enclosure never falls back to the heuristic evaluator.
 use super::*;
+mod special;
 type Z = BigInt;
 fn z(n: i64) -> Z {
     Z::from_i64(n)
@@ -178,6 +179,134 @@ fn ln(x: &I, s: &Z) -> Option<I> {
     };
     Some(I(endpoint(&x.0)?.0, endpoint(&x.1)?.1))
 }
+fn pi(s: &Z) -> Option<I> {
+    let one = point(s.clone());
+    Some(
+        series(&one.over(&z(5)), Series::Atan, s)?
+            .times(16)
+            .add(&series(&one.over(&z(239)), Series::Atan, s)?.times(-4)),
+    )
+}
+fn sqrt(x: &I, s: &Z) -> Option<I> {
+    if x.0.is_negative() {
+        return None;
+    }
+    Some(I(
+        crate::bigint::integer_sqrt_floor(&(x.0.clone() * s.clone()))?,
+        crate::bigint::integer_sqrt_floor(&(x.1.clone() * s.clone()))? + z(1),
+    ))
+}
+/// Enclosure of an increasing function from enclosures at the two endpoints.
+fn increasing(x: &I, f: impl Fn(&Z) -> Option<I>) -> Option<I> {
+    Some(I(f(&x.0)?.0, f(&x.1)?.1))
+}
+fn atan_point(v: &Z, s: &Z) -> Option<I> {
+    let one = point(s.clone());
+    if v.abs() > *s {
+        // atan v = ±π/2 − atan(1/v)
+        let r = one.div(&point(v.clone()), s)?;
+        let inner = increasing(&r, |w| atan_point(w, s))?;
+        let half_pi = pi(s)?.over(&z(2));
+        let side = if v.is_positive() { half_pi } else { half_pi.neg() };
+        return Some(side.add(&inner.neg()));
+    }
+    // atan x = 2 atan(x / (1 + √(1 + x²))) until |x| ≤ 1/2.
+    let mut x = point(v.clone());
+    let mut k = 1i64;
+    while x.norm() * z(2) > *s {
+        let root = sqrt(&one.add(&x.mul(&x, s)), s)?;
+        x = x.div(&one.add(&root), s)?;
+        k *= 2;
+        if k > 64 {
+            return None;
+        }
+    }
+    Some(series(&x, Series::Atan, s)?.times(k))
+}
+fn asin_point(v: &Z, s: &Z) -> Option<I> {
+    let one = point(s.clone());
+    if v.abs() > *s {
+        return None;
+    }
+    if v.abs() == *s {
+        let h = pi(s)?.over(&z(2));
+        return Some(if v.is_positive() { h } else { h.neg() });
+    }
+    let x = point(v.clone());
+    let d = sqrt(&one.add(&x.mul(&x, s).neg()), s)?;
+    increasing(&x.div(&d, s)?, |w| atan_point(w, s))
+}
+/// erf on a point by e^{−x²} Σ 2ⁿ x^{2n+1} / (1·3···(2n+1)), all terms positive for x > 0.
+fn erf_point(v: &Z, s: &Z) -> Option<I> {
+    if v.is_zero() {
+        return Some(point(z(0)));
+    }
+    if v.is_negative() {
+        return erf_point(&-v.clone(), s).map(|r| r.neg());
+    }
+    if *v > s.clone() * z(30) {
+        return None;
+    }
+    let x = point(v.clone());
+    let x2 = x.mul(&x, s);
+    let mut t = x.clone();
+    let mut sum = t.clone();
+    for n in 1..=200_000i64 {
+        t = t.mul(&x2, s).times(2).over(&z(2 * n + 1));
+        sum = sum.add(&t);
+        // ratio of the next terms 2x²/(2n+3) ≤ 1/2 ⇒ tail ≤ current term
+        if x2.1.clone() * z(4) <= s.clone() * z(2 * n + 3) && t.1 <= z(4) {
+            sum = sum.add(&I(z(0), t.1.clone() + z(4)));
+            let factor = exp(&x2.neg(), s)?.mul(&point(s.clone()).times(2).div(&sqrt(&pi(s)?, s)?, s)?, s);
+            let r = sum.mul(&factor, s);
+            return Some(I(r.0.max(-s.clone()), r.1.min(s.clone())));
+        }
+    }
+    None
+}
+/// Γ(x) for x > 0: γ(x, N) = exp(x ln N − N + ln S), S = Σ N^k / (x(x+1)···(x+k)),
+/// plus the tail Γ(x, N) ≤ N^{x−1} e^{−N} / (1 − (x−1)/N). Reflection-free shift for x < 0.
+fn gamma(x: &I, s: &Z) -> Option<I> {
+    let one = point(s.clone());
+    if !x.0.is_positive() {
+        // Γ(x) = Γ(x + m) / (x(x+1)···(x+m−1))
+        if x.1.clone() < -s.clone() * z(1000) {
+            return None;
+        }
+        let mut den = one.clone();
+        let mut y = x.clone();
+        while !y.0.is_positive() {
+            den = den.mul(&y, s);
+            y = y.add(&one);
+        }
+        return gamma(&y, s)?.div(&den, s);
+    }
+    if x.1 > s.clone() * z(1000) {
+        return None;
+    }
+    let p = s.decimal_digits() as i64;
+    let xmax = (x.1.clone() / s.clone()).to_i128()? as i64 + 1;
+    let n = p * 24 / 10 + 2 * xmax + 30;
+    let big_n = one.times(n);
+    let mut t = one.div(x, s)?;
+    let mut sum = t.clone();
+    for k in 1..=1_000_000i64 {
+        t = t.mul(&big_n, s).div(&x.add(&one.times(k)), s)?;
+        sum = sum.add(&t);
+        if k >= 2 * n && t.1 <= z(4) {
+            sum = sum.add(&I(z(0), t.1.clone() + z(4)));
+            break;
+        }
+        if k == 1_000_000 {
+            return None;
+        }
+    }
+    let ln_n = ln(&big_n, s)?;
+    let lower = exp(&x.mul(&ln_n, s).add(&big_n.neg()).add(&ln(&sum, s)?), s)?;
+    // tail bound (n > 2x so 1/(1 − (x−1)/N) ≤ 2)
+    let tail = exp(&x.add(&one.neg()).mul(&ln_n, s).add(&big_n.neg()), s)?.times(2);
+    Some(lower.add(&I(z(0), tail.1 + z(4))))
+}
 fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
     use Expr::*;
     let one = point(s.clone());
@@ -187,9 +316,9 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
     let run = |arg| eval(arg, vars, s);
     Some(match e {
         Var(v) if v == "e" => exp(&one, s)?,
-        Var(v) if v == "pi" || v == "π" => series(&one.over(&z(5)), Series::Atan, s)?
-            .times(16)
-            .add(&series(&one.over(&z(239)), Series::Atan, s)?.times(-4)),
+        Var(v) if v == "pi" || v == "π" => pi(s)?,
+        Var(v) if (v == "γ" || v == "euler_gamma") && !vars.contains_key(v) => special::euler_gamma(s)?,
+        Factorial(a) => gamma(&run(a)?.add(&one), s)?,
         Neg(a) => run(a)?.neg(),
         Abs(a) => run(a)?.abs(),
         Add(a, b) => run(a)?.add(&run(b)?),
@@ -239,10 +368,7 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
             let x = run(a)?;
             match f.as_str() {
                 "abs" => x.abs(),
-                "sqrt" => I(
-                    crate::bigint::integer_sqrt_floor(&(x.0 * s.clone()))?,
-                    crate::bigint::integer_sqrt_floor(&(x.1 * s.clone()))? + z(1),
-                ),
+                "sqrt" => sqrt(&x, s)?,
                 "exp" => exp(&x, s)?,
                 "ln" => ln(&x, s)?,
                 "log" => ln(&x, s)?.div(&ln(&one.times(10), s)?, s)?,
@@ -252,9 +378,100 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
                     let (a, b) = trig(&x, s)?;
                     a.div(&b, s)?
                 }
-                _ => return None,
+                "cot" => {
+                    let (a, b) = trig(&x, s)?;
+                    b.div(&a, s)?
+                }
+                "sec" => one.div(&trig(&x, s)?.1, s)?,
+                "csc" => one.div(&trig(&x, s)?.0, s)?,
+                "arctan" | "atan" => increasing(&x, |v| atan_point(v, s))?,
+                "arcsin" | "asin" => increasing(&x, |v| asin_point(v, s))?,
+                "arccos" | "acos" => pi(s)?.over(&z(2)).add(&increasing(&x, |v| asin_point(v, s))?.neg()),
+                "arccot" | "acot" => {
+                    let a = increasing(&x, |v| atan_point(v, s))?;
+                    if x.0.is_positive() { pi(s)?.over(&z(2)).add(&a.neg()) } else if x.1.is_negative() { pi(s)?.over(&z(2)).neg().add(&a.neg()) } else { return None }
+                }
+                "sinh" | "cosh" | "tanh" | "coth" | "sech" | "csch" => {
+                    let (ep, em) = (exp(&x, s)?, exp(&x.neg(), s)?);
+                    let sh = ep.add(&em.neg()).over(&z(2));
+                    let ch = ep.add(&em).over(&z(2));
+                    match f.as_str() {
+                        "sinh" => sh,
+                        "cosh" => ch,
+                        "tanh" => sh.div(&ch, s)?,
+                        "coth" => ch.div(&sh, s)?,
+                        "sech" => one.div(&ch, s)?,
+                        _ => one.div(&sh, s)?,
+                    }
+                }
+                "arsinh" | "asinh" | "arcsinh" => {
+                    // odd: asinh x = sign · ln(|x| + √(x² + 1))
+                    let r = |v: &Z| -> Option<I> {
+                        let a = point(v.abs());
+                        let y = ln(&a.add(&sqrt(&a.mul(&a, s).add(&one), s)?), s)?;
+                        Some(if v.is_negative() { y.neg() } else { y })
+                    };
+                    increasing(&x, r)?
+                }
+                "arcosh" | "acosh" | "arccosh" => {
+                    if x.0 < *s {
+                        return None;
+                    }
+                    ln(&x.add(&sqrt(&x.mul(&x, s).add(&one.neg()), s)?), s)?
+                }
+                "artanh" | "atanh" | "arctanh" => {
+                    if x.norm() >= *s {
+                        return None;
+                    }
+                    ln(&one.add(&x).div(&one.add(&x.neg()), s)?, s)?.over(&z(2))
+                }
+                "log2" => ln(&x, s)?.div(&ln(&one.times(2), s)?, s)?,
+                "erf" => increasing(&x, |v| erf_point(v, s))?,
+                "erfc" => one.add(&increasing(&x, |v| erf_point(v, s))?.neg()),
+                "gamma" | "Gamma" => gamma(&x, s)?,
+                "Si" => special::si(&x, s)?,
+                "Ci" => special::ci(&x, s)?,
+                "Ei" => special::ei(&x, s)?,
+                "E1" | "E_1" => special::e1(&x, s)?,
+                "li" => special::li(&x, s)?,
+                "zeta" => special::zeta(&x, s)?,
+                "airy_ai" | "Ai" => special::airy(false, false, &x, s)?,
+                "airy_ai_prime" => special::airy(false, true, &x, s)?,
+                "airy_bi" | "Bi" => special::airy(true, false, &x, s)?,
+                "airy_bi_prime" => special::airy(true, true, &x, s)?,
+                // plain-text `J_0(x)`
+                other => {
+                    let (kind, n) = other.split_once('_')?;
+                    if !matches!(kind, "J" | "Y" | "I" | "K") {
+                        return None;
+                    }
+                    special::bessel(kind, &one.times(n.parse().ok()?), &x, s)?
+                }
             }
         }
+        CallMulti(f, args) => match (f.as_str(), args.as_slice()) {
+            ("log", [x, base]) => ln(&run(x)?, s)?.div(&ln(&run(base)?, s)?, s)?,
+            ("atan2", [y, x]) => {
+                let (yv, xv) = (run(y)?, run(x)?);
+                if !xv.0.is_positive() {
+                    return None;
+                }
+                increasing(&yv.div(&xv, s)?, |v| atan_point(v, s))?
+            }
+            ("bessel_j" | "besselj" | "J", [n, x]) => special::bessel("J", &run(n)?, &run(x)?, s)?,
+            ("bessel_y" | "bessely" | "Y", [n, x]) => special::bessel("Y", &run(n)?, &run(x)?, s)?,
+            ("bessel_i" | "besseli" | "I", [n, x]) => special::bessel("I", &run(n)?, &run(x)?, s)?,
+            ("bessel_k" | "besselk" | "K", [n, x]) => special::bessel("K", &run(n)?, &run(x)?, s)?,
+            ("hypot", [a, b]) => {
+                let (a, b) = (run(a)?, run(b)?);
+                sqrt(&a.mul(&a, s).abs().add(&b.mul(&b, s).abs()), s)?
+            }
+            ("beta" | "B", [a, b]) => {
+                let (a, b) = (run(a)?, run(b)?);
+                gamma(&a, s)?.mul(&gamma(&b, s)?, s).div(&gamma(&a.add(&b), s)?, s)?
+            }
+            _ => return None,
+        },
         _ => return None,
     })
 }

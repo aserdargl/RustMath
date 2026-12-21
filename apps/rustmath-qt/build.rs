@@ -85,9 +85,34 @@ fn deploy_qt_runtime(qt: &Path) {
     );
 }
 
+// Convert authored previews and templates to native notation at build time.
+fn compile_tools(out: &Path) {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+    type Tool = (String, String, String, f32, u8, String, i32, i32);
+    println!("cargo:rerun-if-changed=cpp/tools.json");
+    let catalog: BTreeMap<String, Vec<Tool>> = serde_json::from_str(include_str!("cpp/tools.json")).unwrap();
+    let mut header = String::new();
+    for (group, tools) in catalog {
+        writeln!(header, "static const std::vector<ToolDef> {group} = {{").unwrap();
+        for (preview, tip, keywords, px, kind, arg, p1, p2) in tools {
+            let root = rustmath_core::parse_latex(&preview);
+            let keywords = format!("{keywords} {preview} {}", rustmath_core::to_unicode_plain(&root));
+            let preview = serde_json::to_string(&root).unwrap();
+            let (kind, arg) = if kind == 0 {
+                (6, serde_json::to_string(&rustmath_core::parse_latex(&arg)).unwrap())
+            } else { (kind, arg) };
+            writeln!(header, "    {{{preview:?}, {tip:?}, {keywords:?}, {px:?}f, {kind}, {arg:?}, {p1}, {p2}}},").unwrap();
+        }
+        header.push_str("};\n");
+    }
+    fs::write(out.join("rustmath_tools.inc"), header).unwrap();
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=cpp/worksheet_controls.h");
     println!("cargo:rerun-if-changed=cpp/math_canvas.h");
+    println!("cargo:rerun-if-changed=cpp/lean_editor.h");
     println!("cargo:rerun-if-env-changed=RUSTMATH_QT_SDK");
     println!("cargo:rerun-if-env-changed=DATENBURG_QT_SDK");
     println!("cargo:rerun-if-changed=cpp/rustmath_qt.cpp");
@@ -96,7 +121,10 @@ fn main() {
     let qt = find_qt_sdk();
     let include = qt.join("include");
 
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    compile_tools(&out);
     let mut build = cc::Build::new();
+    build.include(&out);
     build
         .cpp(true)
         .std("c++17")
@@ -123,6 +151,10 @@ fn main() {
     if cfg!(windows) {
         for sys_lib in ["user32", "shell32"] {
             println!("cargo:rustc-link-lib=dylib={sys_lib}");
+        }
+        // Formulas are processed recursively; the default main thread stack is only 1 MB.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:8388608");
         }
         deploy_qt_runtime(&qt);
     }

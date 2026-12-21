@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
 
+mod native;
+pub use native::{solve_math, inequality_math, simplify_math, derivative_math, MathSolution};
+
 use serde::{Deserialize, Serialize};
 
 use crate::cas::{differentiate, expr_to_latex, simplify, Expr};
@@ -643,29 +646,46 @@ fn simplify_once_with_log(expr: &Expr, steps: &mut Vec<SolutionStep>) -> Expr {
 }
 
 /// Extract polynomial coefficients in `var` up to degree 2: returns `(a, b, c)` for `a*x^2 + b*x + c`.
+/// A coefficient that cancels is exactly zero.
 fn extract_quadratic_coeffs(expr: &Expr, var: &str) -> Option<(f64, f64, f64)> {
+    if let Some(poly) = crate::poly::UniPoly::from_expr(expr, var) {
+        let at = |k: usize| poly.coeffs.get(k).map_or(0.0, |c| c.to_f64());
+        return (poly.degree() <= 2).then(|| (at(2), at(1), at(0)));
+    }
+    let (a, b, c) = quadratic_coeffs_f64(expr, var)?;
+    let clean = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
+    Some((clean(a), clean(b), clean(c)))
+}
+
+/// `b² - 4ac`, where a rounding residue counts as zero.
+fn discriminant(a: f64, b: f64, c: f64) -> f64 {
+    let disc = b * b - 4.0 * a * c;
+    if disc.abs() <= 1e-14 * (b * b + (4.0 * a * c).abs()) { 0.0 } else { disc }
+}
+
+fn quadratic_coeffs_f64(expr: &Expr, var: &str) -> Option<(f64, f64, f64)> {
     match expr {
         Expr::Num(v) => Some((0.0, 0.0, *v)),
         Expr::Var(v) if v == var => Some((0.0, 1.0, 0.0)),
         Expr::Var(v) if v == "pi" || v == "π" => Some((0.0, 0.0, std::f64::consts::PI)),
         Expr::Var(v) if v == "e" => Some((0.0, 0.0, std::f64::consts::E)),
         Expr::Neg(a) => {
-            let (a2, a1, a0) = extract_quadratic_coeffs(a, var)?;
+            let (a2, a1, a0) = quadratic_coeffs_f64(a, var)?;
             Some((-a2, -a1, -a0))
         }
         Expr::Add(l, r) => {
-            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
-            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            let (l2, l1, l0) = quadratic_coeffs_f64(l, var)?;
+            let (r2, r1, r0) = quadratic_coeffs_f64(r, var)?;
             Some((l2 + r2, l1 + r1, l0 + r0))
         }
         Expr::Sub(l, r) => {
-            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
-            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            let (l2, l1, l0) = quadratic_coeffs_f64(l, var)?;
+            let (r2, r1, r0) = quadratic_coeffs_f64(r, var)?;
             Some((l2 - r2, l1 - r1, l0 - r0))
         }
         Expr::Mul(l, r) => {
-            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
-            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
+            let (l2, l1, l0) = quadratic_coeffs_f64(l, var)?;
+            let (r2, r1, r0) = quadratic_coeffs_f64(r, var)?;
             // Reject degree > 2
             if (l2 != 0.0 && (r2 != 0.0 || r1 != 0.0)) || (r2 != 0.0 && l1 != 0.0) {
                 return None;
@@ -676,24 +696,24 @@ fn extract_quadratic_coeffs(expr: &Expr, var: &str) -> Option<(f64, f64, f64)> {
             Some((c2, c1, c0))
         }
         Expr::Div(l, r) => {
-            let (r2, r1, r0) = extract_quadratic_coeffs(r, var)?;
-            if r2 != 0.0 || r1 != 0.0 || r0.abs() < 1e-12 {
+            let (r2, r1, r0) = quadratic_coeffs_f64(r, var)?;
+            if r2 != 0.0 || r1 != 0.0 || r0 == 0.0 {
                 return None;
             }
-            let (l2, l1, l0) = extract_quadratic_coeffs(l, var)?;
+            let (l2, l1, l0) = quadratic_coeffs_f64(l, var)?;
             Some((l2 / r0, l1 / r0, l0 / r0))
         }
         Expr::Pow(base, exp) => {
             if let Expr::Num(p) = simplify(exp) {
                 if (p - 2.0).abs() < 1e-10 {
-                    let (b2, b1, b0) = extract_quadratic_coeffs(base, var)?;
+                    let (b2, b1, b0) = quadratic_coeffs_f64(base, var)?;
                     if b2 != 0.0 {
                         return None;
                     }
                     return Some((b1 * b1, 2.0 * b1 * b0, b0 * b0));
                 }
                 if (p - 1.0).abs() < 1e-10 {
-                    return extract_quadratic_coeffs(base, var);
+                    return quadratic_coeffs_f64(base, var);
                 }
                 if p.abs() < 1e-10 {
                     return Some((0.0, 0.0, 1.0));
@@ -707,7 +727,7 @@ fn extract_quadratic_coeffs(expr: &Expr, var: &str) -> Option<(f64, f64, f64)> {
 
 fn build_poly_expr(a: f64, b: f64, c: f64, var: &str) -> Expr {
     let mut terms: Vec<Expr> = Vec::new();
-    if a.abs() > 1e-12 {
+    if a != 0.0 {
         let x2 = Expr::Pow(Box::new(Expr::Var(var.into())), Box::new(Expr::Num(2.0)));
         terms.push(if (a - 1.0).abs() < 1e-12 {
             x2
@@ -717,7 +737,7 @@ fn build_poly_expr(a: f64, b: f64, c: f64, var: &str) -> Expr {
             Expr::Mul(Box::new(Expr::Num(a)), Box::new(x2))
         });
     }
-    if b.abs() > 1e-12 {
+    if b != 0.0 {
         let x1 = Expr::Var(var.into());
         terms.push(if (b - 1.0).abs() < 1e-12 {
             x1
@@ -727,7 +747,7 @@ fn build_poly_expr(a: f64, b: f64, c: f64, var: &str) -> Expr {
             Expr::Mul(Box::new(Expr::Num(b)), Box::new(x1))
         });
     }
-    if c.abs() > 1e-12 || terms.is_empty() {
+    if c != 0.0 || terms.is_empty() {
         terms.push(Expr::Num(c));
     }
     let mut iter = terms.into_iter();
@@ -751,7 +771,9 @@ fn combine_like_terms(expr: &Expr, _steps: &mut Vec<SolutionStep>) -> Expr {
 }
 
 fn fmt_clean(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 {
+    if v != 0.0 && !(1e-4..1e12).contains(&v.abs()) {
+        crate::evaluation_scope::format_f64(v)
+    } else if (v - v.round()).abs() < 1e-10 {
         format!("{}", v.round() as i64)
     } else {
         let s = format!("{:.6}", v);
@@ -810,6 +832,32 @@ fn exact_inverse(lhs: &Expr, rhs: &Expr, var: &str) -> Option<(&'static str, Str
 
 /// Solve an equation `lhs = rhs` (or `f(var) = 0`) step by step with human-readable rules.
 pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    crate::calculus::big_stack(move || {
+        let mut solution = solve_equation_families(expr, var)?;
+        if let Some(short) = join_opposite_families(&solution.result_latex, var) {
+            if let Some(last) = solution.steps.last_mut()
+                && last.latex == solution.result_latex
+            {
+                last.latex.clone_from(&short);
+            }
+            solution.result_latex = short;
+        }
+        Ok(solution)
+    })
+}
+
+/// `x = −a + P,  x = a + P` → `x = ±a + P` for two families with the same period.
+fn join_opposite_families(latex: &str, var: &str) -> Option<String> {
+    let (first, rest) = latex.split_once(",\\quad ")?;
+    let (second, tail) = rest.split_once(",\\quad ")?;
+    let head = format!("{var} = ");
+    let (a, b) = (first.strip_prefix(&head)?.strip_prefix('-')?, second.strip_prefix(&head)?);
+    (a == b && b.contains(" + ") && tail.starts_with('k') && !tail.contains('='))
+        .then(|| format!("{head}\\pm {b},\\quad {tail}"))
+}
+
+/// The solution before opposite families are joined.
+pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolution, String> {
     let mut steps = Vec::new();
     let (lhs, rhs) = match expr {
         Expr::Equation(l, r) => (l.as_ref().clone(), r.as_ref().clone()),
@@ -832,10 +880,10 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
     );
 
     if let Some((a, b, c)) = extract_quadratic_coeffs(&standard, var) {
-        if a.abs() < 1e-12 {
+        if a == 0.0 {
             // Linear: b*x + c = 0
-            if b.abs() < 1e-12 {
-                let res = if c.abs() < 1e-12 {
+            if b == 0.0 {
+                let res = if c == 0.0 {
                     format!("{} \\in \\mathbb{{R}}", var)
                 } else {
                     "\\emptyset".into()
@@ -843,7 +891,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 push_step(
                     &mut steps,
                     "Sabit Denklem",
-                    if c.abs() < 1e-12 {
+                    if c == 0.0 {
                         "0 = 0 olduğundan tüm reel sayılar çözümdür."
                     } else {
                         "Çelişkili denklem — çözüm kümesi boştur."
@@ -877,7 +925,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
             });
         } else {
             // Quadratic: a*x^2 + b*x + c = 0
-            let disc = b * b - 4.0 * a * c;
+            let disc = discriminant(a, b, c);
             push_step(
                 &mut steps,
                 "Katsayıları Belirleme",
@@ -907,7 +955,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 ),
             );
 
-            let res = if disc > 1e-12 {
+            let res = if disc > 0.0 {
                 let s = disc.sqrt();
                 let x1 = (-b - s) / (2.0 * a);
                 let x2 = (-b + s) / (2.0 * a);
@@ -923,16 +971,12 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                         fmt_clean(2.0 * a)
                     ),
                 );
-                let final_r = format!(
-                    "{}_{{1}} = {},\\quad {}_{{2}} = {}",
-                    var,
-                    fmt_clean(x1),
-                    var,
-                    fmt_clean(x2)
-                );
+                let final_r = exact_quadratic_roots(a, b, c, var).unwrap_or_else(|| {
+                    format!("{}_{{1}} = {},\\quad {}_{{2}} = {}", var, fmt_clean(x1), var, fmt_clean(x2))
+                });
                 push_step(&mut steps, "Çözüm Kümesi", "İki reel kök bulundu.", final_r.clone());
                 final_r
-            } else if disc.abs() <= 1e-12 {
+            } else if disc == 0.0 {
                 let x0 = -b / (2.0 * a);
                 let final_r = format!("{} = {}", var, fmt_clean(x0));
                 push_step(
@@ -948,7 +992,9 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 let im = (-disc).sqrt() / (2.0 * a).abs();
                 let real = if re == 0.0 { String::new() } else { format!("{} ", fmt_clean(re)) };
                 let imag = if im == 1.0 { String::new() } else { fmt_clean(im) };
-                let final_r = format!(r"{var}_{{1,2}} = {real}\pm {imag}i");
+                let nice = |v: f64| crate::rational::Rational::from_f64_exact(v).is_some_and(|q| q.den <= 1000);
+                let short = format!(r"{var}_{{1,2}} = {real}\pm {imag}i");
+                let final_r = if nice(re) && nice(im) { short } else { exact_quadratic_roots(a, b, c, var).unwrap_or(short) };
                 push_step(
                     &mut steps,
                     "Karmaşık Eşlenik Kökler (Δ < 0)",
@@ -996,14 +1042,15 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
     }
 
     // Simple transcendental equations: f(x) = c
-    if let (Expr::Call(fname, arg), Expr::Num(val)) = (simplify(&lhs), simplify(&rhs))
+    if let (Expr::Call(fname, arg), Ok(val)) = (simplify(&lhs), crate::eval(&rhs, &Default::default()))
         && matches!(arg.as_ref(), Expr::Var(v) if v == var) {
+            let k = if var == "k" { "m" } else { "k" };
             let solved = match fname.as_str() {
                 "ln" => Some(("Üstel Ters İşlem", format!("{} = e^{{{}}} \\approx {}", var, fmt_clean(val), fmt_clean(val.exp())))),
                 "exp" if val > 0.0 => Some(("Doğal Logaritma", format!("{} = \\ln({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.ln())))),
-                "sin" if (-1.0..=1.0).contains(&val) => Some(("Ters Sinüs", format!("{} = \\arcsin({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.asin())))),
-                "cos" if (-1.0..=1.0).contains(&val) => Some(("Ters Kosinüs", format!("{} = \\arccos({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.acos())))),
-                "tan" => Some(("Ters Tanjant", format!("{} = \\arctan({}) \\approx {}", var, fmt_clean(val), fmt_clean(val.atan())))),
+                "sin" if (-1.0..=1.0).contains(&val) => Some(("Ters Sinüs", format!(r"{var} = (-1)^{k} \arcsin({}) + {k}\pi,\quad {k}\in\mathbb{{Z}},\quad \arcsin({0}) \approx {}", fmt_clean(val), fmt_clean(val.asin())))),
+                "cos" if (-1.0..=1.0).contains(&val) => Some(("Ters Kosinüs", format!(r"{var} = \pm \arccos({}) + 2{k}\pi,\quad {k}\in\mathbb{{Z}},\quad \arccos({0}) \approx {}", fmt_clean(val), fmt_clean(val.acos())))),
+                "tan" => Some(("Ters Tanjant", format!(r"{var} = \arctan({}) + {k}\pi,\quad {k}\in\mathbb{{Z}},\quad \arctan({0}) \approx {}", fmt_clean(val), fmt_clean(val.atan())))),
                 "sqrt" if val >= 0.0 => Some(("Her İki Tarafın Karesi", format!("{} = {}^{{2}} = {}", var, fmt_clean(val), fmt_clean(val * val)))),
                 _ => None,
             };
@@ -1025,6 +1072,17 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                     &mut steps,
                     "Binom Denklemi",
                     "xⁿ = c denkleminin n kökü c'nin n. kökü ile birim köklerin çarpımıdır.",
+                    res.clone(),
+                );
+                return Ok(StepSolution { title: format!("Adım Adım Polinom Denklem Çözümü ({var})"), steps, result_latex: res });
+            }
+            if crate::algebra::needs_closed_form(&poly)
+                && let Some(res) = crate::algebra::solve_polynomial_exact(&poly, var)
+            {
+                push_step(
+                    &mut steps,
+                    "Çarpanlara Ayırma ve Kapalı Form",
+                    "Polinom ℚ üzerinde çarpanlarına ayrılır; ikinci derece çarpanlar kök formülü, üçüncü derece çarpanlar Cardano, dördüncü derece çarpanlar Ferrari yöntemiyle çözülür. Her kök yerine koyarak doğrulanır.",
                     res.clone(),
                 );
                 return Ok(StepSolution { title: format!("Adım Adım Polinom Denklem Çözümü ({var})"), steps, result_latex: res });
@@ -1062,7 +1120,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                         result_latex: res,
                     });
                 } else if cur_poly.degree() <= 2
-                    && let Ok(sub_sol) = solve_equation_steps(&cur_poly.to_expr(var), var) {
+                    && let Ok(sub_sol) = solve_equation_families(&cur_poly.to_expr(var), var) {
                         for s in sub_sol.steps.into_iter().skip(2) {
                             steps.push(s);
                         }
@@ -1089,7 +1147,8 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 // Depressed cubic: t^3 + p*t + q = 0 with x = t - a2/3
                 let p = a1 - a2 * a2 / 3.0;
                 let q = (2.0 * a2 * a2 * a2) / 27.0 - (a2 * a1) / 3.0 + a0;
-                let disc = 0.25 * q * q + (p * p * p) / 27.0;
+                let (square, cube) = (0.25 * q * q, p * p * p / 27.0);
+                let disc = if (square + cube).abs() <= 1e-13 * (square + cube.abs()) { 0.0 } else { square + cube };
                 push_step(
                     &mut steps,
                     "Cardano İndirgenmiş Kübik",
@@ -1097,7 +1156,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                     format!("p = {},\\; q = {},\\; \\Delta_3 = {}", fmt_clean(p), fmt_clean(q), fmt_clean(disc)),
                 );
                 let shift = -a2 / 3.0;
-                let cubic_res = if disc > 1e-12 {
+                let cubic_res = if disc > 0.0 {
                     let s = disc.sqrt();
                     let u = (-0.5 * q + s).cbrt();
                     let v = (-0.5 * q - s).cbrt();
@@ -1115,7 +1174,7 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                         var,
                         c_minus.format_latex()
                     )
-                } else if disc.abs() <= 1e-12 {
+                } else if disc == 0.0 {
                     let t1 = 2.0 * (-0.5 * q).cbrt();
                     let t2 = -(-0.5 * q).cbrt();
                     format!("{}_{{1}} = {},\\; {}_{{2,3}} = {}", var, fmt_clean(t1 + shift), var, fmt_clean(t2 + shift))
@@ -1237,49 +1296,72 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
 
 /// Solve a linear or quadratic inequality `lhs <op> rhs` step by step and return interval notation.
 pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
-    use crate::cas::CmpOp;
-    let Expr::Compare(lhs, op, rhs) = expr else {
-        return Err("Eşitsizlik bekleniyor (<, ≤, >, ≥)".into());
-    };
-    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
-        return Err("Eşitsizlik çözümü için <, ≤, > veya ≥ kullanın".into());
-    }
+    crate::calculus::big_stack(move || {
+        use crate::cas::CmpOp;
+        let Expr::Compare(lhs, op, rhs) = expr else {
+            return Err("Eşitsizlik bekleniyor (<, ≤, >, ≥)".into());
+        };
+        if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+            return Err("Eşitsizlik çözümü için <, ≤, > veya ≥ kullanın".into());
+        }
 
-    let mut steps = Vec::new();
-    push_step(
-        &mut steps,
-        "Eşitsizlik",
-        format!("Eşitsizlik {} değişkenine göre çözülür.", var),
-        format!("{} {} {}", expr_to_latex(lhs), op.latex(), expr_to_latex(rhs)),
-    );
-
-    let standard = simplify(&Expr::Sub(lhs.clone(), rhs.clone()));
-    push_step(
-        &mut steps,
-        "Standart Biçim",
-        "Tüm terimler sol tarafa toplanır.",
-        format!("{} {} 0", expr_to_latex(&standard), op.latex()),
-    );
-
-    let Some((a, b, c)) = extract_quadratic_coeffs(&standard, var) else {
-        // Rational functions and absolute values: sign chart.
-        let res = crate::solve_exact::solve_inequality_chart(lhs, *op, rhs, var)?;
+        let mut steps = Vec::new();
         push_step(
             &mut steps,
-            "İşaret Tablosu",
-            "Pay ve paydanın kökleri (ve mutlak değer kırılma noktaları) sayı doğrusunu aralıklara böler; her aralıkta işaret test edilir, paydanın kökleri dışlanır.",
-            res.clone(),
+            "Eşitsizlik",
+            format!("Eşitsizlik {} değişkenine göre çözülür.", var),
+            format!("{} {} {}", expr_to_latex(lhs), op.latex(), expr_to_latex(rhs)),
         );
-        return Ok(StepSolution { title: format!("Adım Adım Eşitsizlik Çözümü ({var})"), steps, result_latex: res });
-    };
 
+        let standard = simplify(&Expr::Sub(lhs.clone(), rhs.clone()));
+        push_step(
+            &mut steps,
+            "Standart Biçim",
+            "Tüm terimler sol tarafa toplanır.",
+            format!("{} {} 0", expr_to_latex(&standard), op.latex()),
+        );
+
+        // Quadratics with irrational roots: the sign chart gives exact surd endpoints.
+        let irrational_quadratic = extract_quadratic_coeffs(&standard, var).is_some_and(|(a, b, c)| {
+            let disc = b * b - 4.0 * a * c;
+            a.abs() > 1e-12 && disc > 1e-12 && !(1..=1000).any(|d| {
+                let v = disc.sqrt() * d as f64;
+                (v - v.round()).abs() < 1e-9 * (1.0 + v)
+            })
+        });
+        let quadratic = if irrational_quadratic { None } else { extract_quadratic_coeffs(&standard, var) };
+        let Some((a, b, c)) = quadratic else {
+            // Rational functions and absolute values: sign chart.
+            let res = crate::solve_exact::solve_inequality_chart(lhs, *op, rhs, var)?;
+            push_step(
+                &mut steps,
+                "İşaret Tablosu",
+                "Pay ve paydanın kökleri (ve mutlak değer kırılma noktaları) sayı doğrusunu aralıklara böler; her aralıkta işaret test edilir, paydanın kökleri dışlanır.",
+                res.clone(),
+            );
+            return Ok(StepSolution { title: format!("Adım Adım Eşitsizlik Çözümü ({var})"), steps, result_latex: res });
+        };
+
+        let res = interval_answer(*op, a, b, c, var, false, &mut steps);
+        push_step(&mut steps, "Çözüm Aralığı", "İşaret analizi tamamlanır.", res.clone());
+        Ok(StepSolution {
+            title: format!("Adım Adım Eşitsizlik Çözümü ({})", var),
+            steps,
+            result_latex: res,
+        })
+    })
+}
+
+fn interval_answer(op: crate::cas::CmpOp, a: f64, b: f64, c: f64, var: &str,
+    native: bool, steps: &mut Vec<SolutionStep>) -> String {
+    use crate::cas::CmpOp;
     let strict = matches!(op, CmpOp::Lt | CmpOp::Gt);
     let want_pos = matches!(op, CmpOp::Gt | CmpOp::Ge);
     let (l_br, r_br) = if strict { ("(", ")") } else { ("[", "]") };
 
-    let res = if a.abs() < 1e-12 {
+    if a == 0.0 {
         // Linear: b*x + c <op> 0
-        if b.abs() < 1e-12 {
+        if b == 0.0 {
             let holds = match op {
                 CmpOp::Lt => c < 0.0,
                 CmpOp::Le => c <= 0.0,
@@ -1288,41 +1370,41 @@ pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, St
                 _ => false,
             };
             if holds {
-                format!("{} \\in (-\\infty, \\infty)", var)
+                if native { format!("{} ∈ (-∞, ∞)", var) } else { format!("{} \\in (-\\infty, \\infty)", var) }
             } else {
-                "\\emptyset".into()
+                if native { "∅".into() } else { "\\emptyset".into() }
             }
         } else {
             let bound = -c / b;
             let greater = (b > 0.0) == want_pos;
             if greater {
-                format!("{} \\in {}{}, \\infty)", var, l_br, fmt_clean(bound))
+                if native { format!("{} ∈ {}{}, ∞)", var, l_br, fmt_clean(bound)) } else { format!("{} \\in {}{}, \\infty)", var, l_br, fmt_clean(bound)) }
             } else {
-                format!("{} \\in (-\\infty, {}{}", var, fmt_clean(bound), r_br)
+                if native { format!("{} ∈ (-∞, {}{}", var, fmt_clean(bound), r_br) } else { format!("{} \\in (-\\infty, {}{}", var, fmt_clean(bound), r_br) }
             }
         }
     } else {
         // Quadratic: a*x^2 + b*x + c <op> 0
-        let disc = b * b - 4.0 * a * c;
+        let disc = discriminant(a, b, c);
         let same_sign_as_a = (a > 0.0) == want_pos;
-        if disc < -1e-12 {
+        if disc < 0.0 {
             if same_sign_as_a {
-                format!("{} \\in (-\\infty, \\infty)", var)
+                if native { format!("{} ∈ (-∞, ∞)", var) } else { format!("{} \\in (-\\infty, \\infty)", var) }
             } else {
-                "\\emptyset".into()
+                if native { "∅".into() } else { "\\emptyset".into() }
             }
-        } else if disc.abs() <= 1e-12 {
+        } else if disc == 0.0 {
             let r = -b / (2.0 * a);
             if same_sign_as_a {
                 if strict {
-                    format!("{} \\in \\mathbb{{R}} \\setminus \\{{{}\\}}", var, fmt_clean(r))
+                    if native { format!("{} ∈ ℝ ∖ {{{}}}", var, fmt_clean(r)) } else { format!("{} \\in \\mathbb{{R}} \\setminus \\{{{}\\}}", var, fmt_clean(r)) }
                 } else {
-                    format!("{} \\in (-\\infty, \\infty)", var)
+                    if native { format!("{} ∈ (-∞, ∞)", var) } else { format!("{} \\in (-\\infty, \\infty)", var) }
                 }
             } else if strict {
-                "\\emptyset".into()
+                if native { "∅".into() } else { "\\emptyset".into() }
             } else {
-                format!("{} \\in \\{{{}\\}}", var, fmt_clean(r))
+                if native { format!("{} ∈ {{{}}}", var, fmt_clean(r)) } else { format!("{} \\in \\{{{}\\}}", var, fmt_clean(r)) }
             }
         } else {
             let s = disc.sqrt();
@@ -1331,33 +1413,33 @@ pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, St
             if r1 > r2 {
                 std::mem::swap(&mut r1, &mut r2);
             }
-            push_step(
-                &mut steps,
+            if !native { push_step(
+                steps,
                 "Kritik Kökler",
                 "İşaret tablosu için kökler bulunur.",
                 format!("{}_{{1}} = {},\\; {}_{{2}} = {}", var, fmt_clean(r1), var, fmt_clean(r2)),
-            );
+            ); }
             if same_sign_as_a {
-                format!(
+                if native { format!(
+                    "{} ∈ (-∞, {}{} ∪ {}{}, ∞)",
+                    var,
+                    fmt_clean(r1),
+                    r_br,
+                    l_br,
+                    fmt_clean(r2)
+                ) } else { format!(
                     "{} \\in (-\\infty, {}{} \\cup {}{}, \\infty)",
                     var,
                     fmt_clean(r1),
                     r_br,
                     l_br,
                     fmt_clean(r2)
-                )
+                ) }
             } else {
-                format!("{} \\in {}{}, {}{}", var, l_br, fmt_clean(r1), fmt_clean(r2), r_br)
+                if native { format!("{} ∈ {}{}, {}{}", var, l_br, fmt_clean(r1), fmt_clean(r2), r_br) } else { format!("{} \\in {}{}, {}{}", var, l_br, fmt_clean(r1), fmt_clean(r2), r_br) }
             }
         }
-    };
-
-    push_step(&mut steps, "Çözüm Aralığı", "İşaret analizi tamamlanır.", res.clone());
-    Ok(StepSolution {
-        title: format!("Adım Adım Eşitsizlik Çözümü ({})", var),
-        steps,
-        result_latex: res,
-    })
+    }
 }
 
 // ============================================================================
@@ -1398,4 +1480,17 @@ pub fn integrate_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
         steps,
         result_latex: format!("{} + C", anti_latex),
     })
+}
+
+/// Closed-form roots `(−b ± √Δ)/(2a)` for rational coefficients (e.g. `−2 ± √3`, `1 ± 2i`).
+fn exact_quadratic_roots(a: f64, b: f64, c: f64, var: &str) -> Option<String> {
+    use crate::rational::Rational;
+    let r = |v: f64| {
+        let q = Rational::from_f64_exact(v)?;
+        (q.den <= 1_000_000).then_some(q)
+    };
+    let p = crate::poly::UniPoly::from_coeffs(vec![r(c)?, r(b)?, r(a)?]);
+    let out = crate::algebra::solve_polynomial_exact(&p, var)?;
+    // Only when it improves on decimals: irrational or complex roots.
+    (out.contains("sqrt") || out.contains('i')).then_some(out)
 }

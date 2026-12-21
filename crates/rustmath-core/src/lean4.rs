@@ -13,7 +13,8 @@ use crate::steps::SolutionStep;
 /// `Finset.Icc` big operators (`∑`, `∏`), `MeasureTheory` interval integrals (`∫ x in a..b, ...`),
 /// `Matrix.of` notation (`!![1, 2; 3, 4]`), piecewise `if ... then ... else ...`, and quantifiers.
 pub fn to_lean4(list: &MathList) -> String {
-    let nodes = &list.nodes;
+    let merged = list.merge_number_bases();
+    let nodes = &merged.nodes;
     if nodes.is_empty() {
         return String::new();
     }
@@ -111,10 +112,11 @@ pub fn to_lean4(list: &MathList) -> String {
             let lean_fn = map_lean_function(name);
             if i + 1 < nodes.len() {
                 let arg = node_to_lean4(&nodes[i + 1]);
-                let wrapped = if arg.starts_with('(') && arg.ends_with(')') {
-                    arg
+                let grouped = lean_group(arg);
+                let wrapped = if grouped.starts_with('(') {
+                    grouped
                 } else {
-                    format!("({})", arg)
+                    format!("({grouped})")
                 };
                 out.push_str(&format!("{} {}", lean_fn, wrapped));
                 i += 2;
@@ -353,16 +355,8 @@ fn node_to_lean4(node: &Node) -> String {
             }
             if let Some(hi) = sup {
                 let e = to_lean4(hi);
-                let base_wrapped = if b.contains(' ') && !(b.starts_with('(') && b.ends_with(')')) {
-                    format!("({})", b)
-                } else {
-                    b
-                };
-                let exp_wrapped = if e.contains(' ') && !(e.starts_with('(') && e.ends_with(')')) {
-                    format!("({})", e)
-                } else {
-                    e
-                };
+                let base_wrapped = lean_group(b);
+                let exp_wrapped = lean_group(e);
                 format!("{} ^ {}", base_wrapped, exp_wrapped)
             } else {
                 b
@@ -437,6 +431,23 @@ fn node_to_lean4(node: &Node) -> String {
         },
         Node::Placeholder => "_".to_string(),
     }
+}
+
+/// Parenthesize `text` unless it is a single token or one pair already encloses all of it.
+/// `(a) / (b)` starts and ends with parentheses but still needs its own pair.
+fn lean_group(text: String) -> String {
+    let mut depth = 0i32;
+    let enclosed = text.starts_with('(')
+        && text.ends_with(')')
+        && text.char_indices().all(|(i, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth > 0 || i + c.len_utf8() == text.len()
+        });
+    if enclosed || !text.contains(' ') { text } else { format!("({text})") }
 }
 
 fn map_lean_function(name: &str) -> &str {
@@ -732,9 +743,14 @@ fn convert_sqrt_parens(s: &str) -> String {
 /// Convert a RustMath step-by-step CAS solution trace (`&[SolutionStep]`) into a
 /// **Lean 4 / Mathlib `calc` proof chain** connecting the initial expression to the final result.
 pub fn steps_to_lean4_calc(steps: &[SolutionStep], theorem_name: &str) -> String {
+    let nodes: Vec<_> = steps.iter().map(|s| parse_latex(&s.latex)).collect();
+    mathlists_to_lean4_calc(&nodes, theorem_name)
+}
+
+pub fn mathlists_to_lean4_calc(steps: &[MathList], theorem_name: &str) -> String {
     let exprs: Vec<String> = steps
         .iter()
-        .map(|s| to_lean4(&parse_latex(&s.latex)))
+        .map(to_lean4)
         .filter(|e| !e.is_empty())
         .collect();
 
@@ -744,7 +760,7 @@ pub fn steps_to_lean4_calc(steps: &[SolutionStep], theorem_name: &str) -> String
 
     let mut vars = BTreeSet::new();
     for s in steps {
-        collect_free_vars(&parse_latex(&s.latex), &mut vars);
+        collect_free_vars(s, &mut vars);
     }
 
     let safe_name: String = theorem_name

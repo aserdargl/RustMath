@@ -1,11 +1,14 @@
 #include "rustmath_ffi.h"
 #include "math_canvas.h"
+#include "lean_editor.h"
 #include "worksheet_controls.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QSaveFile>
@@ -23,8 +26,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QLockFile>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMessageBox>
+#include <QToolTip>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -36,6 +42,7 @@
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTimer>
@@ -48,6 +55,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -146,102 +154,13 @@ struct ToolDef {
     const char* tip;
     const char* keywords;
     float font_px;
-    int32_t kind; // 0=Template, 1=Command, 2=Sup, 3=Sub, 4=Delim, 5=Matrix
+    int32_t kind; // 6=Editor nodes, 1=Command, 2=Sup, 3=Sub, 4=Delim, 5=Matrix
     const char* arg;
     int32_t p1;
     int32_t p2;
 };
 
-static const std::vector<ToolDef> kCalculusTools = {
-    {R"(\int x\,dx)", "Belirsiz integral", "int integral", 14.5f, 0, R"(\int \square \, dx)", 0, 0},
-    {R"(\int_{a}^{b} x\,dx)", "Belirli integral", "int definite", 13.5f, 0, R"(\int_{\square}^{\square} \square \, dx)", 0, 0},
-    {R"(\iint x\,dA)", "Çift katlı integral", "iint double", 14.0f, 0, R"(\iint \square \, dA)", 0, 0},
-    {R"(\iiint x\,dV)", "Üç katlı integral", "iiint triple", 13.0f, 0, R"(\iiint \square \, dV)", 0, 0},
-    {R"(\oint x\,ds)", "Kapalı eğri integrali", "oint contour", 14.0f, 0, R"(\oint \square \, ds)", 0, 0},
-    {R"(\dfrac{d}{dx}x)", "Birinci türev", "d/dx turev", 16.5f, 0, R"(\frac{d}{dx}\left(\square\right))", 0, 0},
-    {R"(\dfrac{d^{2}}{dx^{2}}x)", "İkinci türev", "d2/dx2 turev", 16.0f, 0, R"(\frac{d^{2}}{dx^{2}}\left(\square\right))", 0, 0},
-    {R"(\dfrac{d^{n}}{dx^{n}}x)", "n. derece türev", "dn/dxn turev", 16.0f, 0, R"(\frac{d^{\square}}{dx^{\square}}\left(\square\right))", 0, 0},
-    {R"(\dfrac{\partial}{\partial x}x)", "Kısmi türev", "partial kismi", 16.5f, 0, R"(\frac{\partial \square}{\partial x})", 0, 0},
-    {R"(\dfrac{\partial^{2}}{\partial x^{2}}x)", "2. kısmi türev", "partial2", 16.0f, 0, R"(\frac{\partial^{2} \square}{\partial x^{2}})", 0, 0},
-    {R"(\lim_{x\to 0}x)", "Limit", "lim limit", 17.5f, 0, R"(\lim_{x \to 0} \square)", 0, 0},
-    {R"(\infty)", "Sonsuz", "infty infinity", 21.0f, 1, "infty", 0, 0},
-    {R"(\sum_{i=1}^{n}x)", "Toplam serisi", "sum sigma", 16.0f, 0, R"(\sum_{i=1}^{n} \square)", 0, 0},
-    {R"(\prod_{i=1}^{n}x)", "Çarpım serisi", "prod carpim", 16.0f, 0, R"(\prod_{i=1}^{n} \square)", 0, 0},
-    {R"(\nabla x)", "Nabla / Gradyan", "nabla grad", 17.5f, 1, "nabla", 0, 0},
-    {R"(\nabla^{2}x)", "Laplasyen", "laplacian", 17.0f, 0, R"(\nabla^{2}\square)", 0, 0},
-};
-
-static const std::vector<ToolDef> kAlgebraTools = {
-    {R"(\dfrac{x}{n})", "Kesir (/)", "frac kesir", 16.0f, 1, "frac", 0, 0},
-    {R"(\sqrt{x})", "Karekök", "sqrt kok", 18.0f, 1, "sqrt", 0, 0},
-    {R"(\sqrt[n]{x})", "n. kök", "nthroot", 17.5f, 1, "nthroot", 0, 0},
-    {R"(x^{n})", "Üs (^)", "pow sup", 18.5f, 2, "", 0, 0},
-    {R"(x_{n})", "Alt indis (_)", "sub indis", 18.5f, 3, "", 0, 0},
-    {R"(x_{i}^{n})", "Alt indis + Üs", "sub sup", 18.0f, 0, R"(\square_{\square}^{\square})", 0, 0},
-    {R"(\left|x\right|)", "Mutlak değer", "abs", 18.0f, 1, "abs", 0, 0},
-    {R"(x!)", "Faktöriyel", "factorial", 18.5f, 0, R"(\square!)", 0, 0},
-    {R"(\binom{n}{k})", "Binom", "binom", 16.0f, 1, "binom", 0, 0},
-    {R"(\pm)", "Artı-eksi", "pm", 20.0f, 1, "pm", 0, 0},
-    {R"(\times)", "Çarpma", "times", 20.0f, 1, "times", 0, 0},
-    {R"(\cdot)", "Nokta çarpımı", "cdot", 26.0f, 1, "cdot", 0, 0},
-};
-
-static const std::vector<ToolDef> kFunctionTools = {
-    {R"(\sin(x))", "Sinüs", "sin", 16.5f, 1, "sin", 0, 0},
-    {R"(\cos(x))", "Kosinüs", "cos", 16.5f, 1, "cos", 0, 0},
-    {R"(\tan(x))", "Tanjant", "tan", 16.5f, 1, "tan", 0, 0},
-    {R"(\cot(x))", "Kotanjant", "cot", 16.5f, 1, "cot", 0, 0},
-    {R"(\arcsin(x))", "Arksinüs", "arcsin", 15.0f, 1, "arcsin", 0, 0},
-    {R"(\arccos(x))", "Arkkosinüs", "arccos", 15.0f, 1, "arccos", 0, 0},
-    {R"(\arctan(x))", "Arktanjant", "arctan", 15.0f, 1, "arctan", 0, 0},
-    {R"(\sinh(x))", "Hiperbolik sin", "sinh", 15.5f, 1, "sinh", 0, 0},
-    {R"(\cosh(x))", "Hiperbolik cos", "cosh", 15.5f, 1, "cosh", 0, 0},
-    {R"(\tanh(x))", "Hiperbolik tan", "tanh", 15.5f, 1, "tanh", 0, 0},
-    {R"(\ln(x))", "Doğal log", "ln", 16.5f, 1, "ln", 0, 0},
-    {R"(\log_{n}(x))", "Logaritma", "log", 15.5f, 0, R"(\log_{\square}\left(\square\right))", 0, 0},
-    {R"(\exp(x))", "Üstel", "exp", 16.0f, 1, "exp", 0, 0},
-    {R"(e^{x})", "e üssü x", "e^x", 18.5f, 0, R"(e^{\square})", 0, 0},
-    {R"(\min(x))", "Min", "min", 16.0f, 1, "min", 0, 0},
-    {R"(\max(x))", "Max", "max", 16.0f, 1, "max", 0, 0},
-};
-
-static const std::vector<ToolDef> kMatrixTools = {
-    {R"(\left(x\right))", "Parantez", "paren", 17.5f, 4, "", 0, 0},
-    {R"(\left[x\right])", "Köşeli parantez", "bracket", 17.5f, 4, "", 1, 0},
-    {R"(\left\{x\right\})", "Küme parantezi", "brace", 17.5f, 4, "", 2, 0},
-    {R"(\left\|x\right\|)", "Norm", "norm", 17.5f, 1, "norm", 0, 0},
-    {R"(\vec{v})", "Vektör", "vec", 18.5f, 1, "vec", 0, 0},
-    {R"(\bar{x})", "Ortalama", "bar", 18.5f, 1, "bar", 0, 0},
-    {R"(\hat{x})", "Şapka", "hat", 18.5f, 1, "hat", 0, 0},
-    {R"(\begin{pmatrix}\square&\square\\\square&\square\end{pmatrix})", "2×2 Matris", "matrix 2x2", 14.0f, 5, "paren", 2, 2},
-    {R"(\begin{pmatrix}\square&\square&\square\\\square&\square&\square\\\square&\square&\square\end{pmatrix})", "3×3 Matris", "matrix 3x3", 11.5f, 5, "paren", 3, 3},
-    {R"(\begin{bmatrix}\square&\square\\\square&\square\end{bmatrix})", "2×2 Köşeli Matris", "bmatrix", 14.0f, 5, "bracket", 2, 2},
-    {R"(\begin{vmatrix}\square&\square\\\square&\square\end{vmatrix})", "2×2 Determinant", "det vmatrix", 14.0f, 5, "pipe", 2, 2},
-    {R"(\begin{cases}0,&x<0\\1,&x\geq 0\end{cases})", "Parçalı fonksiyon", "cases piecewise", 12.0f, 0, R"(f(x) = \begin{cases} 0, & x < 0 \\ 1, & x \geq 0 \end{cases})", 0, 0},
-};
-
-static const std::vector<ToolDef> kSymbolTools = {
-    {R"(\pi)", "Pi", "pi", 19.0f, 1, "pi", 0, 0},
-    {R"(\alpha)", "Alfa", "alpha", 19.0f, 1, "alpha", 0, 0},
-    {R"(\beta)", "Beta", "beta", 19.0f, 1, "beta", 0, 0},
-    {R"(\gamma)", "Gama", "gamma", 19.0f, 1, "gamma", 0, 0},
-    {R"(\delta)", "Delta", "delta", 19.0f, 1, "delta", 0, 0},
-    {R"(\varepsilon)", "Epsilon", "epsilon", 19.0f, 1, "epsilon", 0, 0},
-    {R"(\theta)", "Teta", "theta", 19.0f, 1, "theta", 0, 0},
-    {R"(\lambda)", "Lambda", "lambda", 19.0f, 1, "lambda", 0, 0},
-    {R"(\mu)", "Mü", "mu", 19.0f, 1, "mu", 0, 0},
-    {R"(\rho)", "Ro", "rho", 19.0f, 1, "rho", 0, 0},
-    {R"(\sigma)", "Sigma", "sigma", 19.0f, 1, "sigma", 0, 0},
-    {R"(\tau)", "Tau", "tau", 19.0f, 1, "tau", 0, 0},
-    {R"(\phi)", "Fi", "phi", 19.0f, 1, "phi", 0, 0},
-    {R"(\omega)", "Omega", "omega", 19.0f, 1, "omega", 0, 0},
-    {R"(\Delta)", "Büyük Delta", "Delta", 19.0f, 1, "Delta", 0, 0},
-    {R"(\Omega)", "Büyük Omega", "Omega", 19.0f, 1, "Omega", 0, 0},
-    {R"(\leq)", "Küçük eşit", "leq", 19.0f, 1, "leq", 0, 0},
-    {R"(\geq)", "Büyük eşit", "geq", 19.0f, 1, "geq", 0, 0},
-    {R"(\neq)", "Eşit değil", "neq", 19.0f, 1, "neq", 0, 0},
-    {R"(\approx)", "Yaklaşık eşit", "approx", 19.0f, 1, "approx", 0, 0},
-};
+#include "rustmath_tools.inc"
 
 const std::vector<ToolDef>& categoryTools(int cat) {
     switch (cat) {
@@ -385,9 +304,10 @@ protected:
             legendImages_.clear();
             for (const auto& source : legendLabels) {
                 auto* formula=rm_create_formula_engine(source.toUtf8().constData());
-                const auto latex=takeRustStr(rm_row_latex(formula,0)).toUtf8();
+                const auto payload=QJsonDocument::fromJson(takeRustStr(rm_math_payload(formula,0,false,false)).toUtf8()).object();
                 rm_drop_studio_engine(formula);
-                auto image=rm_render_latex_tile(latex.constData(),17.f,280.f,62.f,2.f,0);
+                const auto nodes=QJsonDocument(payload["math"].toObject()).toJson(QJsonDocument::Compact);
+                auto image=rm_render_math_tile(nodes.constData(),17.f,280.f,62.f,2.f,0);
                 legendImages_.append(imageToPixmap(image,2.f));
                 rm_free_image(image);
             }
@@ -959,6 +879,7 @@ public:
             setMinimumSize(780, 500);
         }
 
+        if (!parent && !settings_) claimSessionFile();
         restoreSession();
         applyStyleSheet();
         buildUi();
@@ -983,12 +904,20 @@ public:
             if (index >= 0) exportLangCombo_->setCurrentIndex(index);
         }
 
+        resultTimer_.setSingleShot(true);
+        connect(&resultTimer_, &QTimer::timeout, this, [this] { refreshPaperContent(); });
         caretTimer_ = new QTimer(this);
         connect(caretTimer_, &QTimer::timeout, [this]() {
+            if (paperFontRevision_ != rm_formula_font_revision(engine_)) rebuildPaperRows(false);
             caretOn_ = !caretOn_;
             if (activeCanvas_) activeCanvas_->setCaretBlink(caretOn_);
         });
         caretTimer_->start(480);
+        if (!sessionPath_.isEmpty()) {
+            auto* autosave = new QTimer(this);
+            connect(autosave, &QTimer::timeout, this, [this] { writeSessionFile(); });
+            autosave->start(15000);
+        }
 
         leanPollTimer_ = new QTimer(this);
         leanPollTimer_->setInterval(100);
@@ -1029,6 +958,14 @@ public:
     }
 
     void closeEvent(QCloseEvent* event) override {
+        if (!sessionPath_.isEmpty() && !writeSessionFile()
+            && QMessageBox::warning(this, "RustMath",
+                   "Çalışmanız kaydedilemedi:\n" + QDir::toNativeSeparators(sessionPath_)
+                       + "\n\nKapatırsanız son değişiklikler kaybolur. Yine de kapatılsın mı?",
+                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            event->ignore();
+            return;
+        }
         QMainWindow::closeEvent(event);
         if (event->isAccepted() && graphWindow_) graphWindow_->close();
     }
@@ -1047,8 +984,59 @@ private:
     QSettings* settings_;
     bool equationsOnly_ = false;
     bool workbookOwned_ = false;
+    // The standalone window has no host to keep its work, so it owns a session file.
+    QString sessionPath_;
+    std::unique_ptr<QLockFile> sessionLock_;
+    QByteArray savedSession_;
+
+    /// Take the first session file no other Studio window is using.
+    void claimSessionFile() {
+        if (qEnvironmentVariableIsSet("RUSTMATH_CAPTURE_PNG")) return;
+        QString base = qEnvironmentVariable("RUSTMATH_SESSION_FILE");
+        if (base.isEmpty())
+            base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/session.json";
+        const QFileInfo info(base);
+        QDir().mkpath(info.absolutePath());
+        for (int i = 1; i <= 20; ++i) {
+            const QString path = i == 1 ? info.absoluteFilePath()
+                : QString("%1/%2-%3.json").arg(info.absolutePath(), info.completeBaseName()).arg(i);
+            auto lock = std::make_unique<QLockFile>(path + ".lock");
+            lock->setStaleLockTime(0);
+            const bool locked = lock->tryLock(0);
+            if (!locked && lock->error() == QLockFile::LockFailedError) continue;
+            // An unwritable folder still gets a path, so closing reports the failed save.
+            sessionPath_ = path;
+            if (locked) sessionLock_ = std::move(lock);
+            return;
+        }
+    }
+
+    bool writeSessionFile() {
+        const QByteArray session = takeRustStr(rm_studio_session(engine_)).toUtf8();
+        if (session.isEmpty()) return false;
+        if (session == savedSession_) return true;
+        QSaveFile file(sessionPath_);
+        if (!file.open(QIODevice::WriteOnly) || file.write(session) != session.size() || !file.commit())
+            return false;
+        savedSession_ = session;
+        return true;
+    }
+
+    void restoreSessionFile() {
+        QFile file(sessionPath_);
+        if (!file.exists()) return;
+        if (file.open(QIODevice::ReadOnly)) {
+            const QByteArray session = file.readAll();
+            file.close();
+            if (rm_restore_studio_session(engine_, session.constData())) return;
+        }
+        // Keep what could not be read instead of saving over it.
+        const QString kept = sessionPath_ + ".unreadable-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+        if (!QFile::rename(sessionPath_, kept)) sessionPath_ += ".new";
+    }
 
     void restoreSession() {
+        if (!sessionPath_.isEmpty()) return restoreSessionFile();
         if (!settings_) return;
         const auto session = settings_->value("rustMath/studioSession").toString().toUtf8();
         if (rm_restore_studio_session(engine_, session.constData())) return;
@@ -1063,15 +1051,17 @@ private:
     bool gridMode_ = false;
     worksheet_controls::Grid paperGrid_;
     GraphWindow* graphWindow_ = nullptr;
+    QPointer<GraphWidget> embeddedPlot_;
     int paperGap_ = 5;
     float zoom_ = 1.0f;
     float formulaPoints_ = 18.f;
+    uint64_t paperFontRevision_ = 0;
     int currentCategory_ = 0;
     bool newVarSym_ = false;
     bool caretOn_ = true;
 
     QString casTitle_;
-    QString casLatex_;
+    QString casMath_;
     QString casSteps_;
 
     QSplitter* splitter_ = nullptr;
@@ -1097,7 +1087,6 @@ private:
     QLineEdit* newVarNameEdit_ = nullptr;
     QPushButton* newVarModeBtn_ = nullptr;
     QLineEdit* newVarValEdit_ = nullptr;
-    QPushButton* zoomLabelBtn_ = nullptr;
     QComboBox* exportLangCombo_ = nullptr;
     QPlainTextEdit* exportPreviewEdit_ = nullptr;
     QPlainTextEdit* latexSourceEdit_ = nullptr;
@@ -1470,9 +1459,11 @@ private:
                 background: #FFFFFF;
                 border: 1px solid #CBD5E1;
                 border-radius: 3px;
+                color: #102A43;
+            }
+            QPlainTextEdit#RustMathLatexSource, QPlainTextEdit#RustMathExportPreview {
                 font-family: "Consolas";
                 font-size: 9pt;
-                color: #102A43;
             }
             QFrame#BottomBar {
                 background: #F4F6FA;
@@ -1773,7 +1764,11 @@ private:
         matBtn->setMenu(matMenu);
 
         graphToggleBtn_ = makeBtn("Graph", BTN_W, CTRL_H, "Grafiği ayrı pencerede aç");
-        connect(graphToggleBtn_, &QPushButton::clicked, this, [this]() {
+        graphToggleBtn_->setObjectName("RustMathGraphButton");
+        if (parentWidget() && parentWidget()->property("mathSheetSharedPlot").toBool()) {
+            embeddedPlot_ = new GraphWidget(engine_,settings_,this);
+            embeddedPlot_->hide();
+        } else connect(graphToggleBtn_, &QPushButton::clicked, this, [this]() {
             if (!graphWindow_) graphWindow_ = new GraphWindow(engine_, this, settings_);
             graphWindow_->refresh(darkMode_);
             if (graphWindow_->isMinimized())
@@ -1805,6 +1800,10 @@ private:
             setBtnProp(calculate,"accent",true);
             connect(calculate,&QPushButton::clicked,this,[this] { refreshAfterEdit(); });
             insGrid->addWidget(calculate,0,column+1);
+            auto* copy=makeBtn("Kopyala",BTN_W,CTRL_H,"Seçili denklemleri kopyala (Ctrl+C)");
+            copy->setFocusPolicy(Qt::NoFocus);
+            connect(copy,&QPushButton::clicked,this,[this]{ if (activeCanvas_) activeCanvas_->copyEquation(); });
+            insGrid->addWidget(copy,0,4);
         }
         insGrid->addWidget(graphToggleBtn_, 0, 3);
         insGrid->setColumnStretch(4, 1);
@@ -1882,17 +1881,16 @@ private:
         newVarNameEdit_->setFixedSize(56, CTRL_H);
         newVarNameEdit_->setPlaceholderText("Ad (k)");
         newVarModeBtn_ = makeBtn("Num", 40, CTRL_H, "Sayısal / Sembolik değiştir");
+        newVarModeBtn_->setObjectName("RustMathAddMode");
         connect(newVarModeBtn_, &QPushButton::clicked, [this]() {
             newVarSym_ = !newVarSym_;
             newVarModeBtn_->setText(newVarSym_ ? "Sym" : "Num");
-            newVarModeBtn_->setProperty("accent", newVarSym_);
-            newVarModeBtn_->style()->unpolish(newVarModeBtn_);
-            newVarModeBtn_->style()->polish(newVarModeBtn_);
+            setBtnProp(newVarModeBtn_, "accent", newVarSym_);
             newVarValEdit_->setPlaceholderText(newVarSym_ ? "boş / ifade" : "Değer");
             if (newVarSym_ && newVarValEdit_->text() == "1") newVarValEdit_->clear();
         });
         newVarValEdit_ = new QLineEdit("1");
-        newVarValEdit_->setFixedSize(equationsOnly_ ? STEPPER_W : 85, CTRL_H);
+        newVarValEdit_->setFixedSize(STEPPER_W, CTRL_H);
         newVarValEdit_->setPlaceholderText("Değer");
         class AddVariableButton final : public QPushButton {
             void paintEvent(QPaintEvent* event) override {
@@ -1916,7 +1914,6 @@ private:
             newVarValEdit_->setMinimumWidth(70);
             newVarNameEdit_->setObjectName("RustMathVariableName");
             signIcon(addVarBtn,false,Qt::white);
-            addVarBtn->setIconSize(QSize(12,12));
             addVarBtn->setStyleSheet("QPushButton {padding:0;margin:0;}");
         } else applySubtleEmboss(addVarBtn);
         setBtnProp(addVarBtn, "green", true);
@@ -1926,11 +1923,37 @@ private:
             QByteArray nb = nm.toUtf8();
             QByteArray vb = newVarValEdit_->text().trimmed().toUtf8();
             rm_var_add(engine_, nb.constData(), newVarSym_ ? 1 : 0, vb.constData());
+            bool accepted = false;
+            const int count = rm_var_count(engine_);
+            for (int index = 0; index < count && !accepted; ++index)
+                accepted = takeRustStr(rm_var_name(engine_, index)) == nm;
+            if (!accepted) {
+                newVarNameEdit_->setFocus();
+                newVarNameEdit_->selectAll();
+                QToolTip::showText(newVarNameEdit_->mapToGlobal(newVarNameEdit_->rect().bottomLeft()),
+                    tr("'%1' matematiksel gösterim için ayrılmıştır. Başka bir ad seçin.").arg(nm),
+                    newVarNameEdit_);
+                return;
+            }
             newVarNameEdit_->clear();
             if (newVarSym_) newVarValEdit_->clear();
             rebuildVariables();
             rebuildPaperRows();
         });
+        auto* variableSymbols = makeBtn("θ", ICON_W, CTRL_H, "Değişken simgesi ekle");
+        variableSymbols->setAccessibleName(variableSymbols->toolTip());
+        auto* symbolMenu = new QMenu(variableSymbols);
+        for (QChar symbol : QStringLiteral("αβγδεζηθικλμνξορσυφχψω")) {
+            symbolMenu->addAction(QString(symbol), this, [this, symbol]() {
+                newVarNameEdit_->selectAll();
+                newVarNameEdit_->insert(QString(symbol));
+                newVarNameEdit_->setFocus();
+            });
+        }
+        connect(variableSymbols, &QPushButton::clicked, [variableSymbols, symbolMenu]() {
+            symbolMenu->popup(variableSymbols->mapToGlobal(variableSymbols->rect().bottomLeft()));
+        });
+        addVarRow->addWidget(variableSymbols);
         addVarRow->addWidget(newVarNameEdit_);
         addVarRow->addWidget(newVarModeBtn_);
         addVarRow->addWidget(newVarValEdit_);
@@ -1941,7 +1964,7 @@ private:
         varsContainer_ = new QWidget();
         varsGridLayout_ = new QGridLayout(varsContainer_);
         varsGridLayout_->setSizeConstraint(QLayout::SetMinimumSize);
-        varsGridLayout_->setContentsMargins(0, 0, 0, 0);
+        varsGridLayout_->setContentsMargins(ICON_W + addVarRow->spacing(), 0, 0, 0);
         varsGridLayout_->setHorizontalSpacing(4);
         varsGridLayout_->setVerticalSpacing(4);
         varsSecLay->addWidget(varsContainer_);
@@ -1998,6 +2021,7 @@ private:
         auto* zoomStepper = new DatenburgStepper(STEPPER_W, 100.0, 10.0, 0, 70.0, 180.0, "%");
         zoomStepper->onChanged = [this](double pct) {
             zoom_ = static_cast<float>(pct / 100.0);
+            refreshVariableNames();
             rebuildPaperRows();
         };
 
@@ -2016,6 +2040,7 @@ private:
             points->findChild<QLineEdit*>()->setAccessibleName(points->accessibleName());
             points->onChanged=[this,key](double size) {
                 formulaPoints_=float(size);
+                refreshVariableNames();
                 settings_->setValue(key,qRound(size));
                 rebuildPaperRows();
             };
@@ -2069,19 +2094,25 @@ private:
             {"Matrix Info", 18}, {"ODE RK45", 19}, {"Interval", 20},
             {"Jacobian", 21}, {"Div / Curl", 22}, {"Ayrıştır", 23},
             {"İstatistik", 24},
+            {"Tek Kesir", 25}, {"Dif. Denklem", 26}, {"Dif. Seri", 27},
+            {"Kısmi Dif.", 28}, {"Laplace", 29}, {"Ters Laplace", 30},
+            {"Fourier", 31}, {"Ters Fourier", 32}, {"Z", 33},
+            {"Ters Z", 34}, {"Mellin", 35}, {"Hankel", 36},
+            {"Kapalı Form", 37}, {"Matris", 38}, {"Küme", 39},
+            {"30 Basamak", 40},
         };
         int ci = 0;
         for (const auto& op : casOps) {
             auto* b = makeBtn(QString::fromUtf8(op.label), STEPPER_W, CTRL_H);
             connect(b, &QPushButton::clicked, [this, id = op.id]() {
-                char* outLtx = nullptr;
+                char* outMath = nullptr;
                 char* outSteps = nullptr;
                 QByteArray vb = casVarEdit_ ? casVarEdit_->text().trimmed().toUtf8() : QByteArray("x");
                 QByteArray pb = casPointEdit_ ? casPointEdit_->text().trimmed().toUtf8() : QByteArray("0");
                 int assume = casAssumeCombo_ ? casAssumeCombo_->currentIndex() : 0;
-                casTitle_ = takeRustStr(rm_run_cas_with_options(
-                    engine_, id, vb.constData(), pb.constData(), casOrder_, assume, &outLtx, &outSteps));
-                casLatex_ = takeRustStr(outLtx);
+                casTitle_ = takeRustStr(rm_cas_math_with_options(
+                    engine_, id, vb.constData(), pb.constData(), casOrder_, assume, &outMath, &outSteps));
+                casMath_ = takeRustStr(outMath);
                 casSteps_ = takeRustStr(outSteps);
                 rebuildPaperRows();
             });
@@ -2103,6 +2134,10 @@ private:
         exportLangCombo_->setObjectName("RustMathExportFormat");
         exportLangCombo_->setFixedSize(175, CTRL_H);
         exportLangCombo_->addItems({"Rust", "Python", "LaTeX", "Typst", "AsciiMath", "MathML", "OMML", "Word HTML", "MATLAB", "C++", "SymPy", "Excel"});
+        // Preserve the engine's export IDs when a host omits a format.
+        for (int i = 0; i < exportLangCombo_->count(); ++i)
+            exportLangCombo_->setItemData(i, i);
+        if (equationsOnly_) exportLangCombo_->removeItem(exportLangCombo_->findText("LaTeX"));
         connect(exportLangCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), [this]() { refreshExportPreview(); });
         auto* expCopyBtn = makeBtn("Copy", BTN_W, CTRL_H);
         setBtnProp(expCopyBtn, "accent", true);
@@ -2177,7 +2212,7 @@ private:
                     rebuildPaperRows();
                     setStatus("Defter yüklendi: " + path);
                 } else {
-                    setStatus("Defter yüklenemedi.");
+                    setStatus("Defter yüklenemedi: dosya okunamıyor veya bir RustMath defteri değil.");
                 }
             }
         });
@@ -2188,22 +2223,24 @@ private:
 
         lay->addWidget(makeCollapsibleSection("Code & Export", false, expBody));
 
-        // --- LATEX SOURCE — collapsed by default ---
-        auto* ltxBody = new QWidget();
-        auto* ltxLay = new QVBoxLayout(ltxBody);
-        ltxLay->setContentsMargins(0, 2, 0, 2);
-        latexSourceEdit_ = new QPlainTextEdit();
-        latexSourceEdit_->setObjectName("RustMathLatexSource");
-        latexSourceEdit_->setFixedHeight(64);
-        connect(latexSourceEdit_, &QPlainTextEdit::textChanged, [this]() {
-            if (updatingLatexEdit_) return;
-            QByteArray b = latexSourceEdit_->toPlainText().toUtf8();
-            rm_set_row_latex(engine_, rm_active_row(engine_), b.constData());
-            rebuildPaperRows(false);
-            refreshExportPreview();
-        });
-        ltxLay->addWidget(latexSourceEdit_);
-        lay->addWidget(makeCollapsibleSection("LaTeX Source", false, ltxBody));
+        if (!equationsOnly_) {
+            // --- LATEX SOURCE — collapsed by default ---
+            auto* ltxBody = new QWidget();
+            auto* ltxLay = new QVBoxLayout(ltxBody);
+            ltxLay->setContentsMargins(0, 2, 0, 2);
+            latexSourceEdit_ = new QPlainTextEdit();
+            latexSourceEdit_->setObjectName("RustMathLatexSource");
+            latexSourceEdit_->setFixedHeight(64);
+            connect(latexSourceEdit_, &QPlainTextEdit::textChanged, [this]() {
+                if (updatingLatexEdit_) return;
+                QByteArray b = latexSourceEdit_->toPlainText().toUtf8();
+                rm_set_row_latex(engine_, rm_active_row(engine_), b.constData());
+                rebuildPaperRows(false);
+                refreshExportPreview();
+            });
+            ltxLay->addWidget(latexSourceEdit_);
+            lay->addWidget(makeCollapsibleSection("LaTeX Source", false, ltxBody));
+        }
 
         lay->addStretch(1);
         scroll->setWidget(body);
@@ -2288,13 +2325,22 @@ private:
         // Lean 4 code editor
         auto* codeLbl = new QLabel("Lean 4 Kodu");
         codeLbl->setStyleSheet("font-size: 9pt; color: #526378; background: transparent;");
-        lay->addWidget(codeLbl);
+        auto* codeRow = new QHBoxLayout();
+        codeRow->addWidget(codeLbl,1);
+        auto* fontButton = makeBtn("Aa", 36, CTRL_H, "Kod yazı tipi");
+        codeRow->addWidget(fontButton);
+        lay->addLayout(codeRow);
 
         leanCodeEdit_ = new QPlainTextEdit();
+        leanCodeEdit_->setObjectName("RustMathLeanCode");
         leanCodeEdit_->setMinimumHeight(200);
         leanCodeEdit_->setStyleSheet(
-            "QPlainTextEdit { font-family: 'Consolas', 'Cascadia Mono', monospace; font-size: 9.5pt; "
+            "QPlainTextEdit { "
             "background: #FFFFFF; color: #0F172A; border: 1px solid #CBD5E1; border-radius: 4px; padding: 6px; }");
+        QFont codeFont("Consolas");
+        codeFont.setPointSizeF(9.5);
+        leanCodeEdit_->setFont(codeFont);
+        lean_editor::install(leanCodeEdit_,fontButton,settings_,true);
         connect(leanCodeEdit_, &QPlainTextEdit::textChanged, [this]() {
             if (updatingLeanEdit_) return;
             int row = rm_active_row(engine_);
@@ -2494,6 +2540,10 @@ private:
             if (rm_sheet_count(engine_) > 1) {
                 menu.addSeparator();
                 menu.addAction("Sayfayı Sil", [this, idx]() {
+                    const QString name = sheetTabBar_->tabText(idx);
+                    if (QMessageBox::question(this, "Sayfayı Sil",
+                            QString("\"%1\" sayfası ve içindeki her şey silinsin mi? Bu işlem geri alınamaz.").arg(name),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
                     if (rm_delete_sheet(engine_, idx) != 0) {
                         clearCasBox();
                         rebuildTabs();
@@ -2549,7 +2599,7 @@ private:
 
     void clearCasBox() {
         casTitle_.clear();
-        casLatex_.clear();
+        casMath_.clear();
         casSteps_.clear();
     }
 
@@ -2590,8 +2640,7 @@ private:
             for (int c = 0; c < 5; ++c) {
                 for (const auto& t : categoryTools(c)) {
                     if (QString::fromUtf8(t.tip).toLower().contains(q) ||
-                        QString::fromUtf8(t.keywords).toLower().contains(q) ||
-                        QString::fromUtf8(t.preview).toLower().contains(q)) {
+                        QString::fromUtf8(t.keywords).toLower().contains(q)) {
                         items.push_back(&t);
                     }
                 }
@@ -2611,7 +2660,7 @@ private:
             tile->setToolTip(QString::fromUtf8(spec->tip));
             applySubtleEmboss(tile);
 
-            RmImage img = rm_render_latex_tile(spec->preview, spec->font_px, 58.0f, 42.5f, renderScale, darkMode_ ? 1 : 0);
+            RmImage img = rm_render_math_tile(spec->preview, spec->font_px, 58.0f, 42.5f, renderScale, darkMode_ ? 1 : 0);
             QPixmap pm = imageToPixmap(img, renderScale);
             if (!pm.isNull()) {
                 tile->setIcon(QIcon(pm));
@@ -2625,6 +2674,32 @@ private:
                 refreshAfterEdit();
             });
             toolGridLayout_->addWidget(tile, i / cols, i % cols);
+        }
+    }
+
+    float paperFontPx() const {
+        return equationsOnly_ ? formulaPoints_ * (96.f/72.f) * zoom_
+                              : std::clamp(rustmath_ui::FormulaFontPx * zoom_, 15.0f, 44.0f);
+    }
+
+    void refreshVariableNames() {
+        const float scale = std::clamp(float(devicePixelRatioF() * 2), 2.f, 4.f);
+        for (int i = 0; i < varsGridLayout_->count(); ++i) {
+            auto* button = qobject_cast<QPushButton*>(varsGridLayout_->itemAt(i)->widget());
+            if (!button || button->objectName() != "RustMathInsertVariable") continue;
+            const QString name = button->property("variableName").toString();
+            auto img = rm_render_input_name(engine_, name.toUtf8().constData(), paperFontPx(),
+                                            button->width()-5, CTRL_H-5, scale, darkMode_);
+            auto pm = imageToPixmap(img, scale);
+            rm_free_image(img);
+            if (!pm.isNull() && button->property("symbolic").toBool()) {
+                QPainter painter(&pm);
+                painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                painter.fillRect(pm.rect(), QColor("#2563EB"));
+            }
+            button->setText(pm.isNull() ? name : QString());
+            button->setIcon(QIcon(pm));
+            button->setIconSize(pm.deviceIndependentSize().toSize());
         }
     }
 
@@ -2644,13 +2719,29 @@ private:
             QByteArray nb = name.toUtf8();
             bool isSym = rm_var_is_symbolic(engine_, nb.constData()) != 0;
 
-            auto* nameLbl = new QLabel(name);
-            nameLbl->setStyleSheet(isSym ? "font-family: 'Cambria Math'; font-size: 11pt; color: #2563EB;"
-                                         : "font-family: 'Cambria Math'; font-size: 11pt; color: #102A43;");
-            nameLbl->setFixedWidth(newVarNameEdit_->width());
-            nameLbl->setToolTip(name);
+            auto* nameButton = new QPushButton(name);
+            nameButton->setProperty("variableName", name);
+            nameButton->setProperty("symbolic", isSym);
+            nameButton->setObjectName("RustMathInsertVariable");
+            nameButton->setProperty("skipCustomButtonStyle", true);
+            nameButton->setFixedSize(newVarNameEdit_->width(), CTRL_H);
+            nameButton->setCursor(Qt::PointingHandCursor);
+            nameButton->setToolTip(QString("%1 değişkenini denkleme ekle").arg(name));
+            nameButton->setAccessibleName(nameButton->toolTip());
+            nameButton->setStyleSheet(QStringLiteral(
+                "QPushButton { color: %1; text-align: left; padding: 0; background: transparent; "
+                "border: 1px solid transparent; border-radius: 3px; }"
+                "QPushButton:hover { background: #DBEAFE; }"
+                "QPushButton:focus { border-color: #2E66B8; }"
+                "QPushButton:pressed { background: #BFDBFE; }").arg(isSym ? "#2563EB" : "#102A43"));
+            connect(nameButton, &QPushButton::clicked, this, [this, nb]() {
+                rm_insert_var_name(engine_, nb.constData());
+                refreshAfterEdit();
+            });
 
             auto* modeBtn = makeBtn(isSym ? "Sym" : "Num", 40, CTRL_H, "Sayısal / Sembolik değiştir");
+            modeBtn->setObjectName("RustMathVariableMode");
+            modeBtn->setProperty("variableName", name);
             setBtnProp(modeBtn, "accent", isSym);
             connect(modeBtn, &QPushButton::clicked, [this, name]() {
                 QByteArray b = name.toUtf8();
@@ -2668,6 +2759,8 @@ private:
                 connect(le, &QLineEdit::editingFinished, [this, name, le]() {
                     QByteArray kb = name.toUtf8();
                     QByteArray vb = le->text().toUtf8();
+                    // Hiding the old editor can emit editingFinished after the mode changed.
+                    if (!rm_var_is_symbolic(engine_, kb.constData())) return;
                     rm_var_set_symbolic(engine_, kb.constData(), vb.constData());
                     rebuildPaperRows(false);
                 });
@@ -2684,6 +2777,7 @@ private:
                 numSlider->setFixedHeight(16);
                 sb->onChanged = [this, name, numSlider](double v) {
                     QByteArray kb = name.toUtf8();
+                    if (rm_var_is_symbolic(engine_, kb.constData())) return;
                     rm_var_set_numeric(engine_, kb.constData(), v);
                     int iv = static_cast<int>(std::round(v * 10.0));
                     if (iv >= numSlider->minimum() && iv <= numSlider->maximum()) {
@@ -2697,6 +2791,7 @@ private:
                     double v = static_cast<double>(iv) / 10.0;
                     sb->setValue(v);
                     QByteArray kb = name.toUtf8();
+                    if (rm_var_is_symbolic(engine_, kb.constData())) return;
                     rm_var_set_numeric(engine_, kb.constData(), v);
                     rebuildPaperRows(false);
                 });
@@ -2710,39 +2805,32 @@ private:
             signIcon(delBtn,true);
             delBtn->setEnabled(canRemove);
             connect(delBtn, &QPushButton::clicked, [this, name]() {
+                if (!worksheet_controls::confirmDeletion(this, "Değişkeni sil",
+                        QString("“%1” değişkenini silmek istiyor musunuz?").arg(name))) return;
                 QByteArray kb = name.toUtf8();
                 rm_var_remove(engine_, kb.constData());
                 rebuildVariables();
                 rebuildPaperRows();
             });
 
-            auto* insBtn = makeBtn("+", ICON_W, CTRL_H, "Denkleme ekle");
-            insBtn->setStyleSheet(iconStyle);
-            signIcon(insBtn,false);
-            connect(insBtn, &QPushButton::clicked, [this, name]() {
-                QByteArray kb = name.toUtf8();
-                rm_insert_var_name(engine_, kb.constData());
-                refreshAfterEdit();
-            });
-
             // Keep the mode column aligned with the input row above.
-            varsGridLayout_->addWidget(nameLbl, gridRow, 0);
+            varsGridLayout_->addWidget(nameButton, gridRow, 0);
             varsGridLayout_->addWidget(modeBtn, gridRow, 1);
             varsGridLayout_->addWidget(valWidget, gridRow, 2);
             varsGridLayout_->addWidget(delBtn, gridRow, 3);
-            varsGridLayout_->addWidget(insBtn, gridRow, 4);
             ++gridRow;
             if (numSlider) {
-                varsGridLayout_->addWidget(numSlider, gridRow, 0, 1, 5);
+                varsGridLayout_->addWidget(numSlider, gridRow, 0, 1, 4);
                 ++gridRow;
             }
         }
-        varsGridLayout_->setColumnStretch(5, 1);
+        varsGridLayout_->setColumnStretch(4, 1);
+        refreshVariableNames();
     }
 
     void refreshExportPreview() {
         if (!exportPreviewEdit_ || !exportLangCombo_) return;
-        QString code = takeRustStr(rm_export_code(engine_, exportLangCombo_->currentIndex()));
+        QString code = takeRustStr(rm_export_code(engine_, exportLangCombo_->currentData().toInt()));
         exportPreviewEdit_->setPlainText(code);
     }
 
@@ -2756,9 +2844,6 @@ private:
     void refreshAfterEdit() {
         syncUndoRedoButtons();
         rebuildPaperRows(true);
-        refreshLatexSource();
-        refreshExportPreview();
-        syncLeanPanel();
     }
 
     void updateGridRows() {
@@ -2768,6 +2853,13 @@ private:
     }
 
     void rebuildPaperRows(bool focusActive = true) {
+        const auto revision = rm_formula_font_revision(engine_);
+        if (revision != paperFontRevision_) {
+            paperFontRevision_ = revision;
+            refreshVariableNames();
+        }
+        paperRows_.clear();
+        inlineCas_ = nullptr;
         activeCanvas_ = nullptr;
         while (QLayoutItem* item = paperRowsLayout_->takeAt(0)) {
             if (QWidget* w = item->widget()) {
@@ -2780,33 +2872,18 @@ private:
         int n = rm_row_count(engine_);
         int active = rm_active_row(engine_);
         bool isLeanSheet = rm_sheet_is_lean(engine_, rm_active_sheet(engine_)) != 0;
-        const auto badges = isLeanSheet ? QJsonArray{} :
-            QJsonDocument::fromJson(takeRustStr(rm_sheet_badges(engine_)).toUtf8()).array();
-        QSet<int> depRows;
-        if (!isLeanSheet && active >= 0 && active < n) {
-            const auto deps = QJsonDocument::fromJson(takeRustStr(rm_row_dependencies(engine_, active)).toUtf8()).array();
-            for (const auto& d : deps) depRows.insert(d.toInt(-1));
-        }
-        float fontPx = equationsOnly_ ? formulaPoints_ * (96.f/72.f) * zoom_
-                                     : std::clamp(rustmath_ui::FormulaFontPx * zoom_, 15.0f, 44.0f);
+        const float fontPx = paperFontPx();
 
         syncUndoRedoButtons();
 
         for (int idx = 0; idx < n; ++idx) {
             bool isAct = (idx == active);
-            bool isDep = !isAct && depRows.contains(idx);
             bool isNote = rm_row_is_note(engine_, idx) != 0;
             if (equationsOnly_ && isNote) continue;
 
-            auto* rowBox = new QFrame();
+            QFrame* rowBox = equationsOnly_ ? new worksheet_controls::EquationRow() : new QFrame();
             rowBox->setObjectName("EqRowBox");
             if (equationsOnly_) rowBox->setCursor(Qt::IBeamCursor);
-            rowBox->setStyleSheet(isAct
-                ? "QFrame#EqRowBox { background: rgba(219,232,255,145); border-left: 3px solid #2563EB; border-bottom: 1px solid #E5E7EB; }"
-                : (isDep
-                    ? "QFrame#EqRowBox { background: #FFFBEB; border-left: 3px solid #D97706; border-bottom: 1px solid #E5E7EB; }"
-                    : "QFrame#EqRowBox { background: transparent; border-left: 3px solid transparent; border-bottom: 1px solid #E5E7EB; }"));
-
             auto* rowLay = new QHBoxLayout(rowBox);
             rowLay->setContentsMargins(6, 6, 12, 6);
             rowLay->setSpacing(8);
@@ -2819,8 +2896,6 @@ private:
             gutter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
             gutter->setStyleSheet("background: transparent; border: none;");
             auto* gLay = new QVBoxLayout(gutter);
-            gLay->setContentsMargins(0, 2, 0, 2);
-            gLay->setSpacing(4);
 
             QPushButton* addBtn = nullptr;
             if (!isNote) {
@@ -2887,9 +2962,18 @@ private:
             }
 
             auto* numHandle = new RowDragHandle(idx, isAct);
-            if (isDep) {
-                numHandle->setStyleSheet("QLabel { color: #B45309; background: #FEF3C7; border-radius: 3px; font-size: 12px; }");
-                numHandle->setToolTip("Seçili satır bu satırdaki tanıma bağlıdır (sürükleyerek taşıyabilirsiniz)");
+            if (equationsOnly_) {
+                numHandle->setProperty("equationNumber",true);
+                auto* row=static_cast<worksheet_controls::EquationRow*>(rowBox);
+                row->index=idx;
+                row->moveTo=[this,idx](int to) {
+                    if (to<0 || to>=rm_row_count(engine_)) return;
+                    const int step=to>idx ? 1 : -1;
+                    rm_set_active_row(engine_,idx);
+                    for (int from=idx;from!=to;from+=step) rm_swap_rows(engine_,from,from+step);
+                    clearCasBox();
+                    rebuildPaperRows();
+                };
             }
             numHandle->setContextMenuPolicy(Qt::ActionsContextMenu);
             numHandle->addAction("Satırı çoğalt", this, [this, idx]() {
@@ -2917,22 +3001,16 @@ private:
             delBtn->setToolTip("Satırı sil");
             signIcon(delBtn,true,QColor("#B54545"));
             connect(delBtn, &QPushButton::clicked, [this, idx]() {
+                if (!worksheet_controls::confirmRowDeletion(this, idx + 1)) return;
                 rm_delete_row(engine_, idx);
                 clearCasBox();
                 rebuildPaperRows();
             });
 
-            if (addBtn) {
-                gLay->addWidget(addBtn, 0, Qt::AlignHCenter);
-            } else {
-                gLay->addSpacing(18);
-            }
-            gLay->addStretch(1);
-            gLay->addWidget(numHandle, 0, Qt::AlignHCenter);
-            gLay->addStretch(1);
-            gLay->addWidget(delBtn, 0, Qt::AlignHCenter);
+            worksheet_controls::arrangeRowControls(gLay, addBtn, numHandle, delBtn);
             rowLay->addWidget(gutter);
 
+            paperRows_.append(PaperRow{idx,rowBox,numHandle});
             if (isNote) {
                 auto* noteEdit = new QLineEdit(takeRustStr(rm_row_note_text(engine_, idx)));
                 noteEdit->setStyleSheet("QLineEdit { background: transparent; border: none; font-size: 10pt; color: #334155; }");
@@ -2946,16 +3024,24 @@ private:
                 auto* canvas = new MathCanvasWidget(engine_, idx, fontPx, isAct, darkMode_);
                 if (equationsOnly_) {
                     canvas->setObjectName("RustMathGridFormula");
+                    static_cast<worksheet_controls::EquationRow*>(rowBox)->selectFormula=[canvas] {
+                        canvas->selectEquation();
+                    };
                     canvas->setPaperGrid(gridMode_ ? paperGrid_.pitch : 0,paperGrid_.gap);
                 }
                 canvas->onActivate = [this](int r) {
                     if (rm_active_row(engine_) != r) {
                         rm_set_active_row(engine_, r);
                         clearCasBox();
-                        rebuildPaperRows();
+                        if (inlineCas_) inlineCas_->hide();
+                        refreshPaperContent();
                     }
                 };
-                canvas->onModified = [this]() { refreshAfterEdit(); };
+                canvas->onModified = [this, canvas]() {
+                    canvas->refreshImage();
+                    syncUndoRedoButtons();
+                    resultTimer_.start(120);
+                };
                 canvas->onRecalculate = [this]() { refreshAfterEdit(); };
                 canvas->onSuggest = [this](MathCanvasWidget* w, int r) {
                     rm_set_active_row(engine_, r);
@@ -2986,6 +3072,7 @@ private:
                 connect(canvas, &QWidget::customContextMenuRequested, canvas, [this,canvas,idx](QPoint pos) {
                     auto* menu = new QMenu(this);
                     menu->setAttribute(Qt::WA_DeleteOnClose);
+                    canvas->addEquationActions(menu);
                     auto addInline = [&](QString title, int32_t mode) {
                         menu->addAction(title, this, [this, idx, mode]() {
                             rm_set_active_row(engine_, idx);
@@ -3001,7 +3088,7 @@ private:
                     addInline("Satır içi çarpanlara ayır", 3);
                     if (transfer) {
                         menu->addSeparator();
-                        const auto source = takeRustStr(rm_row_latex(engine_,idx));
+                        const auto source = QString::fromUtf8(QJsonDocument(canvas->mathPayload()["math"].toObject()).toJson(QJsonDocument::Compact));
                         const auto lean = takeRustStr(rm_row_lean_code(engine_,idx));
                         auto add = [&](QString title, QString target, QString text) {
                             auto* action = menu->addAction(title, this, [this,target,text]() { transfer(target,text); });
@@ -3020,42 +3107,11 @@ private:
                 });
                 if (isAct) activeCanvas_ = canvas;
                 rowLay->addWidget(canvas, 1);
+                auto* result = new QLabel();
+                rowLay->addWidget(result, 0, Qt::AlignRight | Qt::AlignVCenter);
+                paperRows_.last().canvas = canvas;
+                paperRows_.last().result = result;
 
-                // Right-aligned live result badge (matches left equation math font & pixel size, blue color)
-                const auto entry = badges.at(idx).toObject();
-                int32_t isSymRes = entry["status"].toInt();
-                QString badge = isLeanSheet ? takeRustStr(rm_row_eval_badge(engine_, idx, &isSymRes))
-                                            : entry["value"].toString();
-                if (!badge.isEmpty()) {
-                    auto* resLbl = new QLabel(badge);
-                    resLbl->setObjectName("RustMathRowResult");
-                    if (entry["approximate"].isString()) resLbl->setToolTip("≈ " + entry["approximate"].toString());
-                    QString col = (isSymRes == 2) ? "#DC2626" : (isSymRes == 1 ? "#4F46E5" : "#2563EB");
-                    int resPx = std::max(14, qRound(fontPx));
-                    resLbl->setStyleSheet(
-                        QString("QLabel { font-family: \"Cambria Math\", \"STIX Two Math\", serif; "
-                                "font-size: %1px; font-weight: normal; color: %2; "
-                                "background: transparent; border: none; }")
-                            .arg(resPx)
-                            .arg(col));
-                    resLbl->setTextFormat(Qt::PlainText);
-                    resLbl->setAccessibleName(badge);
-                    const auto latex = entry["latex"].toString().toUtf8();
-                    if (!isLeanSheet && !latex.isEmpty()) {
-                        const float scale = std::clamp(float(devicePixelRatioF()) * 2.f, 2.f, 4.f);
-                        auto img = rm_render_latex_tile(latex.constData(), fontPx, 360.f, 160.f, scale, darkMode_);
-                        auto pm = imageToPixmap(img, scale);
-                        rm_free_image(img);
-                        if (!pm.isNull()) {
-                            QPainter tint(&pm);
-                            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
-                            tint.fillRect(pm.rect(), QColor(col));
-                            tint.end();
-                            resLbl->setPixmap(pm);
-                        }
-                    }
-                    rowLay->addWidget(resLbl, 0, Qt::AlignRight | Qt::AlignVCenter);
-                }
             }
 
             paperRowsLayout_->addWidget(rowBox);
@@ -3074,10 +3130,10 @@ private:
                 cHdr->addWidget(cTitle);
                 cHdr->addStretch(1);
 
-                if (!casLatex_.isEmpty()) {
+                if (!casMath_.isEmpty()) {
                     auto* addLineBtn = makeBtn("+ Satıra Ekle", 90, CTRL_H);
                     connect(addLineBtn, &QPushButton::clicked, [this]() {
-                        QByteArray b = casLatex_.toUtf8();
+                        QByteArray b = casMath_.toUtf8();
                         rm_add_row_after(engine_, rm_active_row(engine_), b.constData());
                         clearCasBox();
                         rebuildPaperRows();
@@ -3087,7 +3143,7 @@ private:
                         for (const auto& target : {QString("MathSheet"), QString("Calculus")}) {
                             auto* send = makeBtn("+ " + target, 100, CTRL_H);
                             send->setToolTip("CAS sonucunu yeni denklem olarak ekle");
-                            connect(send, &QPushButton::clicked, send, [this,target,result=casLatex_]() {
+                            connect(send, &QPushButton::clicked, send, [this,target,result=casMath_]() {
                                 transfer(target == "MathSheet" ? "sheet" : "calculus", result);
                             });
                             cHdr->addWidget(send);
@@ -3104,25 +3160,27 @@ private:
                 cHdr->addWidget(closeBtn);
                 cLay->addLayout(cHdr);
 
-                if (!casLatex_.isEmpty()) {
+                if (!casMath_.isEmpty()) {
                     qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
                     float rScale = static_cast<float>(std::clamp(dpr * 2.0, 2.0, 4.0));
-                    QByteArray lb = casLatex_.toUtf8();
-                    RmImage cImg = rm_render_latex_tile(lb.constData(), std::clamp(fontPx * 0.88f, 15.0f, 30.0f), 640.0f, 160.0f, rScale, darkMode_ ? 1 : 0);
+                    QByteArray lb = casMath_.toUtf8();
+                    RmImage cImg = rm_render_math_tile(lb.constData(), std::clamp(fontPx * 0.88f, 15.0f, 30.0f), 640.0f, 160.0f, rScale, darkMode_ ? 1 : 0);
                     QPixmap cPm = imageToPixmap(cImg, rScale);
                     rm_free_image(cImg);
                     if (!cPm.isNull()) {
                         auto* mathLbl = new QLabel();
                         mathLbl->setPixmap(cPm);
-                        mathLbl->setToolTip("LaTeX: " + casLatex_);
+                        mathLbl->setAccessibleName(takeRustStr(rm_math_text(lb.constData())));
                         mathLbl->setStyleSheet("background: transparent; padding: 2px 0px;");
                         cLay->addWidget(mathLbl);
                     }
-                    auto* ltxLbl = new QLabel(casLatex_);
-                    ltxLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-                    ltxLbl->setWordWrap(true);
-                    ltxLbl->setStyleSheet("font-family: 'Consolas'; font-size: 8.5pt; color: #526378; background: transparent;");
-                    cLay->addWidget(ltxLbl);
+                    if (!equationsOnly_) {
+                        auto* ltxLbl = new QLabel(takeRustStr(rm_math_text(lb.constData())));
+                        ltxLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                        ltxLbl->setWordWrap(true);
+                        ltxLbl->setStyleSheet("font-family: 'Consolas'; font-size: 8.5pt; color: #526378; background: transparent;");
+                        cLay->addWidget(ltxLbl);
+                    }
                 }
                 if (!casSteps_.isEmpty()) {
                     auto* stLbl = new QLabel(casSteps_);
@@ -3131,6 +3189,7 @@ private:
                     cLay->addWidget(stLbl);
                 }
                 paperRowsLayout_->addSpacing(4);
+                inlineCas_ = casBox;
                 paperRowsLayout_->addWidget(casBox);
             }
 
@@ -3155,12 +3214,105 @@ private:
         });
         paperRowsLayout_->addWidget(addStrip, 0, Qt::AlignLeft);
 
-        if (graphWindow_) graphWindow_->refresh(darkMode_);
-
         paperRowsLayout_->addStretch(1);
+        refreshPaperContent();
 
         if (focusActive && activeCanvas_) {
             activeCanvas_->setFocus(Qt::OtherFocusReason);
+        }
+    }
+
+    struct PaperRow {
+        int idx;
+        QFrame* box;
+        RowDragHandle* handle;
+        MathCanvasWidget* canvas = nullptr;
+        QLabel* result = nullptr;
+    };
+    QList<PaperRow> paperRows_;
+    QFrame* inlineCas_ = nullptr;
+    QTimer resultTimer_;
+
+    // Keep keyboard focus, mouse capture and scroll position across formula edits.
+    void refreshPaperContent() {
+        resultTimer_.stop();
+        const int n = rm_row_count(engine_);
+        const int active = rm_active_row(engine_);
+        const bool isLeanSheet = rm_sheet_is_lean(engine_, rm_active_sheet(engine_)) != 0;
+        const auto badges = isLeanSheet ? QJsonArray{} :
+            QJsonDocument::fromJson(takeRustStr(rm_sheet_badges(engine_)).toUtf8()).array();
+        QSet<int> depRows;
+        if (!isLeanSheet && active >= 0 && active < n) {
+            const auto deps = QJsonDocument::fromJson(takeRustStr(rm_row_dependencies(engine_, active)).toUtf8()).array();
+            for (const auto& d : deps) depRows.insert(d.toInt(-1));
+        }
+        activeCanvas_ = nullptr;
+        for (const auto& [idx, rowBox, numHandle, canvas, resLbl] : paperRows_) {
+            const bool isAct = idx == active;
+            const bool isDep = !isAct && depRows.contains(idx);
+            rowBox->setStyleSheet(isAct
+                ? "QFrame#EqRowBox { background: rgba(219,232,255,145); border-left: 3px solid #2563EB; border-bottom: 1px solid #E5E7EB; }"
+                : (isDep
+                    ? "QFrame#EqRowBox { background: #FFFBEB; border-left: 3px solid #D97706; border-bottom: 1px solid #E5E7EB; }"
+                    : "QFrame#EqRowBox { background: transparent; border-left: 3px solid transparent; border-bottom: 1px solid #E5E7EB; }"));
+
+            if (isDep) {
+                numHandle->setStyleSheet("QLabel { color: #B45309; background: #FEF3C7; border-radius: 3px; font-size: 12px; }");
+                numHandle->setToolTip("Seçili satır bu satırdaki tanıma bağlıdır (sürükleyerek taşıyabilirsiniz)");
+            } else {
+                numHandle->setToolTip("Yukarı/aşağı taşımak için sürükleyin");
+                numHandle->setStyleSheet(isAct ? "QLabel { color: #2563EB; background: transparent; border: none; font-size: 12px; }"
+                                              : "QLabel { color: #64748B; background: transparent; border: none; font-size: 12px; }");
+            }
+            if (equationsOnly_) numHandle->setToolTip("Denklemi seç · Satırı sol çizgiden taşı");
+            if (!canvas) continue;
+            if (isAct) activeCanvas_ = canvas;
+            if (canvas->isActive != isAct) {
+                canvas->isActive = isAct;
+                canvas->refreshImage();
+            }
+            const auto fontPx = canvas->fontPx;
+            // Right-aligned live result badge (matches left equation math font & pixel size, blue color)
+            const auto entry = badges.at(idx).toObject();
+            int32_t isSymRes = entry["status"].toInt();
+            QString badge = isLeanSheet ? takeRustStr(rm_row_eval_badge(engine_, idx, &isSymRes))
+                                        : entry["value"].toString();
+            resLbl->setVisible(!badge.isEmpty());
+            if (!badge.isEmpty()) {
+                resLbl->setText(badge);
+                resLbl->setToolTip({});
+                resLbl->setObjectName("RustMathRowResult");
+                if (entry["approximate"].isString()) resLbl->setToolTip("≈ " + entry["approximate"].toString());
+                QString col = (isSymRes == 2) ? "#DC2626" : (isSymRes == 1 ? "#4F46E5" : "#2563EB");
+                int resPx = std::max(14, qRound(fontPx));
+                resLbl->setStyleSheet(
+                    QString("QLabel { font-family: \"Cambria Math\", \"STIX Two Math\", serif; "
+                            "font-size: %1px; font-weight: normal; color: %2; "
+                            "background: transparent; border: none; }")
+                        .arg(resPx)
+                        .arg(col));
+                resLbl->setTextFormat(Qt::PlainText);
+                resLbl->setAccessibleName(badge);
+                const auto math = entry["math"].toString().toUtf8();
+                if (!isLeanSheet && !math.isEmpty()) {
+                    const float scale = std::clamp(float(devicePixelRatioF()) * 2.f, 2.f, 4.f);
+                    auto img = rm_render_math_tile(math.constData(), fontPx, 360.f, 160.f, scale, darkMode_);
+                    auto pm = imageToPixmap(img, scale);
+                    rm_free_image(img);
+                    if (!pm.isNull()) {
+                        QPainter tint(&pm);
+                        tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                        tint.fillRect(pm.rect(), QColor(col));
+                        tint.end();
+                        resLbl->setPixmap(pm);
+                    }
+                }
+            }
+        }
+        if (graphWindow_) graphWindow_->refresh(darkMode_);
+        if (embeddedPlot_) {
+            embeddedPlot_->darkMode = darkMode_;
+            embeddedPlot_->update();
         }
         refreshLatexSource();
         refreshExportPreview();
@@ -3182,12 +3334,6 @@ public:
             popPm = popup->grab();
             rel = popup->mapToGlobal(QPoint(0, 0)) - this->mapToGlobal(QPoint(0, 0));
         }
-        fprintf(stderr, "DEBUG_COMBO: popup=%p vis=%d comboGlobal=(%d,%d %dx%d) popupGeom=(%d,%d %dx%d)\n",
-                static_cast<void*>(popup), vis ? 1 : 0,
-                catCombo_->mapToGlobal(QPoint(0, 0)).x(), catCombo_->mapToGlobal(QPoint(0, 0)).y(),
-                catCombo_->width(), catCombo_->height(),
-                popup ? popup->x() : -1, popup ? popup->y() : -1,
-                popup ? popup->width() : -1, popup ? popup->height() : -1);
         QPixmap base = this->grab();
         if (popup && popup != this) {
             if (!vis) {
@@ -3235,6 +3381,8 @@ extern "C" int rustmath_qt_run_app(RustMathEngine* engine) {
     int argc = 0;
     char* argv[] = {nullptr};
     QApplication app(argc, argv);
+    app.setOrganizationName("RustMath");
+    app.setApplicationName("Studio");
     app.setStyle("Fusion");
     QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
 

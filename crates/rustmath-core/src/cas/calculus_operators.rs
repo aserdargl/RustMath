@@ -203,11 +203,60 @@ pub(super) fn target(lower: Option<&MathList>) -> Result<(String, LimitPoint), S
     Ok((var, target))
 }
 
+type VectorTarget = (Vec<String>, Vec<f64>);
+
+/// `(x, y) \\to (a, b)`: the variables and the point, or `None` for a one-variable target.
+pub(super) fn vector_target(lower: Option<&MathList>) -> Option<Result<VectorTarget, String>> {
+    let text = to_unicode_plain(lower?);
+    let (vars, point) = text.split_once('→')?;
+    let list = |t: &str| -> Option<Vec<String>> {
+        let t = t.trim().strip_prefix('(')?.strip_suffix(')')?;
+        // Split at top-level commas only.
+        let (mut depth, mut parts) = (0, vec![String::new()]);
+        for c in t.chars() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(String::new());
+                    continue;
+                }
+                _ => {}
+            }
+            parts.last_mut()?.push(c);
+        }
+        Some(parts.into_iter().map(|p| p.trim().to_string()).collect())
+    };
+    let vars = list(vars)?;
+    if vars.len() < 2 {
+        return None;
+    }
+    Some((|| {
+        let point = list(point).ok_or("Limit noktasını (a, b) biçiminde belirtin")?;
+        if point.len() != vars.len() {
+            return Err("Limit noktasının boyutu değişken sayısına eşit olmalı".to_string());
+        }
+        let point = point
+            .iter()
+            .map(|p| eval(&mathlist_to_expr(&crate::parse_auto(p))?, &Default::default()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((vars, point))
+    })())
+}
+
+pub(super) fn vector_limit(body: &Expr, vars: &[String], point: &[f64]) -> Result<Expr, String> {
+    finite(crate::calculus::multivariable_limit(body, vars, point))
+}
+
 pub(super) fn limit(body: &Expr, var: &str, point: LimitPoint) -> Result<Expr, String> {
     if matches!(body, Expr::Equation(..)) {
         return Err("Limit için bir ifade gerekli".into());
     }
-    match symbolic_limit_exact(body, var, point) {
+    finite(symbolic_limit_exact(body, var, point))
+}
+
+fn finite(result: LimitResult) -> Result<Expr, String> {
+    match result {
         LimitResult::Finite(value) if value.is_finite() => Ok(Expr::Num(value)),
         LimitResult::Symbolic(expr) => Ok(expr),
         LimitResult::Undefined(reason) => Err(reason),
@@ -285,6 +334,9 @@ pub(super) fn integration_region(region: &MathList, order: &[String]) -> Result<
 pub(super) fn contour_integral(body: &Expr, var: &str, path: &MathList) -> Result<Expr, String> {
     use crate::complex::{Complex, eval_complex};
     let text = to_unicode_plain(path).replace(' ', "");
+    if text.contains('→') || text.contains(',') {
+        return contour_general(body, var, path);
+    }
     let (lhs, rhs) = text.split_once('=').ok_or("Yol |z-a|=r biçiminde olmalı")?;
     let inside = lhs
         .strip_prefix('|')
@@ -321,6 +373,10 @@ pub(super) fn contour_integral(body: &Expr, var: &str, path: &MathList) -> Resul
     if (fine - coarse).abs() > 1e-8 * scale {
         return Err("Çizgi integrali yakınsamadı (yol bir tekilliğe çok yakın)".into());
     }
+    Ok(complex_result(fine, scale))
+}
+
+fn complex_result(fine: crate::complex::Complex, scale: f64) -> Expr {
     let clean = |v: f64| if v.abs() < 1e-12 * scale { 0.0 } else { v };
     let (re, im) = (clean(fine.re), clean(fine.im));
     // Residue sums are usually rational multiples of π: show 2πi, πi/3, ... exactly.
@@ -341,12 +397,106 @@ pub(super) fn contour_integral(body: &Expr, var: &str, path: &MathList) -> Resul
         Expr::Num(v)
     };
     let imag = Expr::Mul(Box::new(pi_multiple(im)), Box::new(Expr::Var("i".into())));
-    Ok(match (re == 0.0, im == 0.0) {
+    match (re == 0.0, im == 0.0) {
         (true, true) => Expr::Num(0.0),
         (false, true) => Expr::Num(re),
         (true, false) => imag,
         (false, false) => Expr::Add(Box::new(Expr::Num(re)), Box::new(imag)),
-    })
+    }
+}
+
+/// Line integral along `z: a → b → … ` (straight segments, closed or open) or a parametrised
+/// curve `z = γ(t), a ≤ t ≤ b`, by composite Gauss–Legendre with step halving.
+fn contour_general(body: &Expr, var: &str, path: &MathList) -> Result<Expr, String> {
+    use crate::complex::{Complex, eval_complex};
+    use std::collections::HashMap;
+    let split = |nodes: &[Node], marks: &[&str]| -> Vec<Vec<Node>> {
+        nodes
+            .split(|n| matches!(n, Node::Symbol { display, .. } if marks.contains(&display.trim())))
+            .map(<[Node]>::to_vec)
+            .collect()
+    };
+    let parse = |t: &[Node]| mathlist_to_expr(&MathList::from_nodes(t.to_vec()));
+    let plain = |t: &[Node]| to_unicode_plain(&MathList::from_nodes(t.to_vec())).trim().to_string();
+    let none: HashMap<String, Complex> = HashMap::new();
+    // Each piece: (γ, γ', parameter name, a, b)
+    let mut pieces: Vec<(Expr, Expr, String, f64, f64)> = Vec::new();
+    let mut points = split(&path.nodes, &["→"]);
+    if points.len() > 1 {
+        // optional `z:` in front of the first point
+        if let [head, first] = &split(&points[0], &[":"])[..]
+            && plain(head) == var
+        {
+            points[0] = first.clone();
+        }
+        let points = points
+            .iter()
+            .map(|p| parse(p).and_then(|e| eval_complex(&e, &none).map(|_| e)))
+            .collect::<Result<Vec<_>, _>>()?;
+        for w in points.windows(2) {
+            let step = Expr::Sub(Box::new(w[1].clone()), Box::new(w[0].clone()));
+            let line = Expr::Add(
+                Box::new(w[0].clone()),
+                Box::new(Expr::Mul(Box::new(Expr::Var("t".into())), Box::new(step.clone()))),
+            );
+            pieces.push((line, step, "t".into(), 0.0, 1.0));
+        }
+    } else {
+        let usage = "Yol |z-a|=r, a → b → c veya z = γ(t), a ≤ t ≤ b biçiminde olmalı";
+        let halves = split(&path.nodes, &[","]);
+        let [curve, range] = &halves[..] else { return Err(usage.into()) };
+        let sides = split(curve, &["="]);
+        let [name, curve] = &sides[..] else { return Err(usage.into()) };
+        let range = split(range, &["≤", "⩽", "<="]);
+        let [lo, t, hi] = &range[..] else { return Err(usage.into()) };
+        if plain(name) != var {
+            return Err(usage.into());
+        }
+        let gamma = parse(curve)?;
+        let t = plain(t);
+        let real = |e: &[Node]| parse(e).and_then(|e| eval(&e, &Default::default()));
+        let slope = crate::cas::differentiate(&gamma, &t)?;
+        pieces.push((gamma, slope, t, real(lo)?, real(hi)?));
+    }
+    let undefined = "İntegrand yol üzerinde tanımsız (yol bir kutuptan geçiyor)";
+    // 8-point Gauss–Legendre on [-1, 1]
+    const NODES: [(f64, f64); 4] = [
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let integrate = |panels: usize| -> Result<(Complex, f64), String> {
+        let (mut acc, mut size) = (Complex::new(0.0, 0.0), 0.0);
+        for (gamma, slope, t, a, b) in &pieces {
+            let h = (b - a) / panels as f64;
+            for k in 0..panels {
+                let mid = a + (k as f64 + 0.5) * h;
+                for (x, w) in NODES.iter().flat_map(|&(x, w)| [(x, w), (-x, w)]) {
+                    let at = HashMap::from([(t.clone(), Complex::from_real(mid + x * h / 2.0))]);
+                    let z = eval_complex(gamma, &at)?;
+                    let f = eval_complex(body, &HashMap::from([(var.to_string(), z)])).map_err(|_| undefined)?;
+                    let term = f * eval_complex(slope, &at)? * Complex::from_real(w * h / 2.0);
+                    if !(term.re.is_finite() && term.im.is_finite()) {
+                        return Err(undefined.into());
+                    }
+                    acc = acc + term;
+                    size += term.abs();
+                }
+            }
+        }
+        Ok((acc, size))
+    };
+    // The absolute integral must settle too: a pole on the path can cancel by symmetry.
+    let (mut last, mut last_size) = integrate(8)?;
+    for level in 4..=11 {
+        let (next, size) = integrate(1 << level)?;
+        if (next - last).abs() <= 1e-12 * (1.0 + size) && (size - last_size).abs() <= 1e-4 * (1.0 + size) {
+            return Ok(complex_result(next, 1.0 + size));
+        }
+        (last, last_size) = (next, size);
+    }
+    Err("Çizgi integrali yakınsamadı (yol bir tekilliğe çok yakın)".into())
 }
 
 #[cfg(test)]

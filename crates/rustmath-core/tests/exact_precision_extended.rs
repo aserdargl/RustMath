@@ -64,8 +64,11 @@ fn decimal_domain_errors_and_certified_mode_refuses_uncertified_functions() {
     assert!(dec(r"\Gamma(-2)", 20).is_err());
     assert!(dec(r"\operatorname{artanh}(1)", 20).is_err());
     assert!(dec(r"\ln(-1)", 20).is_err());
-    // No certified enclosure for arctan: certified mode must refuse rather than guess.
-    assert!(evaluate_decimal_certified(r"\arctan(1)", &HashMap::new(), 30, rustmath_core::Rounding::HalfAway).is_err());
+    // Certified mode refuses functions it has no enclosure for, and domain errors.
+    let cert = |e: &str| evaluate_decimal_certified(e, &HashMap::new(), 30, rustmath_core::Rounding::HalfAway);
+    assert!(cert(r"\operatorname{lambertw}(1)").is_err());
+    assert!(cert(r"\arcsin(2)").is_err());
+    assert!(cert(r"\Gamma(-2)").is_err());
 }
 
 #[test]

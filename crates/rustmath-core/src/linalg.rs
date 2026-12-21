@@ -182,6 +182,7 @@ impl Matrix {
             return None;
         }
         let n = self.rows;
+        let negligible = self.negligible_pivots();
         let mut m = self.data.clone();
         let mut det = 1.0_f64;
         for i in 0..n {
@@ -191,7 +192,7 @@ impl Matrix {
                     pivot = r;
                 }
             }
-            if m[pivot][i].abs() < 1e-12 {
+            if m[pivot][i].abs() <= negligible[i] {
                 return Some(0.0);
             }
             if pivot != i {
@@ -207,68 +208,83 @@ impl Matrix {
                 }
             }
         }
-        Some(if det.abs() < 1e-12 { 0.0 } else { det })
+        Some(det)
+    }
+
+    /// Largest pivot per column that elimination could leave behind by rounding alone.
+    /// It follows the size of the entries, so `diag(1e-13, 1)` counts as invertible.
+    fn negligible_pivots(&self) -> Vec<f64> {
+        let factor = 4.0 * self.rows as f64 * f64::EPSILON;
+        (0..self.cols)
+            .map(|c| factor * self.data.iter().map(|row| row[c].abs()).fold(0.0, f64::max))
+            .collect()
     }
 
     /// Gauss-Jordan Reduced Row Echelon Form (RREF) and matrix rank.
     pub fn rref(&self) -> (Self, usize) {
-        let mut m = self.data.clone();
-        let mut lead = 0usize;
-        let mut rank = 0usize;
+        self.rref_with(4.0 * self.rows.max(self.cols) as f64 * f64::EPSILON)
+    }
 
-        for r in 0..self.rows {
-            if lead >= self.cols {
+    /// Echelon form of `A - λI`, where `size` measures `A`: a row that the shift reduced to
+    /// rounding residue is zero.
+    fn eigen_rref(&self, tolerance: f64, size: f64) -> (Self, usize) {
+        let mut m = self.clone();
+        for v in m.data.iter_mut().flatten() {
+            if v.abs() <= tolerance * size {
+                *v = 0.0;
+            }
+        }
+        m.rref_with(tolerance)
+    }
+
+    /// Entries below `tolerance`, relative to the original size of their row and column,
+    /// count as zero.
+    fn rref_with(&self, tolerance: f64) -> (Self, usize) {
+        let mut m = self.data.clone();
+        // Work with rows of comparable size, so that the units of a row do not decide its rank.
+        for row in &mut m {
+            let size = row.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            if size > 0.0 {
+                row.iter_mut().for_each(|v| *v /= size);
+            }
+        }
+        let column: Vec<f64> = (0..self.cols)
+            .map(|c| m.iter().map(|row| row[c].abs()).fold(0.0, f64::max))
+            .collect();
+        let mut rank = 0usize;
+        for lead in 0..self.cols {
+            if rank == self.rows {
                 break;
             }
-            let mut i = r;
-            while i < self.rows && m[i][lead].abs() < 1e-10 {
-                i += 1;
-            }
-            while i == self.rows {
-                lead += 1;
-                if lead == self.cols {
-                    clean_matrix(&mut m);
-                    return (
-                        Self {
-                            rows: self.rows,
-                            cols: self.cols,
-                            data: m,
-                        },
-                        rank,
-                    );
+            let pivot = (rank..self.rows)
+                .max_by(|&a, &b| m[a][lead].abs().total_cmp(&m[b][lead].abs()))
+                .unwrap_or(rank);
+            if m[pivot][lead].abs() <= tolerance * column[lead] {
+                for row in &mut m[rank..] {
+                    row[lead] = 0.0;
                 }
-                i = r;
-                while i < self.rows && m[i][lead].abs() < 1e-10 {
-                    i += 1;
-                }
+                continue;
             }
-
-            m.swap(i, r);
-            let div = m[r][lead];
-            for c in 0..self.cols {
-                m[r][c] /= div;
-            }
+            m.swap(pivot, rank);
+            let div = m[rank][lead];
+            m[rank].iter_mut().for_each(|v| *v /= div);
+            m[rank][lead] = 1.0;
             for row in 0..self.rows {
-                if row != r {
-                    let factor = m[row][lead];
-                    for c in 0..self.cols {
-                        m[row][c] -= factor * m[r][c];
-                    }
+                let factor = m[row][lead];
+                if row == rank || factor == 0.0 {
+                    continue;
                 }
+                for c in lead..self.cols {
+                    let change = factor * m[rank][c];
+                    let left = m[row][c] - change;
+                    // Cancellation down to rounding level is an exact zero.
+                    m[row][c] = if left.abs() <= 4.0 * f64::EPSILON * change.abs() { 0.0 } else { left };
+                }
+                m[row][lead] = 0.0;
             }
-            lead += 1;
             rank += 1;
         }
-
-        clean_matrix(&mut m);
-        (
-            Self {
-                rows: self.rows,
-                cols: self.cols,
-                data: m,
-            },
-            rank,
-        )
+        (Self { rows: self.rows, cols: self.cols, data: m }, rank)
     }
 
     /// Matrix inverse via Gauss-Jordan elimination on `[A | I]`.
@@ -277,6 +293,7 @@ impl Matrix {
             return Err("Ters matris yalnızca kare matrisler için tanımlı".into());
         }
         let n = self.rows;
+        let negligible = self.negligible_pivots();
         let mut aug = vec![vec![0.0; 2 * n]; n];
         for r in 0..n {
             for c in 0..n {
@@ -292,7 +309,7 @@ impl Matrix {
                     pivot = r;
                 }
             }
-            if aug[pivot][i].abs() < 1e-12 {
+            if aug[pivot][i].abs() <= negligible[i] {
                 return Err("Matris tekil (det = 0), tersi yok".into());
             }
             aug.swap(i, pivot);
@@ -310,11 +327,19 @@ impl Matrix {
             }
         }
 
+        // Compare entries free of their units before calling one a rounding residue.
+        let row_size: Vec<f64> = self
+            .data
+            .iter()
+            .map(|row| row.iter().map(|v| v.abs()).fold(0.0, f64::max))
+            .collect();
+        let relative = |r: usize, c: usize| aug[r][n + c].abs() * row_size[c];
         let mut inv = vec![vec![0.0; n]; n];
         for r in 0..n {
+            let largest = (0..n).map(|c| relative(r, c)).fold(0.0, f64::max);
             for c in 0..n {
                 let v = aug[r][n + c];
-                inv[r][c] = if v.abs() < 1e-12 { 0.0 } else { v };
+                inv[r][c] = if relative(r, c) < 1e-15 * largest { 0.0 } else { v };
             }
         }
         Ok(Self {
@@ -335,6 +360,7 @@ impl Matrix {
             ));
         }
         let n = self.rows;
+        let negligible = self.negligible_pivots();
         let mut aug = vec![vec![0.0; n + 1]; n];
         for r in 0..n {
             for c in 0..n {
@@ -350,7 +376,7 @@ impl Matrix {
                     pivot = r;
                 }
             }
-            if aug[pivot][i].abs() < 1e-12 {
+            if aug[pivot][i].abs() <= negligible[i] {
                 return Err("Lineer sistem tekil — benzersiz çözüm yok".into());
             }
             aug.swap(i, pivot);
@@ -368,103 +394,35 @@ impl Matrix {
             }
         }
 
-        Ok((0..n)
-            .map(|r| if aug[r][n].abs() < 1e-12 { 0.0 } else { aug[r][n] })
-            .collect())
+        // Next to the largest unknown, an entry this small is a rounding residue.
+        let largest = aug.iter().map(|row| row[n].abs()).fold(0.0, f64::max);
+        Ok(aug.iter().map(|row| if row[n].abs() < 1e-15 * largest { 0.0 } else { row[n] }).collect())
     }
 
-    /// Compute eigenvalues (exact closed-form for 1×1 & 2×2 including complex pairs;
-    /// iterative Householder/Gram-Schmidt QR algorithm with 2×2 block extraction for n×n).
+    /// Compute eigenvalues: closed form for 1×1 and 2×2 (including complex pairs), otherwise
+    /// Hessenberg reduction and the double-shift QR iteration. An iteration that does not
+    /// converge is an error, never a partial answer.
     pub fn eigenvalues(&self) -> Result<Vec<Complex>, String> {
         if !self.is_square() {
             return Err("Özdeğerler yalnızca kare matrisler için tanımlı".into());
         }
         let n = self.rows;
-        if n == 1 {
-            return Ok(vec![Complex::from_real(self.data[0][0])]);
+        // Thresholds below assume entries of ordinary size.
+        let size = self.data.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max);
+        if size == 0.0 {
+            return Ok(vec![Complex::from_real(0.0); n]);
         }
-        if n == 2 {
-            return Ok(eigenvalues_2x2(
-                self.data[0][0],
-                self.data[0][1],
-                self.data[1][0],
-                self.data[1][1],
-            ));
+        if !size.is_finite() || self.data.iter().flatten().any(|v| v.is_nan()) {
+            return Err("Özdeğerler için matris elemanları sonlu olmalı".into());
         }
-
-        // Householder Hessenberg reduction + Wilkinson-shifted QR iteration
-        let mut a = hessenberg_reduce(self);
-        for _ in 0..(40 * n).max(160) {
-            // Wilkinson shift from trailing 2x2 block
-            let a11 = a.data[n - 2][n - 2];
-            let a12 = a.data[n - 2][n - 1];
-            let a21 = a.data[n - 1][n - 2];
-            let a22 = a.data[n - 1][n - 1];
-            let tr = a11 + a22;
-            let det = a11 * a22 - a12 * a21;
-            let disc = tr * tr - 4.0 * det;
-            let shift = if disc >= 0.0 {
-                let s = disc.sqrt();
-                let l1 = 0.5 * (tr + s);
-                let l2 = 0.5 * (tr - s);
-                if (l1 - a22).abs() < (l2 - a22).abs() {
-                    l1
-                } else {
-                    l2
-                }
-            } else {
-                a22
-            };
-            let mut shifted = a.clone();
-            for i in 0..n {
-                shifted.data[i][i] -= shift;
-            }
-            let (q, r) = qr_decompose(&shifted);
-            let Ok(mut next) = r.mul(&q) else {
-                break;
-            };
-            for i in 0..n {
-                next.data[i][i] += shift;
-            }
-            a = next;
-            // Check if subdiagonal converged (allowing 2x2 blocks for complex pairs)
-            let mut converged = true;
-            let mut idx = 1;
-            while idx < n {
-                if a.data[idx][idx - 1].abs() > 1e-10 {
-                    // Allow a 2x2 block if its adjacent subdiagonal is small
-                    if idx + 1 < n && a.data[idx + 1][idx].abs() > 1e-8 {
-                        converged = false;
-                        break;
-                    }
-                    idx += 2;
-                } else {
-                    idx += 1;
-                }
-            }
-            if converged {
-                break;
-            }
-        }
-
-        let mut eigs = Vec::with_capacity(n);
-        let mut i = 0;
-        while i < n {
-            if i + 1 < n && a.data[i + 1][i].abs() > 1e-6 {
-                let pair = eigenvalues_2x2(
-                    a.data[i][i],
-                    a.data[i][i + 1],
-                    a.data[i + 1][i],
-                    a.data[i + 1][i + 1],
-                );
-                eigs.extend(pair);
-                i += 2;
-            } else {
-                eigs.push(Complex::from_real(a.data[i][i]).cleaned());
-                i += 1;
-            }
-        }
-        Ok(eigs)
+        let unit = self.scale(1.0 / size);
+        let eigs = match n {
+            1 => vec![Complex::from_real(unit.data[0][0])],
+            2 => eigenvalues_2x2(unit.data[0][0], unit.data[0][1], unit.data[1][0], unit.data[1][1]),
+            _ => hessenberg_eigenvalues(hessenberg_reduce(&unit).data)
+                .ok_or("Özdeğer yinelemesi yakınsamadı")?,
+        };
+        Ok(eigs.into_iter().map(|z| Complex::new(z.re * size, z.im * size)).collect())
     }
 
     /// Compute normalized real eigenvectors corresponding to real eigenvalues via nullspace of `(A - λI)`.
@@ -473,15 +431,16 @@ impl Matrix {
             return Vec::new();
         };
         let n = self.rows;
+        let size = self.data.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max);
         let mut seen: Vec<f64> = Vec::new();
         let mut out = Vec::new();
 
         for lam in eigs {
-            if !lam.is_real() {
+            if lam.im.abs() > 1e-10 * size {
                 continue;
             }
             let l = lam.re;
-            if seen.iter().any(|&s| (s - l).abs() < 1e-5) {
+            if seen.iter().any(|&s| (s - l).abs() < 1e-7 * size) {
                 continue;
             }
             seen.push(l);
@@ -490,7 +449,16 @@ impl Matrix {
             for i in 0..n {
                 shifted.data[i][i] -= l;
             }
-            let (rref_m, _) = shifted.rref();
+            // A repeated eigenvalue is known to about the square root of the working precision.
+            // Reduce the tolerance until a null space appears, but accept no guess beyond that.
+            let mut found = shifted.eigen_rref(1e-13, size);
+            for tolerance in [1e-11, 1e-9, 1e-7] {
+                if found.1 < n {
+                    break;
+                }
+                found = shifted.eigen_rref(tolerance, size);
+            }
+            let (rref_m, _) = found;
             // Find free column
             let mut pivot_cols = Vec::new();
             for r in 0..n {
@@ -573,6 +541,7 @@ impl Matrix {
             return Err("LU ayrışımı yalnızca kare matrisler için tanımlı".into());
         }
         let n = self.rows;
+        let negligible = self.negligible_pivots();
         let mut l = Matrix::identity(n);
         let mut u = self.clone();
         let mut perm: Vec<usize> = (0..n).collect();
@@ -584,7 +553,7 @@ impl Matrix {
                     pivot = r;
                 }
             }
-            if u.data[pivot][k].abs() < 1e-12 {
+            if u.data[pivot][k].abs() <= negligible[k] {
                 return Err("Matris tekil — LU ayrışımı yapılamıyor".into());
             }
             if pivot != k {
@@ -616,7 +585,9 @@ impl Matrix {
         let n = self.rows;
         for r in 0..n {
             for c in (r + 1)..n {
-                if (self.data[r][c] - self.data[c][r]).abs() > 1e-9 {
+                if (self.data[r][c] - self.data[c][r]).abs()
+                    > 1e-9 * self.data[r][c].abs().max(self.data[c][r].abs())
+                {
                     return Err("Cholesky ayrışımı için matris simetrik olmalı".into());
                 }
             }
@@ -629,7 +600,7 @@ impl Matrix {
                     sum -= l.data[i][k] * l.data[j][k];
                 }
                 if i == j {
-                    if sum <= 1e-12 {
+                    if sum <= 4.0 * n as f64 * f64::EPSILON * self.data[i][i].abs() {
                         return Err("Matris pozitif tanımlı değil".into());
                     }
                     l.data[i][j] = sum.sqrt();
@@ -647,7 +618,13 @@ impl Matrix {
         let m = self.rows;
         let n = self.cols;
         let transpose_flag = m < n;
-        let work = if transpose_flag { self.transpose() } else { self.clone() };
+        let size = self.data.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max);
+        if !size.is_finite() {
+            return Err("Tekil değerler için matris elemanları sonlu olmalı".into());
+        }
+        // Thresholds below assume entries of ordinary size.
+        let unit = if size > 0.0 { self.scale(1.0 / size) } else { self.clone() };
+        let work = if transpose_flag { unit.transpose() } else { unit };
         let wm = work.rows;
         let wn = work.cols; // wm >= wn
 
@@ -717,7 +694,7 @@ impl Matrix {
         let mut s_vals = Vec::with_capacity(wn);
 
         for (new_j, &(old_j, sigma)) in sigmas.iter().enumerate() {
-            s_vals.push(sigma);
+            s_vals.push(sigma * size);
             if sigma > 1e-13 {
                 for i in 0..wm {
                     u_mat.data[i][new_j] = b.data[i][old_j] / sigma;
@@ -741,7 +718,7 @@ impl Matrix {
         let (_, s, _) = self.svd()?;
         let s_max = s.first().copied().unwrap_or(0.0);
         let s_min = s.last().copied().unwrap_or(0.0);
-        if s_min < 1e-14 {
+        if s_min <= f64::EPSILON * self.rows.max(self.cols) as f64 * s_max {
             Ok(f64::INFINITY)
         } else {
             Ok(s_max / s_min)
@@ -783,8 +760,10 @@ impl Matrix {
             for j in 0..self.rows {
                 sum += pinv.data[i][j] * b[j];
             }
-            x[i] = if sum.abs() < 1e-12 { 0.0 } else { sum };
+            x[i] = sum;
         }
+        let largest = x.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        x.iter_mut().filter(|v| v.abs() < 1e-13 * largest).for_each(|v| *v = 0.0);
         Ok(x)
     }
 
@@ -804,7 +783,7 @@ impl Matrix {
                 norm_x_sq += r.data[i][k] * r.data[i][k];
             }
             let norm_x = norm_x_sq.sqrt();
-            if norm_x < 1e-15 {
+            if norm_x == 0.0 {
                 continue;
             }
             let sign = if r.data[k][k] >= 0.0 { 1.0 } else { -1.0 };
@@ -814,7 +793,7 @@ impl Matrix {
                 v[i] = r.data[k + i][k];
             }
             let v_norm_sq: f64 = v.iter().map(|x| x * x).sum();
-            if v_norm_sq < 1e-30 {
+            if v_norm_sq == 0.0 {
                 continue;
             }
             for j in k..n {
@@ -840,9 +819,7 @@ impl Matrix {
         }
         for i in 0..m {
             for j in 0..i.min(n) {
-                if r.data[i][j].abs() < 1e-12 {
-                    r.data[i][j] = 0.0;
-                }
+                r.data[i][j] = 0.0;
             }
         }
         Ok((q, r))
@@ -1099,7 +1076,7 @@ impl RationalMatrix {
             }
             aug[i][self.cols] = b[i];
         }
-        let (rref_aug, _) = Self {
+        let (rref_aug, rank) = Self {
             rows: self.rows,
             cols: self.cols + 1,
             data: aug,
@@ -1110,6 +1087,9 @@ impl RationalMatrix {
             if row[..self.cols].iter().all(|c| c.is_zero()) && !row[self.cols].is_zero() {
                 return Err("Lineer sistemin çözümü yok (tutarsız)".into());
             }
+        }
+        if rank < self.cols {
+            return Err("Lineer sistemin sonsuz çözümü var".into());
         }
         let mut x = vec![Rational::from_int(0); self.cols];
         for r in 0..self.rows {
@@ -1203,10 +1183,151 @@ impl RationalMatrix {
     }
 }
 
+/// Eigenvalues of an upper Hessenberg matrix by the Francis double-shift QR algorithm
+/// (the EISPACK `hqr` scheme). Returns `None` when an eigenvalue does not converge.
+fn hessenberg_eigenvalues(mut h: Vec<Vec<f64>>) -> Option<Vec<Complex>> {
+    let size = h.len();
+    let norm: f64 = (0..size)
+        .flat_map(|i| (i.saturating_sub(1)..size).map(move |j| (i, j)))
+        .map(|(i, j)| h[i][j].abs())
+        .sum();
+    // Blocks come off the bottom, so they are collected in reverse.
+    let mut blocks: Vec<Vec<Complex>> = Vec::new();
+    let mut active = size;
+    let mut total_shift = 0.0;
+    let mut iterations = 0;
+    while active > 0 {
+        let n = active - 1;
+        let mut low = n;
+        while low > 0 {
+            let mut local = h[low - 1][low - 1].abs() + h[low][low].abs();
+            if local == 0.0 {
+                local = norm;
+            }
+            if h[low][low - 1].abs() < f64::EPSILON * local {
+                break;
+            }
+            low -= 1;
+        }
+        if low == n {
+            blocks.push(vec![Complex::from_real(h[n][n] + total_shift).cleaned()]);
+            active -= 1;
+            iterations = 0;
+            continue;
+        }
+        if low + 1 == n {
+            blocks.push(eigenvalues_2x2(
+                h[n - 1][n - 1] + total_shift,
+                h[n - 1][n],
+                h[n][n - 1],
+                h[n][n] + total_shift,
+            ));
+            active -= 2;
+            iterations = 0;
+            continue;
+        }
+        if iterations >= 300 {
+            return None;
+        }
+        let (mut x, mut y, mut w) = (h[n][n], h[n - 1][n - 1], h[n][n - 1] * h[n - 1][n]);
+        // Exceptional shifts break cycles, e.g. for permutation and companion matrices.
+        if iterations > 0 && iterations % 10 == 0 {
+            total_shift += x;
+            for (i, row) in h.iter_mut().enumerate().take(n + 1) {
+                row[i] -= x;
+            }
+            let s = h[n][n - 1].abs() + h[n - 1][n - 2].abs();
+            x = 0.75 * s;
+            y = x;
+            w = -0.4375 * s * s;
+        }
+        iterations += 1;
+
+        // Start the bulge at the lowest pair of small consecutive subdiagonals.
+        let mut m = n - 2;
+        let (mut p, mut q, mut r);
+        loop {
+            let z = h[m][m];
+            let (rx, sy) = (x - z, y - z);
+            p = (rx * sy - w) / h[m + 1][m] + h[m][m + 1];
+            q = h[m + 1][m + 1] - z - rx - sy;
+            r = h[m + 2][m + 1];
+            let s = p.abs() + q.abs() + r.abs();
+            if s != 0.0 {
+                p /= s;
+                q /= s;
+                r /= s;
+            }
+            if m == low {
+                break;
+            }
+            let neighbours = h[m - 1][m - 1].abs() + z.abs() + h[m + 1][m + 1].abs();
+            if h[m][m - 1].abs() * (q.abs() + r.abs()) < f64::EPSILON * p.abs() * neighbours {
+                break;
+            }
+            m -= 1;
+        }
+        for i in (m + 2)..=n {
+            h[i][i - 2] = 0.0;
+            if i > m + 2 {
+                h[i][i - 3] = 0.0;
+            }
+        }
+        for k in m..n {
+            let has_third = k + 1 != n;
+            let mut column = 1.0;
+            if k != m {
+                p = h[k][k - 1];
+                q = h[k + 1][k - 1];
+                r = if has_third { h[k + 2][k - 1] } else { 0.0 };
+                column = p.abs() + q.abs() + r.abs();
+                if column == 0.0 {
+                    continue;
+                }
+                p /= column;
+                q /= column;
+                r /= column;
+            }
+            let length = (p * p + q * q + r * r).sqrt();
+            let s = if p < 0.0 { -length } else { length };
+            if s == 0.0 {
+                continue;
+            }
+            if k != m {
+                h[k][k - 1] = -s * column;
+            } else if low != m {
+                h[k][k - 1] = -h[k][k - 1];
+            }
+            p += s;
+            let (hx, hy, hz) = (p / s, q / s, r / s);
+            q /= p;
+            r /= p;
+            for j in k..=n {
+                let mut t = h[k][j] + q * h[k + 1][j];
+                if has_third {
+                    t += r * h[k + 2][j];
+                    h[k + 2][j] -= t * hz;
+                }
+                h[k][j] -= t * hx;
+                h[k + 1][j] -= t * hy;
+            }
+            for row in h.iter_mut().take(n.min(k + 3) + 1).skip(low) {
+                let mut t = hx * row[k] + hy * row[k + 1];
+                if has_third {
+                    t += hz * row[k + 2];
+                    row[k + 2] -= t * r;
+                }
+                row[k] -= t;
+                row[k + 1] -= t * q;
+            }
+        }
+    }
+    Some(blocks.into_iter().rev().flatten().collect())
+}
+
 fn eigenvalues_2x2(a: f64, b: f64, c: f64, d: f64) -> Vec<Complex> {
     let tr = a + d;
-    let det = a * d - b * c;
-    let disc = tr * tr - 4.0 * det;
+    let disc = (a - d) * (a - d) + 4.0 * b * c;
     if disc >= 0.0 {
         let s = disc.sqrt();
         vec![
@@ -1222,46 +1343,10 @@ fn eigenvalues_2x2(a: f64, b: f64, c: f64, d: f64) -> Vec<Complex> {
     }
 }
 
-/// Modified Gram-Schmidt QR decomposition for square matrix `A = Q * R`.
-fn qr_decompose(a: &Matrix) -> (Matrix, Matrix) {
-    let n = a.rows;
-    let mut q = Matrix::zeros(n, n);
-    let mut r = Matrix::zeros(n, n);
-    let mut v: Vec<Vec<f64>> = (0..n)
-        .map(|col| (0..n).map(|row| a.data[row][col]).collect())
-        .collect();
-
-    for i in 0..n {
-        let norm = v[i].iter().map(|x| x * x).sum::<f64>().sqrt();
-        r.data[i][i] = norm;
-        if norm > 1e-14 {
-            for row in 0..n {
-                q.data[row][i] = v[i][row] / norm;
-            }
-        }
-        for j in (i + 1)..n {
-            let dot: f64 = (0..n).map(|row| q.data[row][i] * v[j][row]).sum();
-            r.data[i][j] = dot;
-            for row in 0..n {
-                v[j][row] -= dot * q.data[row][i];
-            }
-        }
-    }
-    (q, r)
-}
-
-fn clean_matrix(m: &mut [Vec<f64>]) {
-    for row in m.iter_mut() {
-        for v in row.iter_mut() {
-            if v.abs() < 1e-10 {
-                *v = 0.0;
-            }
-        }
-    }
-}
-
 fn fmt_num(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+    if v != 0.0 && !(1e-3..1e12).contains(&v.abs()) {
+        crate::evaluation_scope::format_f64(v)
+    } else if (v - v.round()).abs() < 1e-9 {
         format!("{}", v.round() as i64)
     } else {
         let s = format!("{:.4}", v);

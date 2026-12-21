@@ -61,7 +61,7 @@ fn node_to_latex(node: &Node) -> String {
             }
         }
         Node::Script { base, sup, sub } => {
-            let mut s = if base.nodes.len() > 1 {
+            let mut s = if base.nodes.len() > 1 && !is_number(base) {
                 format!("{{{}}}", to_latex(base))
             } else {
                 to_latex(base)
@@ -152,11 +152,29 @@ fn node_to_latex(node: &Node) -> String {
 // ============================================================================
 
 pub fn to_typst(list: &MathList) -> String {
-    let mut parts = Vec::new();
-    for node in &list.nodes {
-        parts.push(node_to_typst(node));
+    let is_digit = |node: &Node| matches!(node, Node::Symbol { class: SymbolClass::Number, .. });
+    let mut out = String::new();
+    for (i, node) in list.nodes.iter().enumerate() {
+        // The digits of a number belong together; letters must stay apart.
+        if i > 0 && !(is_digit(node) && is_digit(&list.nodes[i - 1])) {
+            out.push(' ');
+        }
+        out.push_str(&node_to_typst(node));
     }
-    parts.join(" ")
+    out
+}
+
+/// A script applies to the whole base: `(a)/(b)^2` would square the denominator only.
+fn script_base(base: &MathList, text: String) -> String {
+    let single = match base.nodes.as_slice() {
+        [] => true,
+        [Node::Fraction { kind, .. }] => *kind == FractionKind::Binomial,
+        // An outer script cannot be told from an inner one: `x^2^3`.
+        [Node::Script { .. }] => false,
+        [_] => true,
+        nodes => nodes.iter().all(|n| matches!(n, Node::Symbol { class: SymbolClass::Number, .. })),
+    };
+    if single { text } else { format!("({text})") }
 }
 
 fn latex_sym_to_typst(latex: &str, display: &str) -> String {
@@ -248,11 +266,7 @@ fn node_to_typst(node: &Node) -> String {
             }
         }
         Node::Script { base, sup, sub } => {
-            let mut s = if base.nodes.len() > 1 {
-                format!("({})", to_typst(base))
-            } else {
-                to_typst(base)
-            };
+            let mut s = script_base(base, to_typst(base));
             if let Some(lo) = sub {
                 s.push_str(&format!("_({})", to_typst(lo)));
             }
@@ -332,12 +346,12 @@ fn node_to_typst(node: &Node) -> String {
             StyleKind::SansSerif => format!("sans({})", to_typst(body)),
             StyleKind::Monospace => format!("mono({})", to_typst(body)),
             StyleKind::Roman => format!("upright({})", to_typst(body)),
-            StyleKind::Text => format!("\"{}\"", to_unicode_plain(body)),
-            StyleKind::Boxed => format!("rect(${}$)", to_typst(body)),
+            StyleKind::Text => format!("{:?}", to_unicode_plain(body)),
+            StyleKind::Boxed => format!("#rect(${}$)", to_typst(body)),
             StyleKind::Cancel => format!("cancel({})", to_typst(body)),
             StyleKind::Phantom => format!("hide({})", to_typst(body)),
-            StyleKind::Color(c) => format!("text(fill: {}, ${}$)", c, to_typst(body)),
-            StyleKind::ColorBox(bg) => format!("box(fill: {}, ${}$)", bg, to_typst(body)),
+            StyleKind::Color(c) => format!("#text(fill: {}, ${}$)", typst_color(c), to_typst(body)),
+            StyleKind::ColorBox(bg) => format!("#box(fill: {}, ${}$)", typst_color(bg), to_typst(body)),
             StyleKind::Space(mu) => if *mu >= 18 { "quad".to_string() } else { "thin".to_string() },
             StyleKind::CustomDelim(l, r) => {
                 let ls = if *l == '.' { String::new() } else { l.to_string() };
@@ -369,6 +383,12 @@ fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn typst_color(color: &str) -> String {
+    let named = color.chars().all(|c| c.is_ascii_alphabetic());
+    if named { color.to_string() } else { format!("rgb({:?})", color) }
 }
 
 fn list_to_mathml(list: &MathList) -> String {
@@ -583,6 +603,9 @@ fn node_to_ascii(node: &Node) -> String {
             }
         }
         Node::Function { name } => format!("{} ", name),
+        Node::Fraction { num, den, kind: FractionKind::Binomial } => {
+            format!("binom({})({})", to_asciimath(num), to_asciimath(den))
+        }
         Node::Fraction { num, den, .. } => format!("({})/({})", to_asciimath(num), to_asciimath(den)),
         Node::Radical { radicand, index } => {
             if let Some(idx) = index {
@@ -592,7 +615,7 @@ fn node_to_ascii(node: &Node) -> String {
             }
         }
         Node::Script { base, sup, sub } => {
-            let mut s = to_asciimath(base);
+            let mut s = script_base(base, to_asciimath(base));
             if let Some(lo) = sub {
                 s.push_str(&format!("_({})", to_asciimath(lo)));
             }
@@ -645,6 +668,9 @@ pub fn to_unicode_plain(list: &MathList) -> String {
         .map(|n| match n {
             Node::Symbol { display, .. } => display.clone(),
             Node::Function { name } => name.clone(),
+            Node::Fraction { num, den, kind: FractionKind::Binomial } => {
+                format!("binom({}, {})", to_unicode_plain(num), to_unicode_plain(den))
+            }
             Node::Fraction { num, den, .. } => {
                 format!("({})/({})", to_unicode_plain(num), to_unicode_plain(den))
             }
@@ -656,12 +682,17 @@ pub fn to_unicode_plain(list: &MathList) -> String {
                 }
             }
             Node::Script { base, sup, sub } => {
-                let mut s = to_unicode_plain(base);
+                let mut s = script_base(base, to_unicode_plain(base));
                 if let Some(lo) = sub {
                     s.push_str(&format!("_{}", to_unicode_plain(lo)));
                 }
                 if let Some(hi) = sup {
-                    s.push_str(&format!("^{}", to_unicode_plain(hi)));
+                    // `2^(x+1)`, not `2^x+1`.
+                    let text = to_unicode_plain(hi);
+                    let plain = text.strip_prefix(['-', '−']).unwrap_or(&text);
+                    let whole = plain.chars().all(|c| c.is_alphanumeric() || c == '.')
+                        || matches!(hi.nodes.as_slice(), [Node::Delimiter { .. } | Node::Symbol { .. }]);
+                    s.push_str(&if whole { format!("^{text}") } else { format!("^({text})") });
                 }
                 s
             }
@@ -1072,4 +1103,9 @@ fn node_to_omml(node: &Node) -> String {
         },
         Node::Placeholder => omml_run("□", Some("p"), None),
     }
+}
+
+/// A script written after a number applies to the whole number, so it needs no braces.
+fn is_number(list: &MathList) -> bool {
+    list.nodes.iter().all(|n| matches!(n, Node::Symbol { class: SymbolClass::Number, .. }))
 }

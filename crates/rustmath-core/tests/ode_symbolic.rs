@@ -670,8 +670,9 @@ fn ode_39_linear_systems_real_complex_and_defective() {
 
 #[test]
 fn ode_40_unsolvable_returns_turkish_error_suggesting_numeric_solver() {
-    let err = dsolve_latex("y' = y^2 + x", Some("y"), Some("x"), &[])
-        .expect_err("Airy Riccati y' = y^2 + x has no elementary closed form");
+    // y' = y^2 + x is now solved with Airy functions; sin(xy) has no closed form.
+    let err = dsolve_latex("y' = \\sin(x y)", Some("y"), Some("x"), &[])
+        .expect_err("y' = sin(xy) has no closed form");
     assert!(
         err.contains("sayısal") || err.contains("rk45") || err.contains("solve_ode_rk45"),
         "error should suggest numeric solver in Turkish, got: {err}"

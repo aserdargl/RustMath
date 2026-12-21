@@ -117,7 +117,15 @@ impl IntervalSet {
             } else if v == f64::NEG_INFINITY {
                 "-\\infty".into()
             } else {
-                crate::complex::format_real_precise(v)
+                // Exact fractions when the endpoint is a small-denominator rational.
+                (1..=1000i64)
+                    .find_map(|d| {
+                        let n = (v * d as f64).round();
+                        ((v * d as f64 - n).abs() < 1e-9 * (1.0 + v.abs()) && n.abs() < 1e12)
+                            .then(|| crate::rational::Rational::new(n as i128, d as i128).map(|r| r.to_latex()))
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| crate::complex::format_real_precise(v))
             }
         };
         let (points, intervals): (Vec<&Interval>, Vec<&Interval>) =
@@ -184,8 +192,68 @@ fn split_commas(list: &MathList) -> Vec<MathList> {
     out.into_iter().map(MathList::from_nodes).collect()
 }
 
-/// Parse one operand starting at `nodes[*i]`.
+/// An operand: an interval set, or ℕ / ℤ (only usable intersected with a bounded set).
+enum Operand {
+    Set(IntervalSet),
+    Integers { min: Option<f64> },
+}
+
+fn integers_in(min: Option<f64>, s: &IntervalSet) -> Result<IntervalSet, String> {
+    let mut parts = Vec::new();
+    for p in &s.parts {
+        let lo = p.lo.max(min.unwrap_or(f64::NEG_INFINITY));
+        if !lo.is_finite() || !p.hi.is_finite() {
+            return Err("ℕ/ℤ ile sınırsız bir kümenin kesişimi sonsuz bir tam sayı kümesidir; sınırlı bir aralıkla kesiştirin".into());
+        }
+        if p.hi - lo > 100_000.0 {
+            return Err("Tam sayı kümesi en fazla 100000 eleman gösterebilir".into());
+        }
+        let mut k = lo.ceil();
+        while k <= p.hi {
+            let probe = IntervalSet::from_parts(vec![*p]);
+            if probe.contains(k) && min.is_none_or(|m| k >= m) {
+                parts.push(Interval { lo: k, lo_closed: true, hi: k, hi_closed: true });
+            }
+            k += 1.0;
+        }
+    }
+    Ok(IntervalSet::from_parts(parts))
+}
+
 fn operand(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Result<IntervalSet, String> {
+    match operand_any(nodes, i, vars)? {
+        Operand::Set(s) => Ok(s),
+        Operand::Integers { .. } => Err("ℕ/ℤ yalnızca sınırlı bir kümeyle kesişim (∩) içinde kullanılabilir".into()),
+    }
+}
+
+fn operand_any(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Result<Operand, String> {
+    if let Some(Node::Styled { body, .. }) = nodes.get(*i) {
+        match crate::export::to_unicode_plain(body).trim() {
+            "Z" => {
+                *i += 1;
+                return Ok(Operand::Integers { min: None });
+            }
+            "N" => {
+                *i += 1;
+                return Ok(Operand::Integers { min: Some(0.0) });
+            }
+            _ => {}
+        }
+    }
+    if let Some(Node::Script { base, sup: Some(sup), sub: None }) = nodes.get(*i)
+        && matches!(crate::export::to_unicode_plain(sup).trim(), "c" | "C" | "∁")
+    {
+        *i += 1;
+        let mut j = 0;
+        let inner = operand(&base.nodes, &mut j, vars)?;
+        return Ok(Operand::Set(inner.complement()));
+    }
+    operand_set(nodes, i, vars).map(Operand::Set)
+}
+
+/// Parse one operand starting at `nodes[*i]`.
+fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Result<IntervalSet, String> {
     let node = nodes.get(*i).ok_or("Küme ifadesinde işlenen eksik")?;
     *i += 1;
     match node {
@@ -301,10 +369,23 @@ fn expression(nodes: &[Node], vars: &HashMap<String, f64>) -> Result<IntervalSet
     let mut terms: Vec<(SetOp, IntervalSet)> = Vec::new();
     let mut pending = SetOp::Union;
     loop {
-        let mut term = operand(nodes, &mut i, vars)?;
-        while let Some(SetOp::Intersection) = nodes.get(i).and_then(set_op) {
-            i += 1;
-            term = term.intersection(&operand(nodes, &mut i, vars)?);
+        // ℕ/ℤ factors are applied after the bounded factors of the same ∩-chain.
+        let mut integer_filters: Vec<Option<f64>> = Vec::new();
+        let mut term: Option<IntervalSet> = None;
+        loop {
+            match operand_any(nodes, &mut i, vars)? {
+                Operand::Set(s) => term = Some(match term { None => s, Some(t) => t.intersection(&s) }),
+                Operand::Integers { min } => integer_filters.push(min),
+            }
+            if let Some(SetOp::Intersection) = nodes.get(i).and_then(set_op) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let mut term = term.ok_or("ℕ/ℤ yalnızca sınırlı bir kümeyle kesişim (∩) içinde kullanılabilir")?;
+        for min in integer_filters {
+            term = integers_in(min, &term)?;
         }
         terms.push((pending, term));
         match nodes.get(i) {
@@ -332,6 +413,64 @@ pub fn evaluate_set(list: &MathList) -> Result<IntervalSet, String> {
 }
 
 /// LaTeX in, LaTeX out: `[0,1] \cup [1,2]` → `\left[0, 2\right]`.
+/// Half-open intervals `[a,b)` / `(a,b]` are accepted.
 pub fn evaluate_set_latex(source: &str) -> Result<String, String> {
-    Ok(evaluate_set(&crate::parse_auto(source))?.to_latex())
+    Ok(evaluate_set(&crate::parse_auto(&normalize_half_open(source)))?.to_latex())
+}
+
+/// Rewrite `[a,b)` as `([a,b] \setminus \{b\})` and `(a,b]` as `((a,b) \cup \{b\})`, so the
+/// LaTeX parser (which pairs brackets of one kind) sees only matched delimiters.
+pub fn normalize_half_open(src: &str) -> String {
+    let src = src.replace("\\left[", "[").replace("\\left(", "(").replace("\\right]", "]").replace("\\right)", ")");
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '[' || c == '(' {
+            // Find the closer at depth 0 (any bracket kind), tracking braces separately.
+            let (mut depth, mut braces, mut j, mut commas) = (0i32, 0i32, i + 1, 0);
+            let mut close = None;
+            while j < chars.len() {
+                match chars[j] {
+                    '{' => braces += 1,
+                    '}' => braces -= 1,
+                    '[' | '(' if braces == 0 => depth += 1,
+                    ']' | ')' if braces == 0 => {
+                        if depth == 0 {
+                            close = Some(j);
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    ',' if braces == 0 && depth == 0 => commas += 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if let Some(j) = close {
+                let inner: String = chars[i + 1..j].iter().collect();
+                let inner = normalize_half_open(&inner);
+                let closer = chars[j];
+                let mixed = (c == '[') != (closer == ']');
+                if mixed && commas == 1 {
+                    let (a, b) = inner.split_once(',').map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).unwrap_or_default();
+                    if c == '[' {
+                        out.push_str(&format!("([{a}, {b}] \\setminus \\{{{b}\\}})"));
+                    } else {
+                        out.push_str(&format!("(({a}, {b}) \\cup \\{{{b}\\}})"));
+                    }
+                } else {
+                    out.push(c);
+                    out.push_str(&inner);
+                    out.push(closer);
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }

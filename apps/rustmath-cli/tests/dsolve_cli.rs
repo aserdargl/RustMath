@@ -147,7 +147,7 @@ fn cli_dsolve_help_and_unsolvable_error() {
     let help_err = String::from_utf8(help.stderr).unwrap();
     assert!(help_err.contains("dsolve") && help_err.contains("--ic"), "{help_err}");
 
-    let fail = run_cli(&["--to", "dsolve", "y' = y^2 + x"]);
+    let fail = run_cli(&["--to", "dsolve", "y' = \\sin(x y)"]);
     assert!(!fail.status.success());
     let err_txt = String::from_utf8(fail.stderr).unwrap();
     assert!(

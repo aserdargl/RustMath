@@ -863,6 +863,13 @@ pub fn factor_unipoly(p: &UniPoly) -> Option<(Rational, Vec<(UniPoly, u32)>)> {
     if rem.degree() == 0 {
         return Some((lc, Vec::new()));
     }
+    // Complete factorization over ℚ (monic factors).
+    if let Some(full) = crate::algebra::factor_poly(&rem) {
+        let factors: Option<Vec<(UniPoly, u32)>> = full.factors.iter().map(|(f, m)| Some((f.monic()?, *m))).collect();
+        if let Some(factors) = factors {
+            return Some((lc, factors));
+        }
+    }
 
     let mut factors: Vec<(UniPoly, u32)> = Vec::new();
     // Extract all rational roots with multiplicity

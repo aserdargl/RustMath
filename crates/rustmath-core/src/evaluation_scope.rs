@@ -6,7 +6,7 @@ use crate::linalg::Matrix;
 use crate::units::{Quantity, eval_quantity, parse_unit};
 use crate::{
     Expr, Rational, coalesce_known_aliases, differentiate, eval, eval_exact_rational,
-    expr_to_mathlist, mathlist_to_expr, parse_auto, simplify, substitute, symbolic_integrate,
+    expr_to_mathlist, mathlist_to_expr, parse_auto, simplify, substitute, substitute_many, symbolic_integrate,
     to_latex, to_unicode_plain,
 };
 
@@ -60,6 +60,32 @@ pub fn is_definition(input: &str) -> bool {
     split_assignment(input).is_some() || split_function_assignment(input).is_some()
 }
 
+/// Validate user bindings only. Bound indices in sums and integrals are local.
+pub fn check_variable_binding(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let token = name.strip_prefix('\\').unwrap_or(name);
+    let reason = match token {
+        "d" | "∂" | "partial" | "∇" | "nabla" => "türev",
+        "e" | "pi" | "π" | "tau" | "τ" => "matematiksel sabit",
+        "i" | "j" => "sanal birim",
+        "∞" | "inf" | "infty" | "infinity" => "sonsuzluk",
+        _ if token.chars().count() == 1 && !is_valid_ident(token) => "matematiksel işaret",
+        _ if crate::symbols::is_known_function(token)
+            || crate::symbols::lookup_big_op(token).is_some()
+            || RESERVED_FUNCTION_NAMES.contains(&token) => "yerleşik fonksiyon veya operatör",
+        _ if matches!(crate::symbols::lookup_symbol_node(token),
+            Some(Node::Symbol { display, .. }) if !display.chars().all(char::is_alphabetic))
+            => "matematiksel işlem",
+        _ => return Ok(()),
+    };
+    Err(format!("'{name}' {reason} için ayrılmıştır. Başka bir değişken adı seçin."))
+}
+
+/// Validate external parameter maps before entering the evaluator's local scopes.
+pub fn check_bindings<T>(vars: &HashMap<String, T>) -> Result<(), String> {
+    vars.keys().try_for_each(|name| check_variable_binding(name))
+}
+
 pub fn is_valid_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
@@ -77,6 +103,55 @@ fn format_rational(r: &Rational) -> String {
     } else {
         format!("{}/{}", r.num, r.den)
     }
+}
+
+fn definition_body(root: &MathList) -> Option<MathList> {
+    let pos = root.nodes.iter().position(|node| matches!(node,
+        Node::Symbol {display,..} if matches!(display.as_str(), "=" | "≔" | ":=")))?;
+    Some(MathList::from_nodes(root.nodes[pos + 1..].to_vec()))
+}
+
+/// Short math labels for result displays only. Keep diagnostics in the evaluator.
+pub fn answer_warning(scope: &Scope, source: &str, editor: impl FnOnce() -> Option<MathList>, error: &str) -> Option<&'static str> {
+    // Only match known mathematical outcomes. Parser and solver diagnostics stay intact.
+    match error {
+        "Limit +∞, sonlu bir değer yok" => Some("+∞"),
+        "Limit −∞, sonlu bir değer yok" => Some("−∞"),
+        "Sıfıra bölme hatası" => {
+            let assignment = split_assignment(source);
+            let rhs = assignment.map_or(source, |(_, rhs)| rhs);
+            let expr = editor().and_then(|tree| {
+                let body = assignment.and_then(|_| definition_body(&tree));
+                scope.editor_expression(body.as_ref().unwrap_or(&tree)).ok()
+            }).or_else(|| {
+                let aliases = scope.numeric.keys().cloned().collect::<Vec<_>>();
+                scope.parse_expr_with_functions(rhs, &aliases).ok()
+            });
+            if let Some(Expr::Div(a, b)) = expr
+                && eval(&a, &scope.numeric) == Ok(0.0)
+                && eval(&b, &scope.numeric) == Ok(0.0)
+            {
+                return Some("0/0");
+            }
+            Some("tanımsız")
+        }
+        "Tanımsız sonuç" | "Gerçel tanım kümesi dışında" | "Tanjant bu açıda tanımsız"
+        | "Sıfır payda" | "Sağ ve sol limitler farklı" | "Limit mevcut değil"
+        | "Tek taraflı limit mevcut değil" | "İntegral aralığında tanımsız değer" => Some("tanımsız"),
+        _ => None,
+    }
+}
+
+fn display_symbols(text: &str) -> MathList {
+    MathList::from_nodes(text.chars().map(Node::char_symbol).collect())
+}
+
+fn matrix_nodes(m: &Matrix) -> MathList {
+    MathList::single(Node::Matrix {
+        kind: MatrixKind::Bracket,
+        rows: m.data.iter().map(|values| values.iter()
+            .map(|v| display_symbols(&format_f64(*v))).collect()).collect(),
+    })
 }
 
 fn format_rational_latex(r: &Rational) -> String {
@@ -171,7 +246,11 @@ const RESERVED_FUNCTION_NAMES: &[&str] = &[
     "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "ln", "log", "log10", "log2",
     "exp", "sqrt", "cbrt", "abs", "floor", "ceil", "round", "sign", "min", "max", "integrate",
     "integral", "diff", "derivative", "det", "inv", "transpose", "trace", "rank", "rref",
-    "eigen", "solve", "lim", "limit",
+    "eigen", "solve", "lim", "limit", "array", "matrix", "norm", "piecewise",
+    "atan2", "hypot", "pow", "clamp", "heaviside", "step", "unit_step", "sgn", "ramp",
+    "rect", "erf", "gamma_ln", "lgamma", "normal_pdf", "normal_cdf", "normal_quantile",
+    "chi2_pdf", "student_t_pdf", "t_pdf", "binomial_pmf", "binomial_cdf", "poisson_pmf",
+    "poisson_cdf", "re", "Re", "im", "Im", "angle", "conj",
 ];
 
 pub fn split_function_assignment(input: &str) -> Option<(&str, Vec<String>, &str)> {
@@ -274,92 +353,95 @@ fn expand_user_functions(
     if funcs.is_empty() || depth > 8 {
         return expr.clone();
     }
-    match expr {
-        Expr::Neg(a) => Expr::Neg(Box::new(expand_user_functions(a, funcs, depth))),
-        Expr::Abs(a) => Expr::Abs(Box::new(expand_user_functions(a, funcs, depth))),
-        Expr::Factorial(a) => Expr::Factorial(Box::new(expand_user_functions(a, funcs, depth))),
-        Expr::Add(a, b) => Expr::Add(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Sub(a, b) => Expr::Sub(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Mul(a, b) => Expr::Mul(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Div(a, b) => Expr::Div(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Pow(a, b) => Expr::Pow(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Equation(a, b) => Expr::Equation(
-            Box::new(expand_user_functions(a, funcs, depth)),
-            Box::new(expand_user_functions(b, funcs, depth)),
-        ),
-        Expr::Call(name, arg) => {
-            let expanded_arg = expand_user_functions(arg, funcs, depth);
-            if let Some((params, body)) = funcs.get(name)
-                && params.len() == 1 {
-                    let sub = substitute(body, &params[0], &expanded_arg);
-                    return expand_user_functions(&sub, funcs, depth + 1);
-                }
-            Expr::Call(name.clone(), Box::new(expanded_arg))
+    // `f(x) = x + k` inside `sum(f(k), k, 1, 3)` refers to the outer `k`, not to the index.
+    let isolated = isolate_bound_index(expr, funcs);
+    let expr = isolated.as_ref().unwrap_or(expr);
+    let expanded = expr.map_children(&mut |child| expand_user_functions(child, funcs, depth));
+    let (name, args) = match &expanded {
+        Expr::Call(name, arg) => (name, std::slice::from_ref(arg.as_ref())),
+        Expr::CallMulti(name, args) => (name, args.as_slice()),
+        _ => return expanded,
+    };
+    match funcs.get(name) {
+        Some((params, body)) if params.len() == args.len() => {
+            let bindings: Vec<_> = params.iter().map(String::as_str).zip(args).collect();
+            expand_user_functions(&substitute_many(body, &bindings), funcs, depth + 1)
         }
-        Expr::CallMulti(name, args) => {
-            let expanded_args: Vec<Expr> = args
-                .iter()
-                .map(|a| expand_user_functions(a, funcs, depth))
-                .collect();
-            if let Some((params, body)) = funcs.get(name)
-                && params.len() == expanded_args.len() {
-                    let mut sub = body.clone();
-                    for (p, a) in params.iter().zip(expanded_args.iter()) {
-                        sub = substitute(&sub, p, a);
-                    }
-                    return expand_user_functions(&sub, funcs, depth + 1);
-                }
-            Expr::CallMulti(name.clone(), expanded_args)
-        }
-        _ => expr.clone(),
+        _ => expanded,
     }
 }
 
-fn collect_called_names(expr: &Expr, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Call(name, a) => {
-            out.insert(name.clone());
-            collect_called_names(a, out);
-        }
-        Expr::CallMulti(name, args) => {
-            out.insert(name.clone());
-            for a in args {
-                collect_called_names(a, out);
+/// `12 m/s` or `5 kg*m` stays a unit after `m = 15 kg`. Only the usual names of mass and
+/// distance, `m` and `s`, give way, and only next to a unit that no variable explains:
+/// `3*m*g` and `2*m` still refer to the variable.
+fn names_literal_unit(expr: &Expr, bound: impl Fn(&str) -> bool) -> bool {
+    fn walk(expr: &Expr, below: bool, out: &mut Vec<(String, bool)>, number: &mut bool) -> bool {
+        match expr {
+            Expr::Num(_) if !below && !*number => {
+                *number = true;
+                true
             }
-        }
-        Expr::Neg(a) | Expr::Abs(a) | Expr::Factorial(a) => collect_called_names(a, out),
-        Expr::Add(a, b)
-        | Expr::Sub(a, b)
-        | Expr::Mul(a, b)
-        | Expr::Div(a, b)
-        | Expr::Pow(a, b)
-        | Expr::Equation(a, b) => {
-            collect_called_names(a, out);
-            collect_called_names(b, out);
-        }
-        Expr::Index(base, idx) => {
-            collect_called_names(base, out);
-            for e in idx {
-                collect_called_names(e, out);
+            Expr::Var(name) => {
+                out.push((name.clone(), below));
+                true
             }
+            Expr::Pow(base, power) => {
+                matches!((base.as_ref(), power.as_ref()), (Expr::Var(_), Expr::Num(_)))
+                    && walk(base, below, out, number)
+            }
+            Expr::Mul(a, b) => walk(a, below, out, number) && walk(b, below, out, number),
+            Expr::Div(a, b) => walk(a, below, out, number) && walk(b, !below, out, number),
+            _ => false,
         }
-        _ => {}
     }
+    let (mut names, mut number) = (Vec::new(), false);
+    walk(expr, false, &mut names, &mut number)
+        && number
+        && names.iter().all(|(name, _)| parse_unit(name).is_ok())
+        && names.iter().any(|(name, _)| bound(name))
+        && names.iter().filter(|(name, _)| bound(name)).all(|(name, _)| name == "m" || name == "s")
+        && names.iter().any(|(name, below)| !bound(name) && (*below || name.chars().count() > 1))
+}
+
+fn isolate_bound_index(
+    expr: &Expr,
+    funcs: &HashMap<String, (Vec<String>, Expr)>,
+) -> Option<Expr> {
+    let (Expr::Sum { var, body, .. } | Expr::Prod { var, body, .. } | Expr::Integral { var, body, .. }) = expr
+    else {
+        return None;
+    };
+    let mut called = BTreeSet::new();
+    collect_called_names(body, &mut called);
+    if called.is_empty() {
+        return None;
+    }
+    let mut outer = BTreeSet::new();
+    for (params, function) in funcs.values() {
+        let mut free = BTreeSet::new();
+        crate::cas::collect_vars(function, &mut free);
+        outer.extend(free.into_iter().filter(|name| !params.contains(name)));
+    }
+    if !outer.contains(var) {
+        return None;
+    }
+    let (fresh, renamed) = crate::calculus::rename_bound(var, body, &outer);
+    let mut out = expr.clone();
+    if let Expr::Sum { var, body, .. } | Expr::Prod { var, body, .. } | Expr::Integral { var, body, .. } = &mut out {
+        *var = fresh;
+        **body = renamed;
+    }
+    Some(out)
+}
+
+fn collect_called_names(expr: &Expr, out: &mut BTreeSet<String>) {
+    if let Expr::Call(name, _) | Expr::CallMulti(name, _) = expr {
+        out.insert(name.clone());
+    }
+    expr.map_children(&mut |child| {
+        collect_called_names(child, out);
+        Expr::Num(0.0)
+    });
 }
 
 enum MatVal {
@@ -486,6 +568,10 @@ fn eval_matrix_expr(expr: &Expr, scope: &Scope) -> Result<MatVal, String> {
             ("rref", MatVal::Mat(m)) => Ok(MatVal::Mat(m.rref().0)),
             ("eigen", MatVal::Mat(m)) => {
                 let eigs = m.eigenvalues()?;
+                if eigs.iter().any(|z| !z.is_real()) {
+                    let list: Vec<String> = eigs.iter().map(ToString::to_string).collect();
+                    return Err(format!("Karmaşık özdeğerler: {}", list.join(", ")));
+                }
                 let col: Vec<Vec<f64>> = eigs.into_iter().map(|c| vec![c.re]).collect();
                 Ok(MatVal::Mat(Matrix::new(col)?))
             }
@@ -637,6 +723,9 @@ impl Scope {
     }
 
     pub fn bind_numeric(&mut self, name: String, value: f64) {
+        if check_variable_binding(&name).is_err() {
+            return;
+        }
         self.failed.remove(&name);
         self.exact.remove(&name);
         self.symbolic.remove(&name);
@@ -650,9 +739,73 @@ impl Scope {
         self.numeric.insert(name, value);
     }
 
+    /// Resolve worksheet aliases and named functions without flattening editor nodes.
+    pub fn editor_expression(&self, root: &MathList) -> Result<Expr, String> {
+        let aliases: Vec<_> = self.numeric.keys().chain(self.symbolic.keys())
+            .chain(self.functions.keys()).cloned().collect();
+        let list = coalesce_known_aliases(root, &aliases);
+        Ok(expand_user_functions(&mathlist_to_expr(&list)?, &self.functions, 0))
+    }
+
     pub fn parse_expr_with_functions(&self, source: &str, aliases: &[String]) -> Result<Expr, String> {
         let ast = expression_for_evaluation_with_functions(source, aliases, &self.functions)?;
         Ok(expand_user_functions(&ast, &self.functions, 0))
+    }
+
+    fn is_bound(&self, name: &str) -> bool {
+        self.numeric.contains_key(name)
+            || self.symbolic.contains_key(name)
+            || self.quantities.contains_key(name)
+            || self.complex_vars.contains_key(name)
+            || self.matrices.contains_key(name)
+            || self.failed.contains(name)
+    }
+
+    /// Take over a value computed by the worksheet engine.
+    pub(crate) fn bind_value(&mut self, name: &str, value: &crate::worksheet::WorksheetValue) {
+        use crate::worksheet::WorksheetValue;
+        self.forget(name);
+        match value {
+            WorksheetValue::Quantity(q) if q.dimension.is_dimensionless() => {
+                self.bind_numeric(name.into(), q.si_value);
+            }
+            WorksheetValue::Quantity(q) => {
+                self.quantities.insert(name.into(), q.clone());
+            }
+            WorksheetValue::Complex(z) => {
+                self.complex_vars.insert(name.into(), *z);
+            }
+            WorksheetValue::Matrix(m) => {
+                self.matrices.insert(name.into(), m.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// The value of a name in the worksheet engine's terms.
+    pub(crate) fn value_of(&self, name: &str) -> Option<crate::worksheet::WorksheetValue> {
+        use crate::worksheet::WorksheetValue;
+        if let Some(q) = self.quantities.get(name) {
+            return Some(WorksheetValue::Quantity(q.clone()));
+        }
+        if let Some(&v) = self.numeric.get(name) {
+            return Some(WorksheetValue::Quantity(Quantity::dimensionless(v)));
+        }
+        if let Some(&z) = self.complex_vars.get(name) {
+            return Some(WorksheetValue::Complex(z));
+        }
+        if let Some(m) = self.matrices.get(name) {
+            return Some(WorksheetValue::Matrix(m.clone()));
+        }
+        self.symbolic.get(name).map(|expr| WorksheetValue::Symbolic {
+            text: to_unicode_plain(&expr_to_mathlist(expr)),
+        })
+    }
+
+    pub(crate) fn forget(&mut self, name: &str) {
+        self.clear_non_symbolic(name);
+        self.failed.remove(name);
+        self.definitions.remove(name);
     }
 
     fn clear_non_symbolic(&mut self, name: &str) {
@@ -675,6 +828,48 @@ impl Scope {
         row: usize,
         source: &str,
     ) -> (String, String, String, String, bool) {
+        self.evaluate_inner(row, source, None, None)
+    }
+
+    /// Compute the right hand side as editor nodes, without a TeX export pass.
+    pub fn evaluate_native(&mut self, row: usize, source: &str) -> (String, MathList, String, bool) {
+        self.evaluate_editor(row, source, None)
+    }
+
+    /// Prefer the live editor tree. Source is retained for worksheet directives
+    /// (definition names, unit conversions and named calculus calls).
+    /// Replace calls of the functions defined so far by their bodies.
+    pub fn expand_functions(&self, expr: &Expr) -> Expr {
+        expand_user_functions(expr, &self.functions, 0)
+    }
+
+    pub fn evaluate_editor(&mut self, row: usize, source: &str, editor: Option<&MathList>)
+        -> (String, MathList, String, bool)
+    {
+        let mut nodes = MathList::new();
+        let (_, value, _, error, assignment) = self.evaluate_inner(row, source, editor, Some(&mut nodes));
+        if !error.is_empty() {
+            nodes = MathList::new();
+        } else if nodes.is_empty() {
+            let rhs = value.split_once(" = ").map_or(value.as_str(), |(_, rhs)| rhs);
+            nodes = display_symbols(rhs);
+        }
+        (value, nodes, error, assignment)
+    }
+
+    fn evaluate_inner(&mut self, row: usize, source: &str, editor: Option<&MathList>, mut native: Option<&mut MathList>)
+        -> (String, String, String, String, bool)
+    {
+        let export = native.is_none();
+        let source_to_latex = |s: &str| if export { source_to_latex(s) } else { String::new() };
+        let mut notation = |list: &MathList| {
+            if let Some(out) = native.as_deref_mut() {
+                out.clone_from(list);
+                String::new()
+            } else {
+                to_latex(list)
+            }
+        };
         self.approximate = None;
         self.dependencies.insert(row, Vec::new());
         let source = source.trim();
@@ -684,6 +879,11 @@ impl Scope {
 
         // 1. User-defined function: e.g. `f(x) := x^2 + 1` or `g(x, y) = a*x + y`
         if let Some((fn_name, params, rhs)) = split_function_assignment(source) {
+            for name in std::iter::once(fn_name).chain(params.iter().map(String::as_str)) {
+                if let Err(error) = check_variable_binding(name) {
+                    return (source_to_latex(source), String::new(), String::new(), error, true);
+                }
+            }
             let mut aliases: Vec<String> = self
                 .numeric
                 .keys()
@@ -693,7 +893,11 @@ impl Scope {
                 .cloned()
                 .collect();
             aliases.extend(params.iter().cloned());
-            let parsed = expression_for_evaluation_with_functions(rhs, &aliases, &self.functions);
+            let parsed = if let Some(body) = editor.and_then(definition_body) {
+                mathlist_to_expr(&coalesce_known_aliases(&body, &aliases))
+            } else {
+                expression_for_evaluation_with_functions(rhs, &aliases, &self.functions)
+            };
             let latex_rhs = source_to_latex(rhs);
             let lhs_raw = format!("{}({})", fn_name, params.join(", "));
             let lhs_ltx = source_to_latex(&lhs_raw);
@@ -742,7 +946,7 @@ impl Scope {
                     self.definitions.insert(fn_name.into(), row);
                     self.functions.insert(fn_name.into(), (params.clone(), simplified));
                     let body_txt = to_unicode_plain(&ml);
-                    let body_ltx = to_latex(&ml);
+                    let body_ltx = notation(&ml);
                     return (
                         full_ltx,
                         format!("{fn_name}({}) = {body_txt}", params.join(", ")),
@@ -761,6 +965,11 @@ impl Scope {
         }
 
         let assignment = split_assignment(source);
+        if let Some((name, _)) = assignment
+            && let Err(error) = check_variable_binding(name)
+        {
+            return (source_to_latex(source), String::new(), String::new(), error, true);
+        }
         let rhs_full = assignment.map_or(source, |(_, rhs)| rhs);
         let unit_conv = split_unit_conversion(rhs_full);
         let rhs = unit_conv.map_or(rhs_full, |(expr_part, _)| expr_part);
@@ -778,7 +987,11 @@ impl Scope {
             .collect();
 
         // 2. Direct matrix literal (e.g. `A = [[1, 2], [3, 4]]` or `\begin{pmatrix}...\end{pmatrix}`)
-        let rhs_list = coalesce_known_aliases(&parse_auto(rhs), &aliases);
+        let live = editor.filter(|_| unit_conv.is_none()).and_then(|root| {
+            if assignment.is_none() { return Some(root.clone()); }
+            definition_body(root)
+        });
+        let rhs_list = coalesce_known_aliases(&live.unwrap_or_else(|| parse_auto(rhs)), &aliases);
         if let Some(mat_res) = eval_matrix_mathlist(&rhs_list, self) {
             if let Some((name, _)) = assignment {
                 self.definitions.insert(name.into(), row);
@@ -792,7 +1005,7 @@ impl Scope {
                         (
                             full_ltx,
                             format!("{name} = {}", format_matrix_compact(&m)),
-                            format!("{lhs} = {}", m.to_latex()),
+                            format!("{lhs} = {}", if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }),
                             String::new(),
                             true,
                         )
@@ -810,7 +1023,7 @@ impl Scope {
                 };
             } else {
                 return match mat_res {
-                    Ok(MatVal::Mat(m)) => (latex, format_matrix_compact(&m), m.to_latex(), String::new(), false),
+                    Ok(MatVal::Mat(m)) => (latex, format_matrix_compact(&m), if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }, String::new(), false),
                     Ok(MatVal::Scalar(v)) => {
                         let txt = format_f64(v);
                         (latex, txt.clone(), txt, String::new(), false)
@@ -820,7 +1033,12 @@ impl Scope {
             }
         }
 
-        let parsed = expression_for_evaluation_with_functions(rhs, &aliases, &self.functions);
+        let parsed = if matches!(rhs.split_once('(').map(|(name,_)|name.trim()),
+            Some("integrate" | "integral" | "diff" | "derivative")) {
+            expression_for_evaluation_with_functions(rhs, &aliases, &self.functions)
+        } else {
+            mathlist_to_expr(&rhs_list)
+        };
         enum EvalOutcome {
             Scalar(String, String),
             Matrix(Matrix),
@@ -833,6 +1051,15 @@ impl Scope {
             ast = expand_user_functions(&ast, &self.functions, 0);
             let mut vars = BTreeSet::new();
             crate::cas::collect_vars(&ast, &mut vars);
+            if names_literal_unit(&ast, |name| self.is_bound(name))
+                && let Ok(q) = eval_quantity(&ast, &HashMap::new())
+            {
+                let Some((_, target)) = unit_conv else {
+                    return Ok(EvalOutcome::Quantity(q, None));
+                };
+                let converted = Quantity::with_unit(q.convert_to(target)?, target)?;
+                return Ok(EvalOutcome::Quantity(converted, Some(target.to_string())));
+            }
             let mut called = BTreeSet::new();
             collect_called_names(&ast, &mut called);
             let mut edges: Vec<usize> = vars
@@ -905,7 +1132,21 @@ impl Scope {
                 if r.den != 1 {
                     self.approximate = Some(r.to_f64());
                 }
-                return Ok(EvalOutcome::Scalar(format_rational(&r), format_rational_latex(&r)));
+                let display = if export {
+                    format_rational_latex(&r)
+                } else if r.den == 1 {
+                    String::new()
+                } else {
+                    let mut list = MathList::new();
+                    if r.num < 0 { list.push(Node::char_symbol('-')); }
+                    list.push(Node::Fraction {
+                        num: display_symbols(&r.num.unsigned_abs().to_string()),
+                        den: display_symbols(&r.den.to_string()),
+                        kind: crate::ast::FractionKind::Standard,
+                    });
+                    notation(&list)
+                };
+                return Ok(EvalOutcome::Scalar(format_rational(&r), display));
             }
 
             match eval(&ast, &self.numeric) {
@@ -917,9 +1158,18 @@ impl Scope {
                 Err(error) => {
                     // Try unit expression automatically (e.g. `5 kg * 9.8 m/s^2`)
                     let qenv = build_qty_env();
+                    // An angle such as `sin(30 deg)` ends dimensionless; `eval` failed on it only
+                    // because `deg` is no variable. Other failures keep their own message.
+                    let names_unit = error.starts_with("Tanımsız değişken");
                     if let Ok(q) = eval_quantity(&ast, &qenv)
-                        && (!q.dimension.is_dimensionless() || q.display_unit.is_some()) {
+                        && q.si_value.is_finite()
+                        && (names_unit || !q.dimension.is_dimensionless() || q.display_unit.is_some()) {
                             return Ok(EvalOutcome::Quantity(q, None));
+                        }
+                    if let Err(reason) = eval_quantity(&ast, &qenv)
+                        && reason.contains("ıcaklık nokta")
+                        && ["degC", "degF", "°"].iter().any(|unit| rhs.contains(unit)) {
+                            return Err(reason);
                         }
                     // Try complex fallback (e.g. `sqrt(-4)`)
                     if let Ok(c) = eval_complex(&ast, &build_complex_env())
@@ -942,10 +1192,46 @@ impl Scope {
                     Ok(EvalOutcome::Symbolic(
                         simplified,
                         to_unicode_plain(&ml),
-                        to_latex(&ml),
+                        notation(&ml),
                     ))
                 }
             }
+        });
+
+        // Matrix algebra beyond the scalar expression tree (`A^T`, `\operatorname{jordan}(A)`, …).
+        let result = result.or_else(|error| {
+            if error.starts_with("Hatalı tanım") {
+                return Err(error);
+            }
+            let defs: HashMap<String, MathList> =
+                self.matrices.iter().map(|(k, m)| (k.clone(), matrix_nodes(m))).collect();
+            let list = crate::matrix_expr::substitute_symbols(&rhs_list, &defs);
+            if !crate::matrix_expr::contains_matrix_anywhere(&list) {
+                return Err(error);
+            }
+            use crate::matrix_expr::MatValue;
+            let value = crate::matrix_expr::evaluate_matrix_expr(&list, &self.numeric)?;
+            let number = |e: &Expr| eval(e, &HashMap::new()).ok().filter(|v| v.is_finite());
+            match &value {
+                MatValue::Scalar(e) if number(e).is_some() => {
+                    let txt = format_f64(number(e).unwrap_or_default());
+                    return Ok(EvalOutcome::Scalar(txt.clone(), txt));
+                }
+                MatValue::Matrix(rows) => {
+                    let data: Option<Vec<Vec<f64>>> = rows.iter().map(|r| r.iter().map(number).collect()).collect();
+                    if let Some(data) = data {
+                        return Ok(EvalOutcome::Matrix(Matrix::new(data)?));
+                    }
+                }
+                _ => {}
+            }
+            if assignment.is_some() {
+                return Err("Yalnızca sayısal matrisler ve sayılar adlandırılabilir".into());
+            }
+            let latex = value.to_latex();
+            let shown = parse_auto(&latex);
+            let text = if export { latex } else { notation(&shown) };
+            Ok(EvalOutcome::Symbolic(Expr::Num(0.0), to_unicode_plain(&shown), text))
         });
 
         if let Some((name, _)) = assignment {
@@ -975,7 +1261,7 @@ impl Scope {
                     (
                         latex,
                         format!("{name} = {}", format_matrix_compact(&m)),
-                        format!("{lhs} = {}", m.to_latex()),
+                        format!("{lhs} = {}", if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }),
                         String::new(),
                         true,
                     )
@@ -993,7 +1279,7 @@ impl Scope {
                 Ok(EvalOutcome::Complex(c)) => {
                     self.clear_non_symbolic(name);
                     self.complex_vars.insert(name.into(), c);
-                    let txt = c.format_latex();
+                    let txt = c.format_cartesian();
                     (latex, format!("{name} = {txt}"), format!("{lhs} = {txt}"), String::new(), true)
                 }
                 Ok(EvalOutcome::Symbolic(simplified, plain, ltx)) => {
@@ -1016,7 +1302,7 @@ impl Scope {
         } else {
             match result {
                 Ok(EvalOutcome::Scalar(v, l)) => (latex, v, l, String::new(), false),
-                Ok(EvalOutcome::Matrix(m)) => (latex, format_matrix_compact(&m), m.to_latex(), String::new(), false),
+                Ok(EvalOutcome::Matrix(m)) => (latex, format_matrix_compact(&m), if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }, String::new(), false),
                 Ok(EvalOutcome::Quantity(q, target)) => {
                     let pretty = if let Some(u) = target {
                         format!("{} {}", format_f64(q.convert_to(&u).unwrap_or(q.si_value)), u)
@@ -1026,7 +1312,7 @@ impl Scope {
                     (latex, pretty.clone(), pretty, String::new(), false)
                 }
                 Ok(EvalOutcome::Complex(c)) => {
-                    let txt = c.format_latex();
+                    let txt = c.format_cartesian();
                     (latex, txt.clone(), txt, String::new(), false)
                 }
                 Ok(EvalOutcome::Symbolic(_, plain, ltx)) => (latex, plain, ltx, String::new(), false),
@@ -1039,6 +1325,67 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reserved_bindings_do_not_shadow_math() {
+        let mut scope = Scope::default();
+        for name in ["e", "pi", "π", "i", "j", "tau", "τ", "inf", "infty", "partial",
+                     "nabla", "sum", "prod", "int", "div", "sin", "sqrt", "log", "diff",
+                     "det", "norm", "atan2", "conj", "erf", "limit"] {
+            let source = format!("{name} = 7");
+            assert!(!scope.evaluate(&source).3.is_empty(), "{name}");
+            scope.bind_numeric(name.into(), 7.0);
+            assert!(!scope.numeric.contains_key(name));
+            let mut sheet = crate::worksheet::MathWorksheet::new("Test");
+            sheet.add_row("", source, None);
+            assert!(sheet.rows[0].defined_name.is_none(), "{name}");
+        }
+        for source in ["f(pi)=pi+1", "g(i)=i", "pi(x)=x"] {
+            assert!(!scope.evaluate(source).3.is_empty(), "{source}");
+        }
+        for name in ["∑", "∫", "∂", "∞", "√", "∇", "×", r"\pi", r"\sin"] {
+            assert!(check_variable_binding(name).is_err(), "{name}");
+        }
+        for name in ["D", "E", "I", "J", "dx", "speed", "sinus", "θ", "σ", "i0", "pi2"] {
+            assert!(check_variable_binding(name).is_ok(), "{name}");
+        }
+        assert!(scope.evaluate("sin(0)").3.is_empty());
+    }
+
+    #[test]
+    fn differential_binding_is_reserved() {
+        let mut scope = Scope::default();
+        for source in ["d=2", "d := 3", "d ≔ 4"] {
+            assert!(scope.evaluate(source).3.contains("türev"));
+        }
+        assert!(!scope.numeric.contains_key("d"));
+        for source in ["D=2", "distance=3", "θ=4"] {
+            assert!(scope.evaluate(source).3.is_empty());
+        }
+        assert_eq!(scope.evaluate("θ+1").1, "5");
+        let mut sheet = crate::worksheet::MathWorksheet::new("Test");
+        sheet.add_row("", "d = 2 m", None);
+        assert!(sheet.rows[0].defined_name.is_none());
+        assert!(sheet.rows[0].display_result.contains("türev"));
+    }
+
+    #[test]
+    fn native_editor_results_are_structured_and_isolated() {
+        let mut scope = Scope::default();
+        let live = parse_auto("a=1/3");
+        let (value, nodes, error, assignment) = scope.evaluate_editor(0, "a=0", Some(&live));
+        assert!(assignment && error.is_empty());
+        assert_eq!(value, "a = 1/3");
+        assert!(matches!(nodes.nodes.as_slice(), [Node::Fraction { .. }]));
+        let (_, nodes, error, _) = scope.evaluate_native(1, "x^2/2");
+        assert!(error.is_empty());
+        // Simplification normalizes x²/2 to (1/2) · x².
+        assert!(matches!(nodes.nodes.as_slice(), [
+            Node::Fraction { .. }, Node::Symbol { display, .. }, Node::Script { sup: Some(_), .. }
+        ] if display == "·"), "{nodes:?}");
+        let (_, nodes, error, _) = scope.evaluate_native(2, "1/0");
+        assert!(!error.is_empty() && nodes.is_empty());
+    }
+
     #[test]
     fn dependency_errors_follow_redefinitions() {
         let mut s = Scope::default();

@@ -77,3 +77,32 @@ fn certify_exact_value_end_to_end() {
     let rejected = verify_lean4_code(&false_claim);
     assert!(rejected.available && !rejected.verified);
 }
+
+/// Lean exits with status 0 for all of these, yet none proves its claim.
+#[test]
+fn accepted_code_without_a_proof_never_verifies() {
+    let sources = [
+        "",
+        "def x := 1\n",
+        "axiom cheat : False\ntheorem t : 1 = 2 := cheat.elim\n",
+        "set_option warn.sorry false\ntheorem t : 1 = 2 := by sorry\n",
+    ];
+    std::thread::scope(|scope| {
+        for source in sources {
+            scope.spawn(move || {
+                let result = verify_lean4_code(source);
+                assert!(!result.verified, "{source}\n{}", result.raw_output);
+                assert!(!result.messages.is_empty(), "no reason given: {source}");
+            });
+        }
+    });
+}
+
+#[test]
+fn finished_proofs_verify_without_mathlib() {
+    let source = "namespace A\ntheorem em' (p : Prop) : p ∨ ¬p := Classical.em p\nend A\ntheorem t : 1 + 1 = 2 := rfl";
+    let result = verify_lean4_code(source);
+    assert!(!result.available || result.verified, "{:?}", result.messages);
+    // The audit's own queries stay out of the report.
+    assert!(!result.raw_output.contains("axioms"), "{}", result.raw_output);
+}

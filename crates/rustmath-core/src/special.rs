@@ -1756,6 +1756,15 @@ pub fn elliptic_e(m: f64) -> Result<f64, String> {
 
 /// Polylogarithm `Li_s(x) = sum_{k>=1} x^k / k^s` for real `s` and `|x| <= 1`.
 pub fn polylog(s: f64, x: f64) -> Result<f64, String> {
+    if s == 1.0 && x < 1.0 {
+        return Ok(-(-x).ln_1p());
+    }
+    if x < -1.0 && x.is_finite() && (s == 2.0 || s == 3.0) {
+        // Inversion: Li_s(x) in terms of Li_s(1/x)
+        let (inner, l) = (polylog(s, 1.0 / x)?, (-x).ln());
+        let pi2_6 = std::f64::consts::PI * std::f64::consts::PI / 6.0;
+        return Ok(if s == 2.0 { -pi2_6 - l * l / 2.0 - inner } else { inner - pi2_6 * l - l * l * l / 6.0 });
+    }
     if !s.is_finite() || !x.is_finite() || x.abs() > 1.0 {
         return Err(DOMAIN_ERR.into());
     }

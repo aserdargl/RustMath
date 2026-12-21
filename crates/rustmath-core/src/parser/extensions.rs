@@ -151,8 +151,10 @@ pub(super) fn parse_si_unit(raw: &str) -> MathList {
 }
 
 /// Expand user-defined LaTeX macros (`\newcommand`, `\renewcommand`, `\def`, `\DeclareMathOperator`)
-/// before parsing into the AST. Bounded to 8 expansion passes to guarantee termination.
+/// before parsing into the AST. Bounded to 8 expansion passes and `MAX_EXPANDED_LEN` bytes;
+/// macros that would grow past that stay unexpanded.
 pub fn expand_latex_macros(input: &str) -> String {
+    const MAX_EXPANDED_LEN: usize = 1 << 20;
     let mut macros: Vec<(String, usize, String)> = Vec::new();
     let mut body = String::with_capacity(input.len());
     let chars: Vec<char> = input.chars().collect();
@@ -198,9 +200,9 @@ pub fn expand_latex_macros(input: &str) -> String {
     };
 
     while i < chars.len() {
-        let rest: String = chars[i..].iter().collect();
-        if rest.starts_with("\\newcommand") || rest.starts_with("\\renewcommand") {
-            let prefix_len = if rest.starts_with("\\renewcommand") { 13 } else { 11 };
+        let starts_with = |s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+        if starts_with("\\newcommand") || starts_with("\\renewcommand") {
+            let prefix_len = if starts_with("\\renewcommand") { 13 } else { 11 };
             i += prefix_len;
             if i < chars.len() && chars[i] == '*' {
                 i += 1;
@@ -228,11 +230,8 @@ pub fn expand_latex_macros(input: &str) -> String {
             }
             continue;
         }
-        if rest.starts_with("\\def")
-            && !rest
-                .chars()
-                .nth(4)
-                .is_some_and(|c| c.is_ascii_alphabetic())
+        if starts_with("\\def")
+            && !chars.get(i + 4).is_some_and(|c| c.is_ascii_alphabetic())
         {
             i += 4;
             let name = read_braced(&chars, &mut i).trim().to_string();
@@ -242,7 +241,7 @@ pub fn expand_latex_macros(input: &str) -> String {
             }
             continue;
         }
-        if rest.starts_with("\\DeclareMathOperator") {
+        if starts_with("\\DeclareMathOperator") {
             i += 20;
             if i < chars.len() && chars[i] == '*' {
                 i += 1;
@@ -285,7 +284,15 @@ pub fn expand_latex_macros(input: &str) -> String {
                     let mut expanded = template.clone();
                     for a in 1..=*argc {
                         let arg_val = read_braced(&cvec, &mut idx);
-                        expanded = expanded.replace(&format!("#{}", a), &arg_val);
+                        let slot = format!("#{}", a);
+                        let growth = expanded.matches(&slot).count().saturating_mul(arg_val.len());
+                        if expanded.len().saturating_add(growth) > MAX_EXPANDED_LEN {
+                            return current;
+                        }
+                        expanded = expanded.replace(&slot, &arg_val);
+                    }
+                    if out.len() + expanded.len() > MAX_EXPANDED_LEN.max(current.len()) {
+                        return current;
                     }
                     out.push_str(&expanded);
                     changed = true;

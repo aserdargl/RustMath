@@ -892,6 +892,9 @@ pub fn solve_system(equations: &[Expr]) -> Result<String, String> {
     {
         return solve_linear(polys, &vars);
     }
+    if let Some(text) = polys.as_deref().and_then(|p| solve_polynomial_system(p, &vars)) {
+        return Ok(text);
+    }
     if polys.is_some() {
         let names: Vec<&str> = vars.iter().map(String::as_str).collect();
         if let Ok(sols) = crate::groebner::solve_poly_system(&zeroed, &names)
@@ -924,6 +927,88 @@ pub fn solve_system(equations: &[Expr]) -> Result<String, String> {
         }
     }
     solve_newton(&zeroed, &vars)
+}
+
+/// Every solution over ℂ of a polynomial system with finitely many solutions: each unknown has
+/// an elimination polynomial over ℚ (lexicographic Gröbner basis with that unknown last), its
+/// roots are written in closed form where possible, and the combinations that satisfy all
+/// equations are kept. Real solutions come first. `None` when there are infinitely many
+/// solutions or the search would be too large.
+fn solve_polynomial_system(polys: &[crate::poly::MultiPoly], vars: &[String]) -> Option<String> {
+    use crate::complex::Complex;
+    type Root = (String, Complex);
+    let mut choices: Vec<Vec<Root>> = Vec::new();
+    for v in vars {
+        let mut order: Vec<String> = vars.iter().filter(|w| *w != v).cloned().collect();
+        order.push(v.clone());
+        let basis = crate::groebner::groebner_basis(polys, &order)?;
+        if basis.iter().any(|g| g.terms.len() == 1 && g.terms.keys().all(|m| m.values().all(|&e| e == 0))) {
+            return Some("\\emptyset\\;\\text{(tutarsız sistem)}".into());
+        }
+        let eliminated = basis.iter().find(|g| g.terms.keys().all(|m| m.iter().all(|(w, &e)| w == v || e == 0)))?;
+        let mut coeffs = Vec::new();
+        for (m, c) in &eliminated.terms {
+            let d = m.get(v).copied().unwrap_or(0) as usize;
+            if coeffs.len() <= d {
+                coeffs.resize(d + 1, Rational::from_int(0));
+            }
+            coeffs[d] = *c;
+        }
+        let poly = UniPoly::from_coeffs(coeffs);
+        let mut roots: Vec<Root> = Vec::new();
+        for (f, _) in &crate::algebra::factor_poly(&poly)?.factors {
+            match crate::algebra::polynomial_roots_exact(f) {
+                Some(rs) => roots.extend(rs.into_iter().map(|(l, (re, im))| (l, Complex::new(re, im)))),
+                None => {
+                    let c: Vec<f64> = f.coeffs.iter().map(|c| c.to_f64()).collect();
+                    roots.extend(crate::complex::polynomial_roots_complex(&c).into_iter().map(|z| (z.to_string(), z)));
+                }
+            }
+        }
+        choices.push(roots);
+    }
+    if choices.iter().map(Vec::len).try_fold(1usize, |a, n| a.checked_mul(n)).is_none_or(|n| n > 20_000) {
+        return None;
+    }
+    let mut partial: Vec<Vec<&Root>> = vec![Vec::new()];
+    for roots in &choices {
+        partial = partial.into_iter().flat_map(|p| roots.iter().map(move |r| [p.clone(), vec![r]].concat())).collect();
+    }
+    let satisfies = |sol: &[&Root]| {
+        polys.iter().all(|p| {
+            let (mut sum, mut size) = (Complex::from_real(0.0), 1.0);
+            for (m, c) in &p.terms {
+                let mut t = Complex::from_real(c.to_f64());
+                for (w, &e) in m {
+                    let Some(j) = vars.iter().position(|x| x == w) else { return false };
+                    for _ in 0..e {
+                        t = t * sol[j].1;
+                    }
+                }
+                size += t.abs();
+                sum = sum + t;
+            }
+            sum.abs() <= 1e-9 * size
+        })
+    };
+    let mut found: Vec<Vec<&Root>> = partial.into_iter().filter(|s| satisfies(s)).collect();
+    if found.is_empty() {
+        return None;
+    }
+    let real = |s: &[&Root]| s.iter().all(|r| r.1.im == 0.0);
+    found.sort_by(|a, b| {
+        real(b).cmp(&real(a)).then_with(|| {
+            a.iter().zip(b).map(|(p, q)| p.1.re.total_cmp(&q.1.re).then(q.1.im.total_cmp(&p.1.im))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    let rows: Vec<String> = found
+        .iter()
+        .map(|s| {
+            let vals: Vec<&str> = s.iter().map(|r| r.0.as_str()).collect();
+            format!("\\left({}\\right) = \\left({}\\right)", vars.join(", "), vals.join(", "))
+        })
+        .collect();
+    Some(rows.join(",\\quad "))
 }
 
 fn solve_linear(polys: &[crate::poly::MultiPoly], vars: &[String]) -> Result<String, String> {
@@ -1117,7 +1202,7 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
         let mut bps = Vec::new();
         abs_breakpoints(&f, var, &mut bps);
         if bps.is_empty() {
-            return Err("Bu eşitsizlik türü desteklenmiyor".into());
+            return general_chart(&f, op, var);
         }
         critical.extend(bps.iter().cloned());
         for x in crate::cas::find_roots(&f, var, &HashMap::new()) {
@@ -1128,13 +1213,18 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
     critical.sort_by(|a, b| a.v.total_cmp(&b.v));
     critical.dedup_by(|a, b| (a.v - b.v).abs() < 1e-10);
     let holds = |x: f64| -> bool {
-        at(&f, var, x).is_some_and(|v| match op {
-            CmpOp::Lt => v < 0.0,
-            CmpOp::Le => v <= 1e-12,
-            CmpOp::Gt => v > 0.0,
-            CmpOp::Ge => v >= -1e-12,
-            CmpOp::Eq => v.abs() <= 1e-12,
-            CmpOp::Ne => v.abs() > 1e-12,
+        at(&f, var, x).is_some_and(|v| {
+            if v.abs() < 1e-10 {
+                return matches!(op, CmpOp::Le | CmpOp::Ge | CmpOp::Eq);
+            }
+            match op {
+                CmpOp::Lt => v < 0.0,
+                CmpOp::Le => v <= 0.0,
+                CmpOp::Gt => v > 0.0,
+                CmpOp::Ge => v >= 0.0,
+                CmpOp::Eq => false,
+                CmpOp::Ne => true,
+            }
         })
     };
     // Sample each open interval and each critical point.
@@ -1208,4 +1298,361 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
         parts.push(format!("\\left\\{{ {} \\right\\}}", points.join(",\\; ")));
     }
     Ok(if parts.is_empty() { format!("{var} \\in \\emptyset") } else { format!("{var} \\in {}", parts.join(" \\cup ")) })
+}
+
+// ============================================================================
+// General inequalities: numeric sign scan + exact endpoints
+// ============================================================================
+
+const TRIG: [&str; 6] = ["sin", "cos", "tan", "cot", "sec", "csc"];
+
+/// Slope of a linear argument `a·x + b` (rational `a`), checked numerically.
+fn linear_slope(u: &Expr, var: &str) -> Option<Rational> {
+    let (u0, u1) = (at(u, var, 0.0)?, at(u, var, 1.0)?);
+    let a = u1 - u0;
+    for x in [-2.3, 0.7, 3.9] {
+        if (at(u, var, x)? - (u0 + a * x)).abs() > 1e-9 * (1.0 + u0.abs() + a.abs() * 4.0) {
+            return None;
+        }
+    }
+    snap(a, 24).filter(|r| r.num != 0)
+}
+
+/// Angular frequencies of every occurrence of `var`, when it appears only inside trig functions of
+/// linear arguments (period `2π/f`; `tan`/`cot` count twice).
+fn periodic_freqs(e: &Expr, var: &str, out: &mut Vec<Rational>) -> bool {
+    match e {
+        Expr::Var(v) => v != var,
+        Expr::Num(_) | Expr::ExactInt(_) => true,
+        Expr::Call(f, u) if TRIG.contains(&f.as_str()) => {
+            if !contains(u, var) {
+                return true;
+            }
+            let Some(a) = linear_slope(u, var) else { return false };
+            let a = Rational { num: a.num.abs(), den: a.den };
+            out.push(if matches!(f.as_str(), "tan" | "cot") { (Rational::from_int(2) * a).unwrap_or(a) } else { a });
+            true
+        }
+        Expr::Neg(a) | Expr::Abs(a) | Expr::Call(_, a) => periodic_freqs(a, var, out),
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) | Expr::Pow(a, b) => {
+            periodic_freqs(a, var, out) && periodic_freqs(b, var, out)
+        }
+        other => !contains(other, var),
+    }
+}
+
+/// Exact roots listed in a solver result (`x_1 = …, x_2 = …`, `x \in \{…\}`).
+fn parse_root_list(latex: &str) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    let cleaned = latex.replace("\\left\\{", "").replace("\\right\\}", "");
+    for piece in cleaned.split(",\\quad ").flat_map(|p| p.split(",\\; ")) {
+        // Approximate-only roots (`x \approx …`) are not exact endpoints.
+        let Some((_, rhs)) = piece.rsplit_once("= ") else { continue };
+        let rhs = rhs.split("\\approx").next().unwrap_or(rhs).trim();
+        if rhs.is_empty() || rhs.contains("\\mathbb") || rhs.contains("\\in ") || rhs.contains("\\emptyset") {
+            continue;
+        }
+        if let Ok(e) = crate::mathlist_to_expr(&crate::parse_auto(rhs))
+            && let Ok(v) = eval(&e, &HashMap::new())
+            && v.is_finite()
+        {
+            out.push((v, rhs.to_string()));
+        }
+    }
+    out
+}
+
+/// Zero-sets that bound the domain: arguments of logs and roots, denominators.
+fn domain_args(e: &Expr, var: &str, out: &mut Vec<Expr>) {
+    match e {
+        Expr::Call(f, u) => {
+            if matches!(f.as_str(), "ln" | "log" | "sqrt" | "log2" | "log10") && contains(u, var) {
+                out.push((**u).clone());
+            }
+            domain_args(u, var, out);
+        }
+        Expr::Div(a, b) => {
+            if contains(b, var) {
+                out.push((**b).clone());
+            }
+            domain_args(a, var, out);
+            domain_args(b, var, out);
+        }
+        Expr::Pow(a, b) => {
+            if let Some(k) = at(b, var, 0.0)
+                && !contains(b, var)
+                && k.fract() != 0.0
+                && contains(a, var)
+            {
+                out.push((**a).clone());
+            }
+            domain_args(a, var, out);
+            domain_args(b, var, out);
+        }
+        Expr::Neg(a) | Expr::Abs(a) => domain_args(a, var, out),
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) => {
+            domain_args(a, var, out);
+            domain_args(b, var, out);
+        }
+        _ => {}
+    }
+}
+
+fn exact_roots_of(g: &Expr, var: &str) -> Vec<(f64, String)> {
+    let eq = Expr::Equation(Box::new(g.clone()), Box::new(Expr::Num(0.0)));
+    crate::steps::solve_equation_families(&eq, var).map(|s| parse_root_list(&s.result_latex)).unwrap_or_default()
+}
+
+/// Sign-change and domain boundaries of `f` sampled on `xs`.
+fn scan_boundaries(f: &Expr, var: &str, xs: &[f64]) -> Vec<f64> {
+    let state = |x: f64| -> i8 {
+        match eval(f, &HashMap::from([(var.to_string(), x)])).ok().filter(|v| !v.is_nan()) {
+            None => 2,
+            Some(v) if v.abs() < 1e-13 => 0,
+            Some(v) if v > 0.0 => 1,
+            Some(_) => -1,
+        }
+    };
+    let mut out = Vec::new();
+    let mut prev = (xs[0], state(xs[0]));
+    if prev.1 == 0 {
+        out.push(prev.0);
+    }
+    for &x in &xs[1..] {
+        let s = state(x);
+        if s == 0 {
+            out.push(x);
+        } else if s != prev.1 && prev.1 != 0 {
+            let (mut lo, mut hi) = (prev.0, x);
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                if state(mid) == prev.1 { lo = mid } else { hi = mid }
+            }
+            out.push(0.5 * (lo + hi));
+        }
+        prev = (x, s);
+    }
+    out
+}
+
+fn latex_of_point(v: f64, exact: &[(f64, String)], periodic: bool) -> String {
+    if let Some((_, l)) = exact.iter().find(|(e, _)| (e - v).abs() < 1e-7 * (1.0 + v.abs())) {
+        return l.clone();
+    }
+    if periodic && let Some(r) = snap(v / PI, 24) {
+        return pi_latex(&r);
+    }
+    if let Some(r) = snap(v, 1000) {
+        return rat_latex(&r);
+    }
+    crate::complex::format_real_precise((v * 1e10).round() / 1e10)
+}
+
+type Piece = (f64, String, bool, f64, String, bool);
+
+/// Intervals of `[lo, hi]` (infinite ends allowed) where `holds`, split at `critical`.
+fn assemble(critical: &[Value], lo: (f64, String), hi: (f64, String), holds: &dyn Fn(f64) -> bool, inside: &dyn Fn(f64) -> bool) -> (Vec<Piece>, Vec<Value>) {
+    let bounds: Vec<(f64, String)> = std::iter::once(lo).chain(critical.iter().map(|c| (c.v, c.latex.clone()))).chain(std::iter::once(hi)).collect();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for w in bounds.windows(2) {
+        let (a, b) = (w[0].0, w[1].0);
+        if b - a < 1e-12 {
+            continue;
+        }
+        let mid = match (a.is_finite(), b.is_finite()) {
+            (true, true) => 0.5 * (a + b),
+            (false, true) => b - 1.0 - b.abs(),
+            (true, false) => a + 1.0 + a.abs(),
+            (false, false) => 0.0,
+        };
+        if inside(mid) {
+            pieces.push((a, w[0].1.clone(), false, b, w[1].1.clone(), false));
+        }
+    }
+    let mut points = Vec::new();
+    for c in critical {
+        if !holds(c.v) {
+            continue;
+        }
+        let mut attached = false;
+        for p in pieces.iter_mut() {
+            if (p.3 - c.v).abs() < 1e-12 {
+                p.5 = true;
+                attached = true;
+            }
+            if (p.0 - c.v).abs() < 1e-12 {
+                p.2 = true;
+                attached = true;
+            }
+        }
+        if !attached {
+            points.push(c.clone());
+        }
+    }
+    let mut merged: Vec<Piece> = Vec::new();
+    for p in pieces {
+        if let Some(last) = merged.last_mut()
+            && (last.3 - p.0).abs() < 1e-12
+            && (last.5 || p.2)
+        {
+            last.3 = p.3;
+            last.4 = p.4;
+            last.5 = p.5;
+            continue;
+        }
+        merged.push(p);
+    }
+    (merged, points)
+}
+
+fn interval_latex(p: &Piece, shift: &dyn Fn(&str) -> String) -> String {
+    let (lo, lo_t, lc, hi, hi_t, hc) = p;
+    format!(
+        "{}{}, {}{}",
+        if *lc && lo.is_finite() { "\\left[" } else { "\\left(" },
+        if lo.is_finite() { shift(lo_t) } else { lo_t.clone() },
+        if hi.is_finite() { shift(hi_t) } else { hi_t.clone() },
+        if *hc && hi.is_finite() { "\\right]" } else { "\\right)" }
+    )
+}
+
+/// Any one-variable inequality: periodic ones as interval families, others by a sign scan whose
+/// endpoints are matched with exact roots from the equation solver.
+fn general_chart(f: &Expr, op: CmpOp, var: &str) -> Result<String, String> {
+    // Infinite values keep their sign (2^x for large x); NaN/errors are outside the domain.
+    let value = |x: f64| -> Option<f64> { eval(f, &HashMap::from([(var.to_string(), x)])).ok().filter(|v| !v.is_nan()) };
+    let satisfies = |v: f64| match op {
+        CmpOp::Lt => v < 0.0,
+        CmpOp::Le => v <= 0.0,
+        CmpOp::Gt => v > 0.0,
+        CmpOp::Ge => v >= 0.0,
+        CmpOp::Eq => v == 0.0,
+        CmpOp::Ne => v != 0.0,
+    };
+    // At a critical point: a zero is included iff the inequality is non-strict, a pole never.
+    let holds = |x: f64| -> bool {
+        match value(x) {
+            None => false,
+            Some(v) if v.is_infinite() || v.abs() > 1e12 => false,
+            Some(v) if v.abs() < 1e-9 => matches!(op, CmpOp::Le | CmpOp::Ge | CmpOp::Eq),
+            Some(v) => satisfies(v),
+        }
+    };
+    let holds = |x: f64| -> bool { if x.is_finite() { holds(x) } else { false } };
+    let inside = |x: f64| -> bool { value(x).is_some_and(satisfies) };
+    let mut freqs = Vec::new();
+    let periodic = periodic_freqs(f, var, &mut freqs) && !freqs.is_empty();
+    if periodic {
+        let g = freqs.iter().skip(1).fold(freqs[0], |a, b| rational_gcd(a, *b));
+        let t_pi = (Rational::from_int(2) / g).ok_or("Periyot hesaplanamadı")?;
+        let t = t_pi.to_f64() * PI;
+        let n = 20000;
+        let xs: Vec<f64> = (0..=n).map(|i| t * i as f64 / n as f64).collect();
+        let mut exact: Vec<(f64, String)> = Vec::new();
+        if let Some(sol) = solve_by_kernel(f, var) {
+            // Family offsets: drop the `k`-terms.
+            for (v, l) in parse_root_list(&strip_k_terms(&sol)) {
+                for j in -2..=2 {
+                    let shifted = v + j as f64 * t;
+                    let latex = if j == 0 { l.clone() } else { format!("{l} + {}", pi_latex(&(t_pi * Rational::from_int(j)).unwrap_or(t_pi))) };
+                    exact.push((shifted, latex));
+                }
+            }
+        }
+        let mut crit: Vec<f64> = scan_boundaries(f, var, &xs);
+        crit.extend(exact.iter().map(|(v, _)| *v).filter(|v| *v > 1e-12 && *v < t - 1e-12));
+        crit.retain(|v| *v > 1e-12 && *v < t - 1e-12);
+        crit.sort_by(f64::total_cmp);
+        crit.dedup_by(|a, b| (*a - *b).abs() < 1e-8);
+        let critical: Vec<Value> = crit.iter().map(|&v| Value { v, latex: latex_of_point(v, &exact, true) }).collect();
+        let (mut pieces, points) = assemble(&critical, (0.0, "0".into()), (t, pi_latex(&t_pi)), &holds, &inside);
+        if pieces.len() >= 2
+            && pieces[0].0 == 0.0
+            && pieces.last().is_some_and(|p| (p.3 - t).abs() < 1e-12)
+            && (holds(0.0) || inside(0.0))
+        {
+            let last = pieces.pop().unwrap_or_default_piece();
+            let lo = last.0 - t;
+            pieces[0].0 = lo;
+            pieces[0].1 = latex_of_point(lo, &[], true);
+            pieces[0].2 = last.2;
+        } else if pieces.len() == 1 && pieces[0].0 == 0.0 && (pieces[0].3 - t).abs() < 1e-12 && (holds(0.0) || inside(0.0)) && points.is_empty() {
+            return Ok(format!("{var} \\in \\mathbb{{R}}"));
+        }
+        let period = kpi_latex(&t_pi, "k");
+        let shift = |l: &str| if l == "0" { period.clone() } else { format!("{l} + {period}") };
+        let mut parts: Vec<String> = pieces.iter().map(|p| interval_latex(p, &shift)).collect();
+        if !points.is_empty() {
+            parts.push(format!("\\left\\{{ {} \\right\\}}", points.iter().map(|p| shift(&p.latex)).collect::<Vec<_>>().join(",\\; ")));
+        }
+        if parts.is_empty() {
+            return Ok(format!("{var} \\in \\emptyset"));
+        }
+        return Ok(format!("{var} \\in {},\\quad k \\in \\mathbb{{Z}}", parts.join(" \\cup ")));
+    }
+    // Non-periodic: sinh-spaced grid over ±700 (below exp overflow), fine near 0; exact roots
+    // from the solver cover boundaries beyond it.
+    let n = 24000;
+    let span = 700f64.asinh();
+    let xs: Vec<f64> = (0..=n).map(|i| (-span + 2.0 * span * i as f64 / n as f64).sinh()).collect();
+    let mut exact = exact_roots_of(f, var);
+    let mut args = Vec::new();
+    domain_args(f, var, &mut args);
+    for a in &args {
+        exact.extend(exact_roots_of(a, var));
+    }
+    let mut crit = scan_boundaries(f, var, &xs);
+    crit.extend(exact.iter().map(|(v, _)| *v));
+    crit.sort_by(f64::total_cmp);
+    crit.dedup_by(|a, b| (*a - *b).abs() < 1e-8 * (1.0 + a.abs()));
+    if crit.is_empty() && !inside(0.0) && !inside(1.0) && !inside(-1.0) {
+        return Ok(format!("{var} \\in \\emptyset"));
+    }
+    let critical: Vec<Value> = crit.iter().map(|&v| Value { v, latex: latex_of_point(v, &exact, false) }).collect();
+    let (pieces, points) = assemble(&critical, (f64::NEG_INFINITY, "-\\infty".into()), (f64::INFINITY, "\\infty".into()), &holds, &inside);
+    let mut parts: Vec<String> = pieces
+        .iter()
+        .map(|p| if p.0.is_infinite() && p.3.is_infinite() { "\\mathbb{R}".to_string() } else { interval_latex(p, &|l: &str| l.to_string()) })
+        .collect();
+    if !points.is_empty() {
+        parts.push(format!("\\left\\{{ {} \\right\\}}", points.iter().map(|p| p.latex.clone()).collect::<Vec<_>>().join(",\\; ")));
+    }
+    Ok(if parts.is_empty() { format!("{var} \\in \\emptyset") } else { format!("{var} \\in {}", parts.join(" \\cup ")) })
+}
+
+trait PieceDefault {
+    fn unwrap_or_default_piece(self) -> Piece;
+}
+impl PieceDefault for Option<Piece> {
+    fn unwrap_or_default_piece(self) -> Piece {
+        self.unwrap_or((0.0, String::new(), false, 0.0, String::new(), false))
+    }
+}
+
+/// Remove `+ 2k\pi`, `+ \frac{k\pi}{2}` … terms of a general-solution string.
+fn strip_k_terms(s: &str) -> String {
+    let s = s.replace(",\\quad k\\in\\mathbb{Z}", "").replace(",\\quad k \\in \\mathbb{Z}", "");
+    let mut out = Vec::new();
+    for piece in s.split(",\\quad ") {
+        let mut p = piece.to_string();
+        for sign in [" + ", " - "] {
+            while let Some(i) = p.find(sign) {
+                let rest = &p[i + 3..];
+                let end = rest.find([' ', ',']).unwrap_or(rest.len());
+                if rest[..end].contains('k') {
+                    p = format!("{}{}", &p[..i], &rest[end..]);
+                } else {
+                    break;
+                }
+            }
+        }
+        // A family that is only `x = k\pi`-type has offset 0.
+        if let Some((lhs, rhs)) = p.split_once("= ")
+            && rhs.contains('k')
+        {
+            p = format!("{lhs}= 0");
+        }
+        out.push(p);
+    }
+    out.join(",\\quad ")
 }

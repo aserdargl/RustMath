@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 /// A sequence of math nodes forming an editable horizontal list (slot).
@@ -30,6 +32,75 @@ impl MathList {
     pub fn single(node: Node) -> Self {
         Self { nodes: vec![node] }
     }
+
+    /// Attach a script on the last digit of a number to the whole number.
+    ///
+    /// Editors and TeX sources store `10^2` as `1`, `0^2`. That draws correctly, but reading
+    /// it literally gives `1 * 0^2`, so anything that needs the meaning of a list calls this first.
+    pub fn merge_number_bases(&self) -> Cow<'_, MathList> {
+        let splits_number = |pair: &[Node]| is_number(&pair[0]) || is_exponent_mark(&pair[0]);
+        let affected = self.nodes.windows(2).any(|pair| {
+            splits_number(pair)
+                && matches!(&pair[1], Node::Script { base, .. } if is_number_run(&base.nodes))
+        }) || self.nodes.windows(3).any(|w| {
+            is_exponent_mark(&w[0])
+                && is_sign(&w[1])
+                && matches!(&w[2], Node::Script { base, .. } if is_number_run(&base.nodes))
+        });
+        if !affected {
+            return Cow::Borrowed(self);
+        }
+        let mut out: Vec<Node> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let Node::Script { base, sup, sub } = node else {
+                out.push(node.clone());
+                continue;
+            };
+            if !is_number_run(&base.nodes) {
+                out.push(node.clone());
+                continue;
+            }
+            let mut start = out.len();
+            while start > 0 && is_number(&out[start - 1]) {
+                start -= 1;
+            }
+            // `2e10^2` is read as scientific notation everywhere else, so keep it together.
+            let mut mark = start;
+            if mark > 0 && is_sign(&out[mark - 1]) {
+                mark -= 1;
+            }
+            if mark > 1 && is_exponent_mark(&out[mark - 1]) && is_number(&out[mark - 2]) {
+                start = mark - 1;
+                while start > 0 && is_number(&out[start - 1]) {
+                    start -= 1;
+                }
+            }
+            let mut digits = out.split_off(start);
+            digits.extend(base.nodes.iter().cloned());
+            out.push(Node::Script {
+                base: MathList::from_nodes(digits),
+                sup: sup.clone(),
+                sub: sub.clone(),
+            });
+        }
+        Cow::Owned(MathList::from_nodes(out))
+    }
+}
+
+fn is_number(node: &Node) -> bool {
+    matches!(node, Node::Symbol { class: SymbolClass::Number, .. })
+}
+
+fn is_number_run(nodes: &[Node]) -> bool {
+    !nodes.is_empty() && nodes.iter().all(is_number)
+}
+
+fn is_exponent_mark(node: &Node) -> bool {
+    matches!(node, Node::Symbol { display, class: SymbolClass::Ordinary, .. } if display == "e" || display == "E")
+}
+
+fn is_sign(node: &Node) -> bool {
+    matches!(node, Node::Symbol { display, .. } if matches!(display.as_str(), "+" | "-" | "−"))
 }
 
 /// Visual fraction style.

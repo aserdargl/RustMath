@@ -139,6 +139,9 @@ impl SurfaceSampler {
         vars: HashMap<String, f64>,
         aliases: &[String],
     ) -> Result<Self, String> {
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
+        rustmath_core::evaluation_scope::check_variable_binding(x_var)?;
+        rustmath_core::evaluation_scope::check_variable_binding(y_var)?;
         let expr = compile_rhs_expr(text, aliases)?;
         Ok(Self {
             expr,
@@ -157,7 +160,10 @@ impl SurfaceSampler {
     }
 
     pub fn set_var(&mut self, name: impl Into<String>, value: f64) {
-        self.base_vars.insert(name.into(), value);
+        let name = name.into();
+        if rustmath_core::evaluation_scope::check_variable_binding(&name).is_ok() {
+            self.base_vars.insert(name, value);
+        }
     }
 
     #[inline]
@@ -391,6 +397,9 @@ impl ParametricSurfaceSampler {
         vars: HashMap<String, f64>,
         aliases: &[String],
     ) -> Result<Self, String> {
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
+        rustmath_core::evaluation_scope::check_variable_binding(u_var)?;
+        rustmath_core::evaluation_scope::check_variable_binding(v_var)?;
         Ok(Self {
             x_expr: compile_rhs_expr(x_text, aliases)?,
             y_expr: compile_rhs_expr(y_text, aliases)?,
@@ -531,6 +540,8 @@ impl ParametricCurve3DSampler {
         vars: HashMap<String, f64>,
         aliases: &[String],
     ) -> Result<Self, String> {
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
+        rustmath_core::evaluation_scope::check_variable_binding(t_var)?;
         Ok(Self {
             x_expr: compile_rhs_expr(x_text, aliases)?,
             y_expr: compile_rhs_expr(y_text, aliases)?,
@@ -681,6 +692,7 @@ impl VectorField3DSampler {
         vars: HashMap<String, f64>,
         aliases: &[String],
     ) -> Result<Self, String> {
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
         Ok(Self {
             fx: compile_rhs_expr(fx_text, aliases)?,
             fy: compile_rhs_expr(fy_text, aliases)?,
@@ -846,6 +858,7 @@ impl ImplicitSurface3DSampler {
         vars: HashMap<String, f64>,
         aliases: &[String],
     ) -> Result<Self, String> {
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
         Ok(Self {
             expr: compile_implicit_expr(text, aliases)?,
             base_vars: vars,

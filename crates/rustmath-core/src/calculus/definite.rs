@@ -28,6 +28,14 @@ pub(super) fn definite_integrate_with_error_impl(
         return Ok((-v, e, anti));
     }
 
+    // An interior pole can hide from sampling (`1/x` on [-1, 2] has F(2) − F(−1) = ln 2), so on a
+    // finite interval the convergence-checked rule decides whether the integral exists at all.
+    let checked = if lower.is_finite() && upper.is_finite() {
+        Some(checked_quadrature(expr, var, lower, upper, base_vars)?)
+    } else {
+        None
+    };
+
     // 1. Symbolic FTC when continuous on [lower, upper]
     if let Ok(anti) = symbolic_integrate(expr, var)
         && let (Some(lo), Some(hi)) = (
@@ -35,7 +43,11 @@ pub(super) fn definite_integrate_with_error_impl(
             eval_antideriv_endpoint(&anti, var, upper, -1.0, base_vars),
         ) {
             let ftc_val = hi - lo;
-            if ftc_val.is_finite() && verify_ftc_continuity(expr, &anti, var, lower, upper, base_vars) {
+            let agrees = match checked {
+                Some(Some((v, e))) => (ftc_val - v).abs() <= 10.0 * e + 1e-9 * (hi.abs() + lo.abs() + v.abs()),
+                _ => true,
+            };
+            if ftc_val.is_finite() && agrees && verify_ftc_continuity(expr, &anti, var, lower, upper, base_vars) {
                 return Ok((ftc_val, 0.0, Some(anti)));
             }
         }
@@ -43,6 +55,22 @@ pub(super) fn definite_integrate_with_error_impl(
     // 2. Numeric quadrature fallback (GK15 + Tanh-Sinh / Exp-Sinh)
     let (val, err) = numeric_definite_integrate(expr, var, lower, upper, base_vars)?;
     Ok((val, err, None))
+}
+
+/// Convergence-checked value on a finite interval. `Ok(None)` when only an integrable endpoint
+/// singularity stopped the rule; `Err` when the interior does not converge either.
+fn checked_quadrature(
+    expr: &Expr,
+    var: &str,
+    lower: f64,
+    upper: f64,
+    base_vars: &HashMap<String, f64>,
+) -> Result<Option<(f64, f64)>, String> {
+    if let Ok(r) = quadrature::integrate(expr, var, lower, upper, base_vars) {
+        return Ok(Some(r));
+    }
+    let margin = 1e-3 * (upper - lower);
+    quadrature::integrate(expr, var, lower + margin, upper - margin, base_vars).map(|_| None)
 }
 
 /// Evaluate `F(bound)` either directly (if finite) or via one-sided / infinite limit.
@@ -513,8 +541,9 @@ fn exp_sinh_semi_infinite(
                     }
                 }
                 _ => {
-                    // Far-tail overflow inside a decaying expression (e.g. 1/(1+x^4) at x > 1e80)
-                    if es > 1e12 {
+                    // Far-tail overflow inside a decaying expression (e.g. 1/(1+x^4) at x > 1e80,
+                    // x/(e^x - 1) once e^x overflows) after the terms have already died out.
+                    if es > 1e12 || tiny_streak > 0 || es > 600.0 {
                         break;
                     }
                     return Err("Genelleştirilmiş integral yakınsamıyor".into());

@@ -420,6 +420,15 @@ fn matrix_to_code(kind: MatrixKind, rows: &[Vec<MathList>], lang: TargetLang) ->
 }
 
 fn cases_to_code(rows: &[Vec<MathList>], lang: TargetLang) -> String {
+    // Parsed conditions get real operators and literals; the text fallback below would
+    // hand `x^2 < 4` to JavaScript, where `^` is XOR.
+    if lang != TargetLang::Datenburg {
+        let list = MathList::from_nodes(vec![Node::Matrix { kind: MatrixKind::Cases, rows: rows.to_vec() }]);
+        if let Ok(Expr::Piecewise(branches)) = mathlist_to_expr(&list) {
+            let code = piecewise_expr_to_code(&branches, lang);
+            return if lang == TargetLang::Excel { format!("={code}") } else { code };
+        }
+    }
     let branches: Vec<(String, String)> = rows
         .iter()
         .map(|row| {
@@ -495,11 +504,7 @@ fn cases_to_code(rows: &[Vec<MathList>], lang: TargetLang) -> String {
             cur
         }
         TargetLang::Matlab => {
-            let items: Vec<String> = branches
-                .iter()
-                .map(|(v, c)| format!("({}) .* ({})", v, c))
-                .collect();
-            items.join(" + ")
+            matlab_piecewise(&branches)
         }
         TargetLang::Wolfram => {
             let items: Vec<String> = branches
@@ -533,6 +538,9 @@ fn translate_condition(list: &MathList, _lang: TargetLang) -> String {
 }
 
 fn format_num_for_lang(v: f64, lang: TargetLang) -> String {
+    if v == f64::NEG_INFINITY && !matches!(lang, TargetLang::Datenburg | TargetLang::Rust) {
+        return format!("-{}", format_num_for_lang(f64::INFINITY, lang));
+    }
     if v.is_infinite() {
         return match lang {
             TargetLang::Datenburg => {
@@ -564,7 +572,9 @@ fn format_num_for_lang(v: f64, lang: TargetLang) -> String {
         || (v.abs() >= 1.0 && v.fract() == 0.0 && v.abs() < 1e12);
     let format_float = |val: f64| -> String {
         if val != 0.0 && (val.abs() < 1e-4 || val.abs() >= 1e9) {
-            format!("{:e}", val)
+            let text = format!("{:e}", val);
+            // Wolfram reads `1e-5` as `1*e - 5`.
+            if lang == TargetLang::Wolfram { text.replace('e', "*^") } else { text }
         } else {
             format!("{}", val)
         }
@@ -626,7 +636,11 @@ fn constant_for_lang(name: &str, lang: TargetLang) -> Option<&'static str> {
 
 fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
     match expr {
-        Expr::Num(v) => format_num_for_lang(*v, lang),
+        Expr::Num(v) => {
+            let s = format_num_for_lang(*v, lang);
+            // `-2**2` and `-2.0_f64.powi(2)` negate the power, and `--2` decrements.
+            if parent_prec > 2 && s.starts_with('-') { format!("({s})") } else { s }
+        }
         Expr::ExactInt(raw) => match lang {
             TargetLang::Rust => format!("{}.0_f64", raw),
             TargetLang::Cpp => format!("{}.0", raw),
@@ -640,7 +654,9 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             }
         }
         Expr::Neg(a) => {
-            let inner = expr_to_code(a, lang, 3);
+            // Excel binds a leading minus tighter than `^`: `-x^2` is `(-x)^2`.
+            let tight = lang == TargetLang::Excel && matches!(a.as_ref(), Expr::Pow(..));
+            let inner = expr_to_code(a, lang, if tight { 5 } else { 3 });
             let s = format!("-{}", inner);
             if parent_prec > 2 {
                 format!("({})", s)
@@ -697,33 +713,43 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             }
         }
         Expr::Pow(base, exp) => {
+            if let Some(root) = odd_root_to_code(base, exp, lang) {
+                return root;
+            }
             // Exponentiation is right-associative: `(a**b)**c` must parenthesize `base`,
             // while `a**b**c` means `a**(b**c)`. Passing prec=5 to base forces parens on
             // both `Neg` (`(-x)**2`) and nested left `Pow` (`(2**3)**2`).
-            let b_atom = expr_to_code(base, lang, 5);
-            let b_raw = expr_to_code(base, lang, 0);
-            let e_raw = expr_to_code(exp, lang, 0);
-            let e_atom = expr_to_code(exp, lang, 4);
+            // Translate each side once: doing both forms doubles the work per nested power.
+            let b_prec = if matches!(lang, TargetLang::Cpp | TargetLang::JavaScript) { 0 } else { 5 };
+            let b = expr_to_code(base, lang, b_prec);
+            // MATLAB and Excel group to the left, so a power in the exponent needs parentheses.
+            let left_assoc = matches!(lang, TargetLang::Matlab | TargetLang::Excel);
+            let e_prec = match lang {
+                TargetLang::Rust | TargetLang::Cpp | TargetLang::JavaScript => 0,
+                _ if left_assoc => 5,
+                _ => 4,
+            };
+            let e = expr_to_code(exp, lang, e_prec);
             let s = match lang {
                 TargetLang::Rust => {
                     if let Expr::Num(n) = exp.as_ref() {
                         if n.fract() == 0.0 && n.abs() < 1000.0 {
-                            format!("{}.powi({})", b_atom, n.round() as i32)
+                            format!("{}.powi({})", b, n.round() as i32)
                         } else {
-                            format!("{}.powf({})", b_atom, e_raw)
+                            format!("{}.powf({})", b, e)
                         }
                     } else {
-                        format!("{}.powf({})", b_atom, e_raw)
+                        format!("{}.powf({})", b, e)
                     }
                 }
                 TargetLang::Datenburg | TargetLang::PythonNumpy | TargetLang::PythonSympy => {
-                    format!("{}**{}", b_atom, e_atom)
+                    format!("{}**{}", b, e)
                 }
-                TargetLang::Cpp => format!("std::pow({}, {})", b_raw, e_raw),
-                TargetLang::Matlab => format!("{}.^{}", b_atom, e_atom),
-                TargetLang::JavaScript => format!("Math.pow({}, {})", b_raw, e_raw),
-                TargetLang::Excel | TargetLang::Wolfram => format!("{}^{}", b_atom, e_atom),
-                _ => format!("{}^{}", b_atom, e_atom),
+                TargetLang::Cpp => format!("std::pow({}, {})", b, e),
+                TargetLang::Matlab => format!("{}.^{}", b, e),
+                TargetLang::JavaScript => format!("Math.pow({}, {})", b, e),
+                TargetLang::Excel | TargetLang::Wolfram => format!("{}^{}", b, e),
+                _ => format!("{}^{}", b, e),
             };
             if parent_prec >= 5 {
                 format!("({})", s)
@@ -750,24 +776,37 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             let inner = expr_to_code(a, lang, 0);
             match lang {
                 TargetLang::Datenburg => format!("factorial({})", inner),
-                TargetLang::Rust => format!("(1..=({} as u64)).product::<u64>() as f64", inner),
+                TargetLang::Rust => format!("(1..=(({}) as u64)).map(|k| k as f64).product::<f64>()", inner),
                 TargetLang::PythonNumpy => format!("math.factorial(int({}))", inner),
                 TargetLang::PythonSympy => format!("sp.factorial({})", inner),
                 TargetLang::Cpp => format!("std::tgamma(({}) + 1.0)", inner),
                 TargetLang::Matlab => format!("factorial({})", inner),
-                TargetLang::JavaScript => format!("factorial({})", inner),
+                TargetLang::JavaScript => format!(
+                    "((n) => {{ let r = 1; for (let k = 2; k <= n; k++) r *= k; return r; }})({})",
+                    inner
+                ),
                 TargetLang::Excel => format!("FACT({})", inner),
                 TargetLang::Wolfram => format!("Factorial[{}]", inner),
                 _ => format!("({})!", inner),
             }
         }
         Expr::Call(name, arg) => call_to_code(name, arg, lang),
-        Expr::CallMulti(name, args) => call_multi_to_code(name, args, lang, parent_prec),
+        Expr::CallMulti(name, args) => match name.as_str() {
+            "max" | "min" | "clamp" | "pow" | "log" | "atan2" | "hypot" => {
+                multi_call_to_code(name, args, lang)
+            }
+            _ => call_multi_to_code(name, args, lang, parent_prec),
+        },
         Expr::Index(base, indices) => {
             let b = expr_to_code(base, lang, 4);
             let idxs: Vec<String> = indices.iter().map(|e| expr_to_code(e, lang, 0)).collect();
             match lang {
-                TargetLang::Rust | TargetLang::Cpp | TargetLang::JavaScript => {
+                TargetLang::Cpp => {
+                    let brackets: String =
+                        idxs.iter().map(|i| format!("[static_cast<int>({})]", i)).collect();
+                    format!("{}{}", b, brackets)
+                }
+                TargetLang::Rust | TargetLang::JavaScript => {
                     let brackets: String = idxs.iter().map(|i| format!("[{}]", i)).collect();
                     format!("{}{}", b, brackets)
                 }
@@ -797,11 +836,11 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
                 }
                 TargetLang::PythonSympy => format!("sp.Sum({b}, ({v}, {s}, {e}))"),
                 TargetLang::Cpp => format!(
-                    "[&]() {{ double acc = 0.0; for (int {v} = {s}; {v} <= {e}; ++{v}) acc += {b}; return acc; }}()"
+                    "[&]() {{ double rm_acc = 0.0; for (double {v} = {s}; {v} <= {e}; ++{v}) rm_acc += {b}; return rm_acc; }}()"
                 ),
                 TargetLang::Matlab => format!("sum(arrayfun(@({v}) {b}, ({s}):({e})))"),
                 TargetLang::JavaScript => format!(
-                    "(() => {{ let acc = 0; for (let {v} = {s}; {v} <= {e}; {v}++) acc += {b}; return acc; }})()"
+                    "(() => {{ let rm_acc = 0; for (let {v} = {s}; {v} <= {e}; {v}++) rm_acc += {b}; return rm_acc; }})()"
                 ),
                 TargetLang::Wolfram => format!("Sum[{b}, {{{v}, {s}, {e}}}]"),
                 TargetLang::Excel => format!("SUM(MAP(SEQUENCE(({e})-({s})+1,1,{s}), LAMBDA({v}, {b})))"),
@@ -829,11 +868,11 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
                 }
                 TargetLang::PythonSympy => format!("sp.Product({b}, ({v}, {s}, {e}))"),
                 TargetLang::Cpp => format!(
-                    "[&]() {{ double acc = 1.0; for (int {v} = {s}; {v} <= {e}; ++{v}) acc *= {b}; return acc; }}()"
+                    "[&]() {{ double rm_acc = 1.0; for (double {v} = {s}; {v} <= {e}; ++{v}) rm_acc *= {b}; return rm_acc; }}()"
                 ),
                 TargetLang::Matlab => format!("prod(arrayfun(@({v}) {b}, ({s}):({e})))"),
                 TargetLang::JavaScript => format!(
-                    "(() => {{ let acc = 1; for (let {v} = {s}; {v} <= {e}; {v}++) acc *= {b}; return acc; }})()"
+                    "(() => {{ let rm_acc = 1; for (let {v} = {s}; {v} <= {e}; {v}++) rm_acc *= {b}; return rm_acc; }})()"
                 ),
                 TargetLang::Wolfram => format!("Product[{b}, {{{v}, {s}, {e}}}]"),
                 TargetLang::Excel => format!("PRODUCT(MAP(SEQUENCE(({e})-({s})+1,1,{s}), LAMBDA({v}, {b})))"),
@@ -850,19 +889,20 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             let a = expr_to_code(lower, lang, 0);
             let b_hi = expr_to_code(upper, lang, 0);
             let f = expr_to_code(body, lang, 0);
+            // Helper names carry a prefix: a plain `a` or `n` would shadow the user's variable.
             match lang {
                 TargetLang::Datenburg => format!("integral({f}, {v}, {a}, {b_hi})"),
                 TargetLang::Rust => format!(
-                    "{{ let (a, b, n) = ({a}, {b_hi}, 400_usize); let h = (b - a) / n as f64; (0..=n).map(|i| {{ let {v} = a + i as f64 * h; let w = if i == 0 || i == n {{ 1.0 }} else if i % 2 == 1 {{ 4.0 }} else {{ 2.0 }}; w * ({f}) }}).sum::<f64>() * h / 3.0 }}"
+                    "{{ let (rm_a, rm_b, rm_n) = ({a}, {b_hi}, 400_usize); let rm_h = (rm_b - rm_a) / rm_n as f64; (0..=rm_n).map(|rm_i| {{ let {v} = rm_a + rm_i as f64 * rm_h; let rm_w = if rm_i == 0 || rm_i == rm_n {{ 1.0 }} else if rm_i % 2 == 1 {{ 4.0 }} else {{ 2.0 }}; rm_w * ({f}) }}).sum::<f64>() * rm_h / 3.0 }}"
                 ),
                 TargetLang::PythonNumpy => format!("scipy.integrate.quad(lambda {v}: {f}, {a}, {b_hi})[0]"),
                 TargetLang::PythonSympy => format!("sp.integrate({f}, ({v}, {a}, {b_hi}))"),
                 TargetLang::Cpp => format!(
-                    "[&]() {{ double a = {a}, b = {b_hi}; int n = 400; double h = (b - a) / n, s = 0.0; for (int i = 0; i <= n; ++i) {{ double {v} = a + i * h; double w = (i == 0 || i == n) ? 1.0 : (i % 2 ? 4.0 : 2.0); s += w * ({f}); }} return s * h / 3.0; }}()"
+                    "[&]() {{ double rm_a = {a}, rm_b = {b_hi}; int rm_n = 400; double rm_h = (rm_b - rm_a) / rm_n, rm_s = 0.0; for (int rm_i = 0; rm_i <= rm_n; ++rm_i) {{ double {v} = rm_a + rm_i * rm_h; double rm_w = (rm_i == 0 || rm_i == rm_n) ? 1.0 : (rm_i % 2 ? 4.0 : 2.0); rm_s += rm_w * ({f}); }} return rm_s * rm_h / 3.0; }}()"
                 ),
                 TargetLang::Matlab => format!("integral(@({v}) {f}, {a}, {b_hi})"),
                 TargetLang::JavaScript => format!(
-                    "(() => {{ const a = {a}, b = {b_hi}, n = 400, h = (b - a) / n; let s = 0; for (let i = 0; i <= n; i++) {{ const {v} = a + i * h; const w = (i === 0 || i === n) ? 1 : (i % 2 ? 4 : 2); s += w * ({f}); }} return s * h / 3; }})()"
+                    "(() => {{ const rm_a = {a}, rm_b = {b_hi}, rm_n = 400, rm_h = (rm_b - rm_a) / rm_n; let rm_s = 0; for (let rm_i = 0; rm_i <= rm_n; rm_i++) {{ const {v} = rm_a + rm_i * rm_h; const rm_w = (rm_i === 0 || rm_i === rm_n) ? 1 : (rm_i % 2 ? 4 : 2); rm_s += rm_w * ({f}); }} return rm_s * rm_h / 3; }})()"
                 ),
                 TargetLang::Wolfram => format!("Integrate[{f}, {{{v}, {a}, {b_hi}}}]"),
                 TargetLang::Excel => format!("/* Integral({f}, {v}={a}..{b_hi}) */"),
@@ -886,18 +926,156 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
         Expr::Compare(lhs, op, rhs) => {
             let l = expr_to_code(lhs, lang, 0);
             let r = expr_to_code(rhs, lang, 0);
-            let op_str = match (lang, op) {
-                (TargetLang::Excel, crate::cas::CmpOp::Ne) => "<>",
-                (TargetLang::Excel, crate::cas::CmpOp::Eq) => "=",
-                (TargetLang::Matlab, crate::cas::CmpOp::Ne) => "~=",
-                (TargetLang::JavaScript, crate::cas::CmpOp::Eq) => "===",
-                (TargetLang::JavaScript, crate::cas::CmpOp::Ne) => "!==",
-                _ => op.code_op(),
-            };
+            let op_str = compare_op(*op, lang);
             format!("{} {} {}", l, op_str, r)
         }
         Expr::Piecewise(branches) => piecewise_expr_to_code(branches, lang),
     }
+}
+
+fn compare_op(op: crate::cas::CmpOp, lang: TargetLang) -> &'static str {
+    use crate::cas::CmpOp;
+    match (lang, op) {
+        (TargetLang::Excel, CmpOp::Ne) => "<>",
+        (TargetLang::Excel, CmpOp::Eq) => "=",
+        (TargetLang::Matlab, CmpOp::Ne) => "~=",
+        (TargetLang::JavaScript, CmpOp::Eq) => "===",
+        (TargetLang::JavaScript, CmpOp::Ne) => "!==",
+        _ => op.code_op(),
+    }
+}
+
+/// `x^(1/3)` has a real value for negative `x`, but every target's power function returns
+/// NaN or a complex number there. Symbolic targets keep the plain power.
+fn odd_root_to_code(base: &Expr, exp: &Expr, lang: TargetLang) -> Option<String> {
+    let Expr::Div(num, den) = exp else { return None };
+    let ratio = crate::eval_exact_rational(&Expr::Div(num.clone(), den.clone()), &Default::default())?;
+    if ratio.den == 1 || ratio.den % 2 == 0 {
+        return None;
+    }
+    let x = expr_to_code(base, lang, 0);
+    let p = expr_to_code(exp, lang, 0);
+    let even = ratio.num % 2 == 0;
+    let magnitude = match lang {
+        TargetLang::Rust => format!("({x}).abs().powf({p})"),
+        TargetLang::PythonNumpy => format!("np.abs({x})**({p})"),
+        TargetLang::Cpp => format!("std::pow(std::abs({x}), {p})"),
+        TargetLang::JavaScript => format!("Math.pow(Math.abs({x}), {p})"),
+        TargetLang::Matlab => format!("abs({x}).^({p})"),
+        TargetLang::Excel => format!("ABS({x})^({p})"),
+        _ => return None,
+    };
+    let sign = match lang {
+        _ if even => return Some(format!("({magnitude})")),
+        TargetLang::Rust => return Some(format!("{magnitude}.copysign({x})")),
+        TargetLang::Cpp => return Some(format!("std::copysign({magnitude}, {x})")),
+        TargetLang::PythonNumpy => "np.sign",
+        TargetLang::JavaScript => "Math.sign",
+        TargetLang::Matlab => "sign",
+        _ => "SIGN",
+    };
+    let times = if lang == TargetLang::Matlab { ".*" } else { "*" };
+    Some(format!("({sign}({x}) {times} {magnitude})"))
+}
+
+fn multi_call_to_code(name: &str, args: &[Expr], lang: TargetLang) -> String {
+    use TargetLang::*;
+    let a: Vec<String> = args.iter().map(|arg| expr_to_code(arg, lang, 0)).collect();
+    let joined = a.join(", ");
+    // Nest a two-argument function over all arguments.
+    let fold = |f: &str| {
+        a.iter().skip(1).fold(a[0].clone(), |acc, next| format!("{f}({acc}, {next})"))
+    };
+    let known = match (name, a.as_slice()) {
+        ("max" | "min", [_, ..]) => match lang {
+            Rust => Some(a.iter().skip(1).fold(format!("({})", a[0]), |acc, next| format!("{acc}.{name}({next})"))),
+            Cpp => Some(format!("std::{name}({{{joined}}})")),
+            JavaScript => Some(format!("Math.{name}({joined})")),
+            PythonNumpy => Some(fold(&format!("np.{name}imum"))),
+            PythonSympy => Some(format!("sp.{}({joined})", if name == "max" { "Max" } else { "Min" })),
+            Matlab => Some(fold(name)),
+            Wolfram => Some(format!("{}[{joined}]", if name == "max" { "Max" } else { "Min" })),
+            _ => None,
+        },
+        ("clamp", [x, lo, hi]) => match lang {
+            Rust => Some(format!("({x}).max({lo}).min({hi})")),
+            Cpp => Some(format!("std::min(std::max({x}, {lo}), {hi})")),
+            JavaScript => Some(format!("Math.min(Math.max({x}, {lo}), {hi})")),
+            PythonNumpy => Some(format!("np.clip({x}, {lo}, {hi})")),
+            PythonSympy => Some(format!("sp.Min(sp.Max({x}, {lo}), {hi})")),
+            Matlab => Some(format!("min(max({x}, {lo}), {hi})")),
+            Excel => Some(format!("MIN(MAX({x}, {lo}), {hi})")),
+            Wolfram => Some(format!("Clip[{x}, {{{lo}, {hi}}}]")),
+            _ => None,
+        },
+        ("pow", [..]) if args.len() == 2 => {
+            let power = Expr::Pow(Box::new(args[0].clone()), Box::new(args[1].clone()));
+            // Its own precedence is unknown here, so keep it closed.
+            (lang != Datenburg).then(|| expr_to_code(&power, lang, 5))
+        }
+        ("log", [x, base]) => match lang {
+            Rust => Some(format!("({x}).log({base})")),
+            Cpp => Some(format!("(std::log({x}) / std::log({base}))")),
+            JavaScript => Some(format!("(Math.log({x}) / Math.log({base}))")),
+            PythonNumpy => Some(format!("(np.log({x}) / np.log({base}))")),
+            PythonSympy => Some(format!("sp.log({x}, {base})")),
+            Matlab => Some(format!("(log({x}) ./ log({base}))")),
+            // Wolfram takes the base first.
+            Wolfram => Some(format!("Log[{base}, {x}]")),
+            _ => None,
+        },
+        ("atan2", [y, x]) => match lang {
+            Rust => Some(format!("({y}).atan2({x})")),
+            Cpp => Some(format!("std::atan2({y}, {x})")),
+            JavaScript => Some(format!("Math.atan2({y}, {x})")),
+            PythonNumpy => Some(format!("np.arctan2({y}, {x})")),
+            PythonSympy => Some(format!("sp.atan2({y}, {x})")),
+            // Excel and Wolfram take x first.
+            Excel => Some(format!("ATAN2({x}, {y})")),
+            Wolfram => Some(format!("ArcTan[{x}, {y}]")),
+            _ => None,
+        },
+        ("hypot", [x, y]) => match lang {
+            Rust => Some(format!("({x}).hypot({y})")),
+            Cpp => Some(format!("std::hypot({x}, {y})")),
+            JavaScript => Some(format!("Math.hypot({x}, {y})")),
+            PythonNumpy => Some(format!("np.hypot({x}, {y})")),
+            PythonSympy => Some(format!("sp.sqrt(({x})**2 + ({y})**2)")),
+            Excel => Some(format!("SQRT(({x})^2 + ({y})^2)")),
+            Wolfram => Some(format!("Sqrt[({x})^2 + ({y})^2]")),
+            _ => None,
+        },
+        _ => None,
+    };
+    known.unwrap_or_else(|| match lang {
+        Wolfram => format!("{name}[{joined}]"),
+        Excel => format!("{}({joined})", name.to_uppercase()),
+        _ => format!("{name}({joined})"),
+    })
+}
+
+/// MATLAB sum of masked branches. Every mask excludes the branches before it: overlapping
+/// conditions would otherwise add their values together.
+fn matlab_piecewise(branches: &[(String, String)]) -> String {
+    let mut earlier: Vec<String> = Vec::new();
+    let mut terms = Vec::new();
+    for (value, condition) in branches {
+        let own = match condition.trim().to_lowercase().as_str() {
+            "otherwise" | "else" | "true" => None,
+            _ => Some(format!("({condition})")),
+        };
+        let mask: Vec<String> = earlier.iter().map(|c| format!("~{c}")).chain(own.clone()).collect();
+        terms.push(if mask.is_empty() {
+            format!("({value})")
+        } else {
+            format!("({value}) .* ({})", mask.join(" & "))
+        });
+        match own {
+            Some(condition) => earlier.push(condition),
+            None => break,
+        }
+    }
+    terms.join(" + ")
 }
 
 fn cond_to_code(cond: &crate::cas::Condition, lang: TargetLang) -> String {
@@ -912,7 +1090,7 @@ fn cond_to_code(cond: &crate::cas::Condition, lang: TargetLang) -> String {
         Condition::Compare(l, op, r) => format!(
             "{} {} {}",
             expr_to_code(l, lang, 0),
-            op.code_op(),
+            compare_op(*op, lang),
             expr_to_code(r, lang, 0)
         ),
         Condition::And(a, b) => {
@@ -1003,11 +1181,8 @@ fn piecewise_expr_to_code(branches: &[(Expr, crate::cas::Condition)], lang: Targ
             cur
         }
         TargetLang::Matlab => {
-            let items: Vec<String> = pairs
-                .iter()
-                .map(|(v, c, _)| format!("({}) .* ({})", v, c))
-                .collect();
-            items.join(" + ")
+            let branches: Vec<(String, String)> = pairs.into_iter().map(|(v, c, _)| (v, c)).collect();
+            matlab_piecewise(&branches)
         }
         TargetLang::Wolfram => {
             let items: Vec<String> = pairs
@@ -1041,7 +1216,6 @@ fn call_multi_to_code(name: &str, args: &[Expr], lang: TargetLang, parent_prec: 
                 TargetLang::Rust => format!("({la}).rem_euclid({lb})"),
                 TargetLang::Matlab => format!("mod({}, {})", rendered[0], rendered[1]),
                 TargetLang::Excel => format!("MOD({}, {})", rendered[0], rendered[1]),
-                TargetLang::Wolfram => format!("Mod[{}, {}]", rendered[0], rendered[1]),
                 _ => format!("mod({}, {})", rendered[0], rendered[1]),
             };
             if parent_prec > 2 && matches!(lang, TargetLang::PythonNumpy | TargetLang::PythonSympy) {
@@ -1062,7 +1236,6 @@ fn call_multi_to_code(name: &str, args: &[Expr], lang: TargetLang, parent_prec: 
                 TargetLang::JavaScript => format!("Math.floor(({la}) / ({lb}))"),
                 TargetLang::Matlab => format!("floor(({la}) / ({lb}))"),
                 TargetLang::Excel => format!("INT(({la})/({lb}))"),
-                TargetLang::Wolfram => format!("Quotient[{}, {}]", rendered[0], rendered[1]),
                 _ => format!("div({}, {})", rendered[0], rendered[1]),
             };
             if parent_prec > 2 && matches!(lang, TargetLang::PythonNumpy | TargetLang::PythonSympy) {
@@ -1082,62 +1255,70 @@ fn call_multi_to_code(name: &str, args: &[Expr], lang: TargetLang, parent_prec: 
                 TargetLang::JavaScript => format!("(Math.log({}) / Math.log({}))", lx, lb),
                 TargetLang::Matlab => format!("(log({}) / log({}))", lx, lb),
                 TargetLang::Excel => format!("LOG({}, {})", lx, lb),
-                TargetLang::Wolfram => format!("Log[{}, {}]", lb, lx),
                 _ => format!("log({}, {})", lx, lb),
             }
         }
         ("binomial" | "nCr" | "ncr" | "choose" | "binom", [_, _]) => match lang {
             TargetLang::PythonSympy => format!("sp.binomial({})", joined),
             TargetLang::Excel => format!("COMBIN({})", joined),
-            TargetLang::Wolfram => format!("Binomial[{}]", joined),
             _ => format!("binomial({})", joined),
         },
         ("bessel_j" | "besselj" | "J", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("BesselJ[{}]", joined),
             TargetLang::PythonSympy => format!("sp.besselj({})", joined),
             _ => format!("bessel_j({})", joined),
         },
         ("bessel_y" | "bessely" | "Y", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("BesselY[{}]", joined),
             TargetLang::PythonSympy => format!("sp.bessely({})", joined),
             _ => format!("bessel_y({})", joined),
         },
         ("bessel_i" | "besseli" | "I", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("BesselI[{}]", joined),
             TargetLang::PythonSympy => format!("sp.besseli({})", joined),
             _ => format!("bessel_i({})", joined),
         },
         ("bessel_k" | "besselk" | "K", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("BesselK[{}]", joined),
             TargetLang::PythonSympy => format!("sp.besselk({})", joined),
             _ => format!("bessel_k({})", joined),
         },
         ("beta" | "Beta", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("Beta[{}]", joined),
             TargetLang::PythonSympy => format!("sp.beta({})", joined),
             _ => format!("beta({})", joined),
         },
         ("polylog" | "Li", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("PolyLog[{}]", joined),
             TargetLang::PythonSympy => format!("sp.polylog({})", joined),
             _ => format!("polylog({})", joined),
         },
         ("lambertw" | "W", [_, _]) => match lang {
-            TargetLang::Wolfram => format!("ProductLog[{}]", joined),
             TargetLang::PythonSympy => format!("sp.LambertW({}, {})", rendered[1], rendered[0]),
             _ => format!("lambertw({})", joined),
         },
         _ => match lang {
-            TargetLang::Wolfram => format!("{}[{}]", name, joined),
             TargetLang::Excel => format!("{}({})", name.to_uppercase(), joined),
             _ => format!("{}({})", name, joined),
         },
     }
 }
 
+fn is_library_function(name: &str) -> bool {
+    crate::symbols::is_known_function(name) || matches!(name, "sqrt" | "abs" | "floor" | "ceil")
+}
+
 fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
-    let a = expr_to_code(arg, lang, 0);
-    let a_atom = expr_to_code(arg, lang, 4);
+    if name == "coth" && !matches!(lang, TargetLang::Datenburg | TargetLang::PythonSympy | TargetLang::Matlab | TargetLang::Excel | TargetLang::Wolfram) {
+        let one = format_num_for_lang(1.0, lang);
+        return format!("({one} / {})", call_to_code("tanh", arg, lang));
+    }
+    if matches!(name, "round" | "sign" | "sgn")
+        && let Some(code) = half_away_call(name, &expr_to_code(arg, lang, 0), lang)
+    {
+        return code;
+    }
+    // Rust calls these as methods on the argument, so it must bind tightly there.
+    let method = lang == TargetLang::Rust
+        && matches!(name, "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "sqrt" | "ln" | "exp" | "floor"
+            | "ceil" | "abs" | "log" | "arcsin" | "arccos" | "arctan" | "cot" | "sec" | "csc" | "coth" | "sech" | "csch"
+            | "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh" | "arsinh" | "arcsinh" | "arcosh" | "arccosh"
+            | "artanh" | "arctanh" | "cbrt" | "log2" | "log10");
+    let a = expr_to_code(arg, lang, if method { 4 } else { 0 });
     match lang {
         TargetLang::Datenburg => match name {
             "ln" => format!("ln({})", a),
@@ -1149,21 +1330,21 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
         },
         TargetLang::Rust => match name {
             "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-            | "sqrt" | "cbrt" | "ln" | "log2" | "log10" | "exp" | "floor" | "ceil" | "round"
-            | "abs" => format!("{}.{}()", a_atom, name),
-            "log" => format!("{}.log10()", a_atom),
-            "arcsin" | "asin" => format!("{}.asin()", a_atom),
-            "arccos" | "acos" => format!("{}.acos()", a_atom),
-            "arctan" | "atan" => format!("{}.atan()", a_atom),
-            "arsinh" | "arcsinh" => format!("{}.asinh()", a_atom),
-            "arcosh" | "arccosh" => format!("{}.acosh()", a_atom),
-            "artanh" | "arctanh" => format!("{}.atanh()", a_atom),
-            "cot" => format!("(1.0_f64 / {}.tan())", a_atom),
-            "sec" => format!("(1.0_f64 / {}.cos())", a_atom),
-            "csc" => format!("(1.0_f64 / {}.sin())", a_atom),
-            "coth" => format!("(1.0_f64 / {}.tanh())", a_atom),
-            "sech" => format!("(1.0_f64 / {}.cosh())", a_atom),
-            "csch" => format!("(1.0_f64 / {}.sinh())", a_atom),
+            | "sqrt" | "cbrt" | "ln" | "log2" | "log10" | "exp" | "floor" | "ceil"
+            | "abs" => format!("{}.{}()", a, name),
+            "log" => format!("{}.log10()", a),
+            "arcsin" | "asin" => format!("{}.asin()", a),
+            "arccos" | "acos" => format!("{}.acos()", a),
+            "arctan" | "atan" => format!("{}.atan()", a),
+            "arsinh" | "arcsinh" => format!("{}.asinh()", a),
+            "arcosh" | "arccosh" => format!("{}.acosh()", a),
+            "artanh" | "arctanh" => format!("{}.atanh()", a),
+            "cot" => format!("(1.0_f64 / {}.tan())", a),
+            "sec" => format!("(1.0_f64 / {}.cos())", a),
+            "csc" => format!("(1.0_f64 / {}.sin())", a),
+            "coth" => format!("(1.0_f64 / {}.tanh())", a),
+            "sech" => format!("(1.0_f64 / {}.cosh())", a),
+            "csch" => format!("(1.0_f64 / {}.sinh())", a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::PythonNumpy => match name {
@@ -1180,7 +1361,7 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
             "coth" => format!("(1.0 / np.tanh({}))", a),
             "sech" => format!("(1.0 / np.cosh({}))", a),
             "csch" => format!("(1.0 / np.sinh({}))", a),
-            _ if crate::symbols::is_known_function(name) => format!("np.{}({})", name, a),
+            _ if is_library_function(name) => format!("np.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::PythonSympy => match name {
@@ -1197,7 +1378,9 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
             "double_factorial" | "factorial2" => format!("sp.factorial2({})", a),
             "gamma" | "Gamma" => format!("sp.gamma({})", a),
             "zeta" => format!("sp.zeta({})", a),
-            _ if crate::symbols::is_known_function(name) => format!("sp.{}({})", name, a),
+            "ceil" => format!("sp.ceiling({})", a),
+            "abs" => format!("sp.Abs({})", a),
+            _ if is_library_function(name) => format!("sp.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Cpp => match name {
@@ -1221,7 +1404,7 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
             "coth" => format!("(1.0 / std::tanh({}))", a),
             "sech" => format!("(1.0 / std::cosh({}))", a),
             "csch" => format!("(1.0 / std::sinh({}))", a),
-            _ if crate::symbols::is_known_function(name) => format!("std::{}({})", name, a),
+            _ if is_library_function(name) => format!("std::{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Matlab => match name {
@@ -1251,7 +1434,7 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
             "coth" => format!("(1 / Math.tanh({}))", a),
             "sech" => format!("(1 / Math.cosh({}))", a),
             "csch" => format!("(1 / Math.sinh({}))", a),
-            _ if crate::symbols::is_known_function(name) => format!("Math.{}({})", name, a),
+            _ if is_library_function(name) => format!("Math.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Excel => match name {
@@ -1275,62 +1458,45 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
                 "cot" => "Cot",
                 "sec" => "Sec",
                 "csc" => "Csc",
-                "arcsin" | "asin" => "ArcSin",
-                "arccos" | "acos" => "ArcCos",
-                "arctan" | "atan" => "ArcTan",
-                "arccot" | "acot" => "ArcCot",
-                "arcsec" | "asec" => "ArcSec",
-                "arccsc" | "acsc" => "ArcCsc",
+                "arcsin" => "ArcSin",
+                "arccos" => "ArcCos",
+                "arctan" => "ArcTan",
                 "sinh" => "Sinh",
                 "cosh" => "Cosh",
                 "tanh" => "Tanh",
-                "coth" => "Coth",
-                "sech" => "Sech",
-                "csch" => "Csch",
-                "asinh" | "arsinh" | "arcsinh" => "ArcSinh",
-                "acosh" | "arcosh" | "arccosh" => "ArcCosh",
-                "atanh" | "artanh" | "arctanh" => "ArcTanh",
-                "acoth" | "arcoth" | "arccoth" => "ArcCoth",
-                "asech" | "arsech" | "arcsech" => "ArcSech",
-                "acsch" | "arcsch" | "arccsch" => "ArcCsch",
                 "sqrt" => "Sqrt",
-                "cbrt" => "CubeRoot",
                 "ln" => "Log",
-                "log" | "log10" => "Log10",
-                "log2" => "Log2",
+                "log" => "Log10",
                 "exp" => "Exp",
                 "floor" => "Floor",
                 "ceil" => "Ceiling",
                 "abs" => "Abs",
-                "gamma" | "Gamma" => "Gamma",
-                "lgamma" | "gamma_ln" => "LogGamma",
-                "digamma" | "psi" => "PolyGamma",
-                "zeta" => "Zeta",
-                "erf" => "Erf",
-                "erfc" => "Erfc",
-                "erfinv" => "InverseErf",
-                "Si" => "SinIntegral",
-                "Ci" => "CosIntegral",
-                "Ei" => "ExpIntegralEi",
-                "li" => "LogIntegral",
-                "E1" | "E_1" => "ExpIntegralE[1, ",
-                "fresnel_s" | "fresnels" | "fresnelS" | "S" => "FresnelS",
-                "fresnel_c" | "fresnelc" | "fresnelC" | "C" => "FresnelC",
-                "lambertw" | "W" | "W_0" => "ProductLog",
-                "airy_ai" | "Ai" => "AiryAi",
-                "airy_bi" | "Bi" => "AiryBi",
-                "elliptic_k" | "ellipk" | "K" => "EllipticK",
-                "elliptic_e" | "ellipe" | "E" => "EllipticE",
-                "double_factorial" | "factorial2" => "Factorial2",
-                "euler_totient" | "totient" | "phi" => "EulerPhi",
                 _ => name,
             };
-            if wf.ends_with(", ") {
-                format!("{}{}]", wf, a)
-            } else {
-                format!("{}[{}]", wf, a)
-            }
+            format!("{}[{}]", wf, a)
         }
         _ => format!("{}({})", name, a),
     }
+}
+
+/// `round` takes halves away from zero and `sign(0)` is 0; several libraries differ.
+fn half_away_call(name: &str, x: &str, lang: TargetLang) -> Option<String> {
+    let round = name == "round";
+    Some(match (lang, round) {
+        (TargetLang::Rust, true) => format!("({x}).round()"),
+        (TargetLang::Rust, false) => format!("(if {x} == 0.0 {{ 0.0 }} else {{ ({x}).signum() }})"),
+        (TargetLang::Cpp, true) => format!("std::round({x})"),
+        (TargetLang::Cpp, false) => format!("(({x} > 0.0) - ({x} < 0.0))"),
+        (TargetLang::JavaScript, true) => format!("(Math.sign({x}) * Math.round(Math.abs({x})))"),
+        (TargetLang::JavaScript, false) => format!("Math.sign({x})"),
+        (TargetLang::PythonNumpy, true) => format!("(np.sign({x}) * np.floor(np.abs({x}) + 0.5))"),
+        (TargetLang::PythonNumpy, false) => format!("np.sign({x})"),
+        (TargetLang::PythonSympy, false) => format!("sp.sign({x})"),
+        (TargetLang::Matlab, true) => format!("round({x})"),
+        (TargetLang::Matlab, false) => format!("sign({x})"),
+        (TargetLang::Excel, true) => format!("ROUND({x}, 0)"),
+        (TargetLang::Excel, false) => format!("SIGN({x})"),
+        (TargetLang::Wolfram, false) => format!("Sign[{x}]"),
+        _ => return None,
+    })
 }

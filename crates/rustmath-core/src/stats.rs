@@ -297,7 +297,52 @@ pub fn binomial_pmf(k: u64, n: u64, p: f64) -> f64 {
 }
 
 pub fn binomial_cdf(k: u64, n: u64, p: f64) -> f64 {
-    (0..=k.min(n)).map(|i| binomial_pmf(i, n, p)).sum()
+    let k = k.min(n);
+    if k < DIRECT_SUM_TERMS || p.is_nan() {
+        return (0..=k.min(DIRECT_SUM_TERMS)).map(|i| binomial_pmf(i, n, p)).sum();
+    }
+    if k == n || p <= 0.0 {
+        return 1.0;
+    }
+    if p >= 1.0 {
+        return 0.0;
+    }
+    let (nf, q) = (n as f64, 1.0 - p);
+    let var = nf * p * q;
+    let mode = (nf * p).floor().min(nf);
+    lattice_cdf(k as f64, nf * p, var, (q - p) / var.sqrt(), mode, |i| (nf - i) / (i + 1.0) * (p / q))
+}
+
+/// Up to this many terms a cumulative probability is summed term by term.
+const DIRECT_SUM_TERMS: u64 = 10_000;
+
+/// Cumulative probability of a unimodal integer distribution whose neighbouring
+/// probabilities have the known ratio `P(i+1)/P(i)`. Work grows with the standard
+/// deviation, not with `k`.
+fn lattice_cdf(k: f64, mean: f64, var: f64, skew: f64, mode: f64, ratio: impl Fn(f64) -> f64) -> f64 {
+    if var > 1e12 {
+        // Normal limit with skewness correction; the remaining error is of order 1/var.
+        let z = (k + 0.5 - mean) / var.sqrt();
+        let phi = (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt();
+        return (normal_cdf(z, 0.0, 1.0) - phi * skew * (z * z - 1.0) / 6.0).clamp(0.0, 1.0);
+    }
+    const NEGLIGIBLE: f64 = 1e-20;
+    let (mut below, mut above) = (0.0, 0.0);
+    let mut add = |i: f64, w: f64| if i <= k { below += w } else { above += w };
+    add(mode, 1.0);
+    let (mut i, mut w) = (mode, 1.0);
+    while w > NEGLIGIBLE {
+        w *= ratio(i);
+        i += 1.0;
+        add(i, w);
+    }
+    (i, w) = (mode, 1.0);
+    while w > NEGLIGIBLE && i > 0.0 {
+        i -= 1.0;
+        w /= ratio(i);
+        add(i, w);
+    }
+    below / (below + above)
 }
 
 pub fn poisson_pmf(k: u64, lambda: f64) -> f64 {
@@ -308,7 +353,16 @@ pub fn poisson_pmf(k: u64, lambda: f64) -> f64 {
 }
 
 pub fn poisson_cdf(k: u64, lambda: f64) -> f64 {
-    (0..=k).map(|i| poisson_pmf(i, lambda)).sum()
+    if k < DIRECT_SUM_TERMS || lambda.is_nan() {
+        return (0..=k.min(DIRECT_SUM_TERMS)).map(|i| poisson_pmf(i, lambda)).sum();
+    }
+    if lambda <= 0.0 {
+        return 1.0;
+    }
+    if lambda.is_infinite() {
+        return 0.0;
+    }
+    lattice_cdf(k as f64, lambda, lambda, 1.0 / lambda.sqrt(), lambda.floor(), |i| lambda / (i + 1.0))
 }
 
 pub fn chi2_pdf(x: f64, df: f64) -> f64 {

@@ -1,8 +1,66 @@
 #pragma once
+#include <QWheelEvent>
 #include <QtWidgets>
 #include <functional>
 
 namespace worksheet_controls {
+inline void arrangeRowControls(QVBoxLayout* layout, QWidget* add, QLabel* number, QWidget* remove) {
+    layout->setContentsMargins(0, 2, 0, 2);
+    layout->setSpacing(0);
+    if (add) layout->addWidget(add, 0, Qt::AlignHCenter);
+    else layout->addSpacing(remove->height());
+    layout->addStretch();
+    layout->addWidget(number, 0, Qt::AlignHCenter);
+    layout->addStretch();
+    layout->addWidget(remove, 0, Qt::AlignHCenter);
+}
+
+inline bool confirmDeletion(QWidget* parent, const QString& title, const QString& question) {
+    QMessageBox box(QMessageBox::Question, title, question, QMessageBox::Yes | QMessageBox::No, parent);
+    box.setTextFormat(Qt::PlainText);
+    box.button(QMessageBox::Yes)->setText("Evet");
+    box.button(QMessageBox::No)->setText("Hayır");
+    box.setDefaultButton(QMessageBox::No);
+    box.setEscapeButton(QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
+}
+
+inline bool confirmRowDeletion(QWidget* parent, int number) {
+    return confirmDeletion(parent, "Satırı sil", QString("%1. satırı silmek istiyor musunuz?").arg(number));
+}
+
+
+// Let tall equations and plots keep their intrinsic size above the preferred row height.
+class EquationRow final : public QFrame {
+    QSize withHeight(QSize hint) const {
+        if (auto* paper=parentWidget())
+            hint.setHeight(qMax(hint.height(),paper->property("equationRowHeight").toInt()));
+        return hint;
+    }
+public:
+    explicit EquationRow(QWidget* parent=nullptr) : QFrame(parent) { setMouseTracking(true); }
+    int index = -1;
+    QRubberBand* highlight = nullptr;
+    void mark(bool on) {
+        if (on && !highlight) {
+            highlight=new QRubberBand(QRubberBand::Rectangle,this);
+            highlight->setAttribute(Qt::WA_TransparentForMouseEvents);
+        }
+        if (highlight) {
+            highlight->setGeometry(rect());
+            highlight->setVisible(on);
+        }
+    }
+    void resizeEvent(QResizeEvent* event) override {
+        QFrame::resizeEvent(event);
+        if (highlight) highlight->setGeometry(rect());
+    }
+    std::function<void(int)> moveTo;
+    std::function<void()> selectFormula;
+    QSize minimumSizeHint() const override { return withHeight(QFrame::minimumSizeHint()); }
+    QSize sizeHint() const override { return withHeight(QFrame::sizeHint()); }
+};
+
 class Grip final : public QWidget {
     bool vertical_;
     QPoint origin_;
@@ -188,6 +246,12 @@ public:
     }
 };
 
+// Scrolling over a list must never change its value.
+class StillCombo : public QComboBox {
+protected:
+    void wheelEvent(QWheelEvent* event) override { event->ignore(); }
+};
+
 struct Grid {
     int pitch=20, opacity=35, gap=0;
     QColor color=QColor("#93afd2");
@@ -212,7 +276,7 @@ inline QWidget* gridControls(Grid* grid,QSettings* prefs,QString prefix,
     form->setContentsMargins(4,2,4,2);
     form->setSpacing(4);
     auto number=[=](int row,QString label,QString name,int* value,int min,int max,QString unit){
-        auto* combo=new QComboBox();
+        auto* combo=new StillCombo();
         combo->setObjectName(prefix+"/"+name);
         combo->setAccessibleName(label);
         combo->setEditable(true);
@@ -243,25 +307,40 @@ inline QWidget* gridControls(Grid* grid,QSettings* prefs,QString prefix,
     if (baseline) number(2,"Yazı–çizgi aralığı","gap",&grid->gap,0,60," px");
     auto* color=new QPushButton();
     color->setAccessibleName("Grid rengi");
-    color->setFixedSize(82,25);
+    color->setObjectName(prefix+"/color");
+    color->setFixedSize(25,25);
     auto show=[=]{
-        QPixmap swatch(18,14);
-        swatch.fill(grid->color);
-        color->setIcon(QIcon(swatch));
         color->setToolTip(grid->color.name());
-        color->setText("Renk");
+        color->setAccessibleDescription(grid->color.name());
+        color->setStyleSheet(QString(
+            "QPushButton {background:%1;border:1px solid #8494AA;border-radius:3px;padding:0;}"
+            "QPushButton:hover,QPushButton:focus {border:2px solid #4583DA;}"
+            "QPushButton::menu-indicator {image:none;width:0;}").arg(grid->color.name()));
     };
     show();
-    QObject::connect(color,&QPushButton::clicked,box,[=]{
+    auto choose=[=](QColor value) {
+        if (!value.isValid() || grid->color==value) return;
+        grid->color=value;
+        prefs->setValue(prefix+"/color",value.name());
+        show();
+        refresh();
+    };
+    auto* menu=new QMenu(color);
+    color->setMenu(menu);
+    menu->addAction("Palet",color,[=]{
         QColorDialog picker(grid->color,box);
         picker.setOption(QColorDialog::DontUseNativeDialog);
         picker.setWindowFlags(Qt::Popup);
-        if (picker.exec()!=QDialog::Accepted) return;
-        grid->color=picker.selectedColor();
-        prefs->setValue(prefix+"/color",grid->color.name());
-        show();
-        refresh();
+        if (picker.exec()==QDialog::Accepted) choose(picker.selectedColor());
     });
+    menu->addSeparator();
+    for (auto name : {"#93AFD2","#CBD5E1","#64748B","#000000","#FFFFFF","#2563EB",
+                      "#0E7490","#047857","#D97706","#B91C1C","#7E22CE","#DB2777"}) {
+        QColor value(name);
+        QPixmap sample(16,16);
+        sample.fill(value);
+        menu->addAction(QIcon(sample),name,color,[=]{ choose(value); });
+    }
     form->addWidget(new QLabel("Grid rengi"),3,0);
     form->addWidget(color,3,1);
     form->setColumnStretch(2,1);

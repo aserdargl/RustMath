@@ -3,12 +3,14 @@
 //! `\operatorname{rank}`, `\operatorname{rref}`, `\operatorname{adj}`, `\operatorname{null}`,
 //! `\operatorname{eig}`, `\exp`, `\operatorname{lu}`, `\operatorname{qr}`, `\operatorname{svd}`,
 //! `\operatorname{chol}`, `\operatorname{charpoly}`, `\operatorname{solve}(A, b)`, dot and cross
-//! products, norms, `\otimes` (Kronecker) and `\oplus` (direct sum).
+//! products, norms, `\operatorname{jordan}`, named matrices (`A := …; A^T A`), `\otimes` (Kronecker) and `\oplus` (direct sum).
 //!
 //! Entries are [`Expr`]s: rational matrices are computed exactly, symbolic ones (entries with
 //! letters) symbolically up to 4×4, everything else in floating point.
 
 #![allow(clippy::needless_range_loop)]
+
+mod jordan;
 
 use std::collections::HashMap;
 
@@ -475,9 +477,26 @@ fn eigen(m: &M) -> Result<MatValue, String> {
         let (lo, hi) = (lam("-"), lam("+"));
         return Ok(MatValue::Named(vec![("\\lambda".to_string(), MatValue::Matrix(vec![vec![lo, hi]]))]));
     }
-    let list: Vec<Expr> = match exact_vals {
-        Some(ev) => ev.iter().map(|r| big_to_expr(&BigRational::from_rational(*r))).collect(),
-        None => vals
+    // 3×3 / 4×4 rational: closed forms from the characteristic polynomial (Cardano / Ferrari).
+    let closed = if exact_vals.is_none() && (3..=4).contains(&f.rows) {
+        to_big(m).and_then(|b| {
+            let rm = crate::linalg::RationalMatrix::new(
+                b.data.iter().map(|r| r.iter().map(|x| x.to_rational()).collect::<Option<Vec<_>>>()).collect::<Option<Vec<_>>>()?,
+            )
+            .ok()?;
+            let roots = crate::algebra::polynomial_roots_exact(&rm.characteristic_polynomial().ok()?)?;
+            // Must agree with the numeric spectrum.
+            let ok = roots.len() == vals.len()
+                && roots.iter().all(|(_, (re, im))| vals.iter().any(|z| (z.re - re).abs() + (z.im - im).abs() < 1e-6 * (1.0 + z.abs())));
+            ok.then(|| roots.into_iter().map(|(l, _)| Expr::Var(l)).collect::<Vec<_>>())
+        })
+    } else {
+        None
+    };
+    let list: Vec<Expr> = match (exact_vals, closed) {
+        (Some(ev), _) => ev.iter().map(|r| big_to_expr(&BigRational::from_rational(*r))).collect(),
+        (None, Some(c)) => c,
+        (None, None) => vals
             .iter()
             .map(|z| {
                 let (re, im) = (clean(z.re), clean(z.im));
@@ -496,6 +515,107 @@ fn eigen(m: &M) -> Result<MatValue, String> {
         items.push((format!("v_{{{}}}\\,(\\lambda={})", k + 1, crate::complex::format_real_precise(clean(lambda))), MatValue::Matrix(v)));
     }
     Ok(MatValue::Named(items))
+}
+
+/// Primary matrix functions in real arithmetic, each checked against its defining identity.
+fn matrix_function(name: &str, m: &M) -> Result<M, String> {
+    require_square(m, "Matris fonksiyonu")?;
+    let a = to_f64(m).ok_or("Matris fonksiyonu sayısal girdiler gerektirir")?;
+    let n = a.rows;
+    let id = Matrix::identity(n);
+    let norm1 = |x: &Matrix| x.data.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max);
+    let close = |x: &Matrix, y: &Matrix| -> bool {
+        let d = x.sub(y).map(|d| norm1(&d)).unwrap_or(f64::INFINITY);
+        d <= 1e-8 * (1.0 + norm1(y))
+    };
+    let exp = |x: &Matrix| -> Result<Matrix, String> { to_f64(&expm(&from_f64(x))?).ok_or_else(|| "exp".to_string()) };
+    // sin and cos together: Taylor on A/2^s, then cos 2X = 2cos²X − I, sin 2X = 2 sin X cos X.
+    let sincos = || -> Result<(Matrix, Matrix), String> {
+        let nm = norm1(&a);
+        let s = if nm > 0.25 { (nm / 0.25).log2().ceil() as i32 } else { 0 };
+        let x = a.scale(1.0 / 2f64.powi(s));
+        let x2 = x.mul(&x)?;
+        let (mut sn, mut cs) = (x.clone(), id.clone());
+        let (mut ts, mut tc) = (x.clone(), id.clone());
+        for k in 1..=14 {
+            let k = k as f64;
+            ts = ts.mul(&x2)?.scale(-1.0 / ((2.0 * k) * (2.0 * k + 1.0)));
+            tc = tc.mul(&x2)?.scale(-1.0 / ((2.0 * k - 1.0) * (2.0 * k)));
+            sn = sn.add(&ts)?;
+            cs = cs.add(&tc)?;
+        }
+        for _ in 0..s {
+            let new_s = sn.mul(&cs)?.scale(2.0);
+            cs = cs.mul(&cs)?.scale(2.0).sub(&id)?;
+            sn = new_s;
+        }
+        Ok((sn, cs))
+    };
+    let sqrtm = |x: &Matrix| -> Result<Matrix, String> {
+        // Denman–Beavers: Y → √A, Z → √A⁻¹.
+        let (mut y, mut z) = (x.clone(), id.clone());
+        for _ in 0..100 {
+            let yi = y.inverse().map_err(|_| "Karekök: matrisin negatif/sıfır özdeğeri var (gerçel karekök yok)".to_string())?;
+            let zi = z.inverse().map_err(|_| "Karekök: yineleme tekilleşti".to_string())?;
+            let ny = y.add(&zi)?.scale(0.5);
+            let nz = z.add(&yi)?.scale(0.5);
+            let done = close(&ny, &y);
+            y = ny;
+            z = nz;
+            if done {
+                break;
+            }
+        }
+        if !close(&y.mul(&y)?, x) {
+            return Err("Karekök: gerçel birincil karekök bulunamadı (negatif özdeğer olabilir)".into());
+        }
+        Ok(y)
+    };
+    let out = match name {
+        "sin" => sincos()?.0,
+        "cos" => sincos()?.1,
+        "tan" => {
+            let (s, c) = sincos()?;
+            s.mul(&c.inverse().map_err(|_| "tan: cos(A) tekil".to_string())?)?
+        }
+        "sinh" | "cosh" | "tanh" => {
+            let (e, em) = (exp(&a)?, exp(&a.scale(-1.0))?);
+            let (sh, ch) = (e.sub(&em)?.scale(0.5), e.add(&em)?.scale(0.5));
+            match name {
+                "sinh" => sh,
+                "cosh" => ch,
+                _ => sh.mul(&ch.inverse()?)?,
+            }
+        }
+        "sqrt" | "sqrtm" => sqrtm(&a)?,
+        _ => {
+            // log: inverse scaling and squaring, then the series of log(I + X).
+            let mut x = a.clone();
+            let mut k = 0;
+            while x.sub(&id).map(|d| norm1(&d)).unwrap_or(f64::INFINITY) > 0.2 {
+                x = sqrtm(&x).map_err(|_| "Logaritma: gerçel birincil logaritma yok (negatif/sıfır özdeğer)".to_string())?;
+                k += 1;
+                if k > 60 {
+                    return Err("Logaritma yakınsamadı".into());
+                }
+            }
+            let d = x.sub(&id)?;
+            let (mut sum, mut term) = (Matrix::zeros(n, n), id.clone());
+            for j in 1..=60 {
+                term = term.mul(&d)?;
+                sum = sum.add(&term.scale(if j % 2 == 1 { 1.0 } else { -1.0 } / j as f64))?;
+            }
+            let l = sum.scale(2f64.powi(k));
+            if !close(&exp(&l)?, &a) {
+                return Err("Logaritma: doğrulama başarısız".into());
+            }
+            l
+        }
+    };
+    if out.data.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("Matris fonksiyonu sonlu değil".into());
+    }
+    Ok(from_f64(&out))
 }
 
 fn expm(m: &M) -> Result<M, String> {
@@ -658,12 +778,19 @@ fn decomposition(name: &str, m: &M) -> Result<MatValue, String> {
 
 const MATRIX_FUNCS: &[&str] = &[
     "det", "tr", "trace", "rank", "rref", "adj", "null", "inv", "eig", "exp", "lu", "qr", "svd", "chol",
-    "cholesky", "charpoly", "solve", "transpose", "norm", "kron", "diag", "dot", "cross",
+    "cholesky", "charpoly", "solve", "transpose", "norm", "kron", "diag", "dot", "cross", "sin", "cos", "tan",
+    "sinh", "cosh", "tanh", "sqrt", "sqrtm", "log", "ln", "logm", "jordan",
 ];
 
 /// Whether the list holds a (non-`cases`) matrix anywhere.
 pub fn contains_matrix(list: &MathList) -> bool {
     list.nodes.iter().any(node_has_matrix)
+}
+
+/// Like [`contains_matrix`], also looking into fractions.
+pub fn contains_matrix_anywhere(list: &MathList) -> bool {
+    contains_matrix(list)
+        || list.nodes.iter().any(|n| matches!(n, Node::Fraction { num, den, .. } if contains_matrix(num) || contains_matrix(den)))
 }
 
 fn node_has_matrix(n: &Node) -> bool {
@@ -674,6 +801,7 @@ fn node_has_matrix(n: &Node) -> bool {
         ),
         Node::Script { base, .. } => contains_matrix(base),
         Node::Delimiter { body, .. } => contains_matrix(body),
+        Node::Radical { radicand, index: None } => contains_matrix(radicand),
         _ => false,
     }
 }
@@ -837,6 +965,10 @@ impl<'a> P<'a> {
 
     fn node_value(&self, node: &Node) -> Result<MatValue, String> {
         match node {
+            Node::Radical { radicand, index: None } => match evaluate_list(radicand, self.vars)? {
+                MatValue::Matrix(m) => Ok(MatValue::Matrix(matrix_function("sqrt", &m)?)),
+                other => Ok(other),
+            },
             Node::Matrix { kind, rows } => {
                 let m = self.matrix(rows)?;
                 if *kind == MatrixKind::Pipe {
@@ -975,8 +1107,12 @@ fn apply(name: &str, args: Vec<MatValue>) -> Result<MatValue, String> {
                 MatValue::Named(basis.into_iter().enumerate().map(|(k, v)| (format!("n_{{{}}}", k + 1), Mx(v))).collect())
             }
         }
+        "jordan" => jordan::jordan(&one_matrix(&args, name)?)?,
         "eig" => eigen(&one_matrix(&args, name)?)?,
         "exp" => Mx(expm(&one_matrix(&args, name)?)?),
+        "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "sqrt" | "sqrtm" | "log" | "ln" | "logm" => {
+            Mx(matrix_function(name, &one_matrix(&args, name)?)?)
+        }
         "charpoly" => Sc(charpoly(&one_matrix(&args, name)?)?),
         "norm" => Sc(frobenius(&one_matrix(&args, name)?)),
         "lu" | "qr" | "svd" | "chol" | "cholesky" => decomposition(name, &one_matrix(&args, name)?)?,
@@ -1012,9 +1148,10 @@ fn apply(name: &str, args: Vec<MatValue>) -> Result<MatValue, String> {
 }
 
 fn evaluate_list(list: &MathList, vars: &HashMap<String, f64>) -> Result<MatValue, String> {
-    let mut p = P { nodes: &list.nodes, i: 0, vars };
+    let nodes: Vec<Node> = list.nodes.iter().filter(|n| !matches!(n, Node::Styled { style: crate::ast::StyleKind::Space(_), .. })).cloned().collect();
+    let mut p = P { nodes: &nodes, i: 0, vars };
     let v = p.expr()?;
-    if p.i != list.nodes.len() {
+    if p.i != nodes.len() {
         return Err("Matris ifadesinin sonu ayrıştırılamadı".into());
     }
     Ok(v)
@@ -1025,7 +1162,91 @@ pub fn evaluate_matrix_expr(list: &MathList, vars: &HashMap<String, f64>) -> Res
     evaluate_list(list, vars)
 }
 
-/// LaTeX in, LaTeX out.
+/// Replaces symbols named in `defs` by their (parenthesised) definitions.
+pub fn substitute_symbols(list: &MathList, defs: &HashMap<String, MathList>) -> MathList {
+    let go = |l: &MathList| substitute_symbols(l, defs);
+    MathList::from_nodes(
+        list.nodes
+            .iter()
+            .map(|n| match n {
+                Node::Symbol { display, .. } if defs.contains_key(display) => {
+                    Node::Delimiter { kind: DelimiterKind::Paren, body: defs[display].clone() }
+                }
+                Node::Script { base, sup, sub } => {
+                    // `A^T` is a transpose even when a matrix named `T` exists.
+                    let transpose = sup.as_ref().is_some_and(|s| crate::export::to_unicode_plain(s).trim() == "T");
+                    Node::Script {
+                        base: go(base),
+                        sup: sup.as_ref().map(|s| if transpose { s.clone() } else { go(s) }),
+                        sub: sub.clone(),
+                    }
+                }
+                Node::Delimiter { kind, body } => Node::Delimiter { kind: *kind, body: go(body) },
+                Node::Radical { radicand, index } => Node::Radical { radicand: go(radicand), index: index.clone() },
+                Node::Fraction { num, den, kind } => Node::Fraction { num: go(num), den: go(den), kind: *kind },
+                Node::Matrix { kind, rows } => {
+                    Node::Matrix { kind: *kind, rows: rows.iter().map(|r| r.iter().map(go).collect()).collect() }
+                }
+                other => other.clone(),
+            })
+            .collect(),
+    )
+}
+
+fn node_count(list: &MathList) -> usize {
+    list.nodes
+        .iter()
+        .map(|n| match n {
+            Node::Script { base, .. } => 1 + node_count(base),
+            Node::Delimiter { body, .. } => 1 + node_count(body),
+            Node::Matrix { rows, .. } => 1 + rows.iter().flatten().map(node_count).sum::<usize>(),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Statements separated by `;` or line breaks: `A := …; B := …; A B`. Returns the value of the
+/// last one. A name must be defined before it is used.
+pub fn evaluate_matrix_program(source: &str, vars: &HashMap<String, f64>) -> Result<MatValue, String> {
+    let mut statements = vec![String::new()];
+    let mut previous = ' ';
+    for c in source.chars() {
+        // `\;` is a LaTeX space
+        if c == '\n' || c == ';' && previous != '\\' {
+            statements.push(String::new());
+        } else if let Some(s) = statements.last_mut() {
+            s.push(c);
+        }
+        previous = c;
+    }
+    let mut defs: HashMap<String, MathList> = HashMap::new();
+    let mut last = None;
+    for text in statements.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let parts = [":=", "≔", "\\coloneqq", "\\coloneq"].iter().find_map(|t| text.split_once(t));
+        let (name, body) = parts.map_or((None, text), |(n, b)| (Some(n.trim()), b));
+        if let Some(n) = name
+            && !crate::evaluation_scope::is_valid_ident(n)
+        {
+            return Err(format!("Geçersiz ad: {n}"));
+        }
+        let names: Vec<String> = defs.keys().cloned().collect();
+        let list = crate::cas::coalesce_known_aliases(&crate::parse_auto(body), &names);
+        let list = substitute_symbols(&list, &defs);
+        if node_count(&list) > 50_000 {
+            return Err("Tanımlar zinciri çok uzun".into());
+        }
+        last = Some(evaluate_list(&list, vars)?);
+        if let Some(n) = name {
+            if let Some(MatValue::Named(_)) = last {
+                return Err(format!("{n} tek bir matris veya sayı olmalı"));
+            }
+            defs.insert(n.to_string(), list);
+        }
+    }
+    last.ok_or_else(|| "Boş ifade".into())
+}
+
+/// LaTeX in, LaTeX out; accepts definitions like [`evaluate_matrix_program`].
 pub fn evaluate_matrix_latex(source: &str) -> Result<String, String> {
-    Ok(evaluate_list(&crate::parse_auto(source), &HashMap::new())?.to_latex())
+    Ok(evaluate_matrix_program(source, &HashMap::new())?.to_latex())
 }

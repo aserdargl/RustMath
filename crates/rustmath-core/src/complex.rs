@@ -89,10 +89,12 @@ impl Complex {
         self.im.abs() < 1e-10
     }
 
+    /// Drop a part that is only a rounding residue of the other one.
     pub fn cleaned(self) -> Self {
+        let residue = 1e-12 * self.abs().min(1.0);
         Self {
-            re: if self.re.abs() < 1e-12 { 0.0 } else { self.re },
-            im: if self.im.abs() < 1e-12 { 0.0 } else { self.im },
+            re: if self.re.abs() < residue { 0.0 } else { self.re },
+            im: if self.im.abs() < residue { 0.0 } else { self.im },
         }
     }
 
@@ -422,6 +424,10 @@ impl Complex {
     }
 
     pub fn format_latex(self) -> String {
+        self.format_cartesian()
+    }
+
+    pub fn format_cartesian(self) -> String {
         let c = self.cleaned();
         if c.im == 0.0 {
             return fmt_f(c.re);
@@ -525,8 +531,10 @@ fn fmt_f(v: f64) -> String {
     if !v.is_finite() {
         return format!("{}", v);
     }
-    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 {
+    if (v - v.round()).abs() < 1e-10 && v.abs() < 1e12 && (v == 0.0 || v.abs() > 0.5) {
         format!("{}", v.round() as i64)
+    } else if v.abs() < 1e-4 || v.abs() >= 1e12 {
+        crate::evaluation_scope::format_f64(v)
     } else {
         let s = format!("{:.6}", v);
         s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -535,7 +543,7 @@ fn fmt_f(v: f64) -> String {
 
 impl fmt::Display for Complex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.format_latex())
+        write!(f, "{}", self.format_cartesian())
     }
 }
 
@@ -566,25 +574,14 @@ impl Mul for Complex {
 impl Div for Complex {
     type Output = Self;
     fn div(self, rhs: Self) -> Self {
-        // Overflow-safe Smith's formula
-        if rhs.re.abs() >= rhs.im.abs() {
-            if rhs.re == 0.0 {
-                return Self::new(f64::NAN, f64::NAN);
-            }
-            let r = rhs.im / rhs.re;
-            let denom = rhs.re + rhs.im * r;
-            Self::new(
-                (self.re + self.im * r) / denom,
-                (self.im - self.re * r) / denom,
-            )
-        } else {
-            let r = rhs.re / rhs.im;
-            let denom = rhs.im + rhs.re * r;
-            Self::new(
-                (self.re * r + self.im) / denom,
-                (self.im * r - self.re) / denom,
-            )
-        }
+        // Scale first: the square of a tiny or huge divisor leaves the number range.
+        let size = rhs.re.abs().max(rhs.im.abs());
+        let rhs = Self::new(rhs.re / size, rhs.im / size);
+        let denom = rhs.norm_sqr() * size;
+        Self::new(
+            (self.re * rhs.re + self.im * rhs.im) / denom,
+            (self.im * rhs.re - self.re * rhs.im) / denom,
+        )
     }
 }
 
@@ -1565,7 +1562,7 @@ pub fn eval_complex(expr: &Expr, vars: &HashMap<String, Complex>) -> Result<Comp
         Expr::Mul(a, b) => Ok(eval_complex(a, vars)? * eval_complex(b, vars)?),
         Expr::Div(a, b) => {
             let bv = eval_complex(b, vars)?;
-            if bv.abs() < 1e-300 {
+            if bv == Complex::ZERO {
                 return Err("Karmaşık sıfıra bölme hatası".into());
             }
             check_finite(eval_complex(a, vars)? / bv, "Bölme")

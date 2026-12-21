@@ -117,7 +117,12 @@ impl Series {
                 continue;
             }
             match out.last_mut() {
-                Some((lc, lp)) if (*lp - p).abs() < EPS_POW => *lc = simplify(&add(lc.clone(), c)),
+                Some((lc, lp)) if (*lp - p).abs() < EPS_POW => {
+                    let sum = simplify(&add(lc.clone(), c.clone()));
+                    // Irrational coefficients that cancel leave rounding dust, not a term.
+                    let size = num(lc).unwrap_or(0.0).abs() + num(&c).unwrap_or(0.0).abs();
+                    *lc = if num(&sum).is_some_and(|v| v.abs() <= 1e-14 * size) { Expr::Num(0.0) } else { sum };
+                }
                 _ => out.push((c, p)),
             }
         }
@@ -207,7 +212,87 @@ impl Series {
     }
 }
 
-/// Series of algebraic expressions in `s` (sums, products, quotients, constant powers).
+/// `Σ a_j r^j` (`a_0` included) for a series `r` without constant term; `coeff(j)` is exact.
+fn compose(r: &Series, coeff: impl Fn(usize) -> Expr) -> Series {
+    let mut sum = Series::constant(coeff(0));
+    if is_zero(&sum.terms[0].0) {
+        sum.terms.clear();
+    }
+    if r.terms.is_empty() {
+        sum.valid_to = r.valid_to;
+        return sum;
+    }
+    let mut power = Series::constant(one());
+    for j in 1..=SERIES_TERMS {
+        power = power.mul(r);
+        let c = coeff(j);
+        if !is_zero(&c) {
+            sum = sum.add(&power.mul(&Series::constant(c)));
+        }
+    }
+    sum.valid_to = sum.valid_to.min(r.valid_to).min(r.lead_pow() * (SERIES_TERMS as f64 + 1.0));
+    let valid = sum.valid_to;
+    Series::normalise(sum.terms, valid)
+}
+
+/// Taylor composition `f(u)` for functions analytic at the limit of `u`.
+fn call_series(f: &str, u: &Series) -> Option<Series> {
+    if u.lead_pow() < -EPS_POW || u.valid_to <= EPS_POW {
+        return None;
+    }
+    let (c0, rest): (Vec<_>, Vec<_>) = u.terms.iter().cloned().partition(|t| t.1.abs() < EPS_POW);
+    let r = Series { terms: rest, valid_to: u.valid_to };
+    let c0 = c0.into_iter().next().map_or(Expr::Num(0.0), |t| t.0);
+    let c = num(&c0)?;
+    let factorial = |j: usize| (1..=j).map(|k| k as f64).product::<f64>();
+    let ratio = |n: f64, d: f64| simplify(&div(Expr::Num(n), Expr::Num(d)));
+    let sin_r = || compose(&r, |j| if j % 2 == 1 { ratio(if j % 4 == 1 { 1.0 } else { -1.0 }, factorial(j)) } else { Expr::Num(0.0) });
+    let cos_r = || compose(&r, |j| if j % 2 == 0 { ratio(if j % 4 == 0 { 1.0 } else { -1.0 }, factorial(j)) } else { Expr::Num(0.0) });
+    let exp_r = |sign: f64| compose(&r, |j| ratio(if j % 2 == 1 { sign } else { 1.0 }, factorial(j)));
+    let at = |g: &str| {
+        let e = simplify(&Expr::Call(g.into(), Box::new(c0.clone())));
+        Series::constant(if num(&e).is_some_and(|v| v.abs() < 1e-14) { Expr::Num(0.0) } else { e })
+    };
+    let sin = || if c == 0.0 { sin_r() } else { at("sin").mul(&cos_r()).add(&at("cos").mul(&sin_r())) };
+    let cos = || if c == 0.0 { cos_r() } else { at("cos").mul(&cos_r()).add(&at("sin").mul(&sin_r()).neg()) };
+    let exp = |sign: f64| {
+        let front = if c == 0.0 { one() } else { exp_of(if sign > 0.0 { c0.clone() } else { neg(c0.clone()) }) };
+        Series::constant(front).mul(&exp_r(sign))
+    };
+    let half = Series::constant(Expr::Num(0.5));
+    Some(match f {
+        "sin" => sin(),
+        "cos" => cos(),
+        "tan" => sin().mul(&cos().pow(-1.0)?),
+        "cot" => cos().mul(&sin().pow(-1.0)?),
+        "sec" => cos().pow(-1.0)?,
+        "csc" => sin().pow(-1.0)?,
+        "exp" => exp(1.0),
+        "sinh" => exp(1.0).add(&exp(-1.0).neg()).mul(&half),
+        "cosh" => exp(1.0).add(&exp(-1.0)).mul(&half),
+        "tanh" => exp(1.0).add(&exp(-1.0).neg()).mul(&exp(1.0).add(&exp(-1.0)).pow(-1.0)?),
+        "sqrt" => u.pow(0.5)?,
+        "ln" if c > 0.0 => {
+            let scaled = r.mul(&Series::constant(simplify(&div(one(), c0.clone()))));
+            let tail = compose(&scaled, |j| if j == 0 { Expr::Num(0.0) } else { ratio(if j % 2 == 1 { 1.0 } else { -1.0 }, j as f64) });
+            at("ln").add(&tail)
+        }
+        "arctan" | "atan" if c == 0.0 => {
+            compose(&r, |j| if j % 2 == 1 { ratio(if j % 4 == 1 { 1.0 } else { -1.0 }, j as f64) } else { Expr::Num(0.0) })
+        }
+        "arcsin" | "asin" if c == 0.0 => compose(&r, |j| {
+            if j % 2 == 0 {
+                return Expr::Num(0.0);
+            }
+            // (2m)! / (4^m (m!)² (2m+1))
+            let m = (j - 1) / 2;
+            ratio(factorial(2 * m), 4f64.powi(m as i32) * factorial(m).powi(2) * j as f64)
+        }),
+        _ => return None,
+    })
+}
+
+/// Series in `s` of sums, products, quotients, constant powers and analytic functions.
 fn series(e: &Expr) -> Option<Series> {
     if !contains_var_calc(e, S) {
         return num(e).map(|_| Series::constant(e.clone()));
@@ -220,6 +305,8 @@ fn series(e: &Expr) -> Option<Series> {
         Expr::Mul(a, b) => Some(series(a)?.mul(&series(b)?)),
         Expr::Div(a, b) => Some(series(a)?.mul(&series(b)?.pow(-1.0)?)),
         Expr::Pow(base, k) if !contains_var_calc(k, S) => series(base)?.pow(num(k)?),
+        Expr::Pow(base, k) if matches!(base.as_ref(), Expr::Var(v) if v == "e") => call_series("exp", &series(k)?),
+        Expr::Call(f, a) => call_series(f, &series(a)?),
         _ => None,
     }
 }
@@ -284,9 +371,14 @@ fn lim0_uncached(e: &Expr, depth: u32) -> Lim {
         return if dir > 0 { inf_with_sign(sign) } else { Lim::Fin(Expr::Num(0.0)) };
     }
     if matches!(e, Expr::Add(..) | Expr::Sub(..) | Expr::Mul(..) | Expr::Div(..) | Expr::Pow(..))
-        && let Some((c, p)) = lead(e)
+        && let Some(x) = series(e)
     {
-        return from_lead(c, p);
+        match x.terms.first() {
+            Some((c, p)) if *p < x.valid_to - EPS_POW => return from_lead(c.clone(), *p),
+            // Identically zero, e.g. `0/s²`; or every term up to a positive order cancels.
+            None if x.valid_to > EPS_POW => return Lim::Fin(Expr::Num(0.0)),
+            _ => {}
+        }
     }
     match e {
         Expr::Var(v) if v == S => Lim::Fin(Expr::Num(0.0)),
@@ -647,7 +739,7 @@ fn defined_on_side(e: &Expr) -> bool {
 /// Numerical sanity check of a finite result at finite points (catches algebra slips).
 fn plausible(e: &Expr, value: &Expr) -> bool {
     let Some(v) = num(value) else { return true };
-    let samples: Vec<f64> = [1e-4, 1e-5, 1e-6].iter().filter_map(|&h| sample(e, h)).collect();
+    let samples: Vec<f64> = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6].iter().filter_map(|&h| sample(e, h)).collect();
     samples.is_empty() || samples.iter().any(|x| (x - v).abs() <= 1e-2 * (1.0 + v.abs()))
 }
 
@@ -676,6 +768,10 @@ fn same(a: &Lim, b: &Lim) -> bool {
 pub(crate) fn exact_limit(expr: &Expr, var: &str, point: LimitPoint) -> Option<LimitResult> {
     // The recursion (limits, derivatives, simplification) can be deep in debug builds;
     // run it on a thread with a generous stack.
+    // The browser build has no threads.
+    if cfg!(target_arch = "wasm32") {
+        return exact_limit_inner(expr, var, point);
+    }
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)

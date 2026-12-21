@@ -4,17 +4,21 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::audit::Audit;
 
 /// Result of running a live Lean 4 compiler check (`lean --stdin`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lean4VerifyResult {
     /// Whether a `lean` binary was found on `PATH`.
     pub available: bool,
-    /// `true` if Lean 4 exited with status 0 and zero errors (and no `sorry` warnings).
+    /// `true` if Lean accepted the code and it proves a theorem from the standard axioms alone
+    /// (no `sorry`, no user `axiom`, no compiler-trusted `native_decide`).
     pub verified: bool,
     /// Parsed compiler messages / goal states / errors.
     pub messages: Vec<String>,
@@ -34,7 +38,7 @@ pub fn warmup_lean4_server() {
         return;
     };
     let warmup_code = "import Mathlib\n\ntheorem _rustmath_warmup : 1 + 1 = 2 := by ring\n";
-    let _ = verify_via_persistent_lsp(&lean_bin, &lake_bin, &lake_dir, warmup_code);
+    let _ = verify_via_persistent_lsp(&lean_bin, &lake_bin, &lake_dir, warmup_code, usize::MAX >> 1);
 }
 
 /// Verify a Lean 4 snippet using a warm persistent Lean 4 LSP server (`lake env lean --server`)
@@ -68,18 +72,27 @@ pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
         None
     };
 
+    let audit = Audit::new(lean_code);
+    let (audited_code, user_lines) = audit.instrument(lean_code);
+
     if let (Some(lake), Some(dir)) = (lake_bin.as_deref(), lake_dir.as_deref())
-        && let Ok(result) = verify_via_persistent_lsp(&lean_bin, lake, dir, lean_code) {
-            return result;
+    {
+        match verify_via_persistent_lsp(&lean_bin, lake, dir, &audited_code, user_lines) {
+            Ok((result, answers)) => return conclude(result, &audit, &answers),
+            // A second run would only wait for the same limit again.
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return timed_out(),
+            Err(_) => {}
         }
+    }
 
     let output = match run_lean_stdin(
         &lean_bin,
         lake_bin.as_deref(),
         lake_dir.as_deref(),
-        lean_code,
+        &audited_code,
     ) {
         Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return timed_out(),
         Err(e) => {
             return Lean4VerifyResult {
                 available: true,
@@ -111,6 +124,7 @@ pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
         };
     }
 
+    let (raw, answers) = split_answers(&raw, user_lines);
     let messages: Vec<String> = raw
         .lines()
         .map(str::trim)
@@ -118,12 +132,120 @@ pub fn verify_lean4_code(lean_code: &str) -> Lean4VerifyResult {
         .map(str::to_string)
         .collect();
     let has_sorry_warn = is_sorry_diagnostic(&raw);
-    Lean4VerifyResult {
+    let result = Lean4VerifyResult {
         available: true,
         verified: output.status.success() && !has_sorry_warn,
         messages,
         raw_output: raw,
+    };
+    conclude(result, &audit, &answers)
+}
+
+fn time_limit() -> Duration {
+    let seconds = std::env::var("RUSTMATH_LEAN_TIMEOUT_SECS").ok().and_then(|s| s.trim().parse().ok());
+    Duration::from_secs(seconds.filter(|&s| s > 0).unwrap_or(600))
+}
+
+fn timed_out() -> Lean4VerifyResult {
+    Lean4VerifyResult {
+        available: true,
+        verified: false,
+        messages: vec![format!(
+            "Lean 4 denetimi {} saniyede bitmediği için durduruldu. Süreyi `RUSTMATH_LEAN_TIMEOUT_SECS` ile değiştirebilirsiniz.",
+            time_limit().as_secs()
+        )],
+        raw_output: String::new(),
     }
+}
+
+/// Ends a process and everything it started. `lake env lean` runs Lean as a child of Lake,
+/// and that child would otherwise keep running and hold the pipes open.
+fn kill_tree(pid: u32) {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("taskkill");
+        c.args(["/F", "/T", "/PID", &pid.to_string()]);
+        c
+    } else {
+        let mut c = Command::new("kill");
+        c.args(["-KILL", "--", &format!("-{pid}")]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    configure_no_window(&mut cmd);
+    let _ = cmd.status();
+}
+
+/// Kills the process tree when the time limit passes before the guard is dropped.
+struct Watchdog {
+    done: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl Watchdog {
+    fn start(pid: u32, limit: Duration) -> Self {
+        let (done, wait) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let expired = wait.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout);
+            if expired {
+                kill_tree(pid);
+            }
+            expired
+        });
+        Self { done: Some(done), thread: Some(thread) }
+    }
+
+    /// Stop watching; `true` if the process had to be killed.
+    fn expired(mut self) -> bool {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> bool {
+        self.done.take();
+        self.thread.take().is_some_and(|t| t.join().unwrap_or(false))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn timeout_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, "Lean 4 time limit")
+}
+
+/// Withdraw the verdict when the accepted code does not establish a theorem.
+fn conclude(mut result: Lean4VerifyResult, audit: &Audit, answers: &str) -> Lean4VerifyResult {
+    if result.verified
+        && let Some(reason) = audit.objection(answers) {
+            result.verified = false;
+            result.messages.insert(0, reason);
+        }
+    result
+}
+
+/// Separate Lean's output for the user's lines from its answers to the appended queries.
+fn split_answers(raw: &str, user_lines: usize) -> (String, String) {
+    let is_answer = |line: &str| {
+        line.strip_prefix("<stdin>:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|number| number.parse::<usize>().ok())
+            .is_some_and(|number| number > user_lines)
+    };
+    let mut own = Vec::new();
+    let mut answers = Vec::new();
+    let mut in_answers = false;
+    for line in raw.lines() {
+        if line.starts_with("<stdin>:") || line.starts_with('\'') {
+            // `#print axioms` output carries no position on stdin.
+            in_answers = is_answer(line)
+                || line.contains("' depends on axioms: [")
+                || line.contains("' does not depend on any axioms");
+        }
+        if in_answers { answers.push(line) } else { own.push(line) }
+    }
+    (own.join("\n"), answers.join("\n"))
 }
 
 fn is_sorry_diagnostic(message: &str) -> bool {
@@ -136,6 +258,12 @@ fn configure_no_window(_cmd: &mut Command) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         _cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        // Its own group, so `kill_tree` reaches the processes it starts.
+        use std::os::unix::process::CommandExt;
+        _cmd.process_group(0);
     }
 }
 
@@ -152,6 +280,7 @@ struct LeanLspSession {
 
 impl Drop for LeanLspSession {
     fn drop(&mut self) {
+        kill_tree(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -230,6 +359,7 @@ impl LeanLspSession {
             next_req_id: 2,
         };
 
+        let watchdog = Watchdog::start(sess.child.id(), time_limit());
         sess.send_msg(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -242,7 +372,11 @@ impl LeanLspSession {
         }))?;
 
         loop {
-            let msg = sess.recv_msg()?;
+            let msg = match sess.recv_msg() {
+                Ok(msg) => msg,
+                Err(_) if watchdog.expired() => return Err(timeout_error()),
+                Err(e) => return Err(e),
+            };
             if msg.get("id").and_then(Value::as_i64) == Some(1) {
                 break;
             }
@@ -296,7 +430,8 @@ impl LeanLspSession {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
-    fn check_code(&mut self, code: &str) -> std::io::Result<Lean4VerifyResult> {
+    /// Check `code`; diagnostics after the first `user_lines` lines are returned separately.
+    fn check_code(&mut self, code: &str, user_lines: usize) -> std::io::Result<(Lean4VerifyResult, String)> {
         self.version += 1;
         let ver = self.version;
         if !self.opened {
@@ -378,6 +513,7 @@ impl LeanLspSession {
         let mut has_sorry = false;
         let mut raw_parts = Vec::new();
         let mut messages = Vec::new();
+        let mut answers = String::new();
 
         for d in &latest_diags {
             let sev = d.get("severity").and_then(Value::as_i64).unwrap_or(1);
@@ -392,6 +528,11 @@ impl LeanLspSession {
                 .pointer("/range/start/line")
                 .and_then(Value::as_i64)
                 .map(|l| l + 1);
+            if line_no.is_some_and(|l| l > user_lines as i64) {
+                answers.push_str(text);
+                answers.push('\n');
+                continue;
+            }
             let prefix = match (sev, line_no) {
                 (1, Some(l)) => format!("Satır {} (hata): ", l),
                 (2, Some(l)) => format!("Satır {} (uyarı): ", l),
@@ -407,12 +548,13 @@ impl LeanLspSession {
             }
         }
 
-        Ok(Lean4VerifyResult {
+        let result = Lean4VerifyResult {
             available: true,
             verified: !has_error && !has_sorry,
             messages,
             raw_output: raw_parts.join("\n"),
-        })
+        };
+        Ok((result, answers))
     }
 }
 
@@ -421,7 +563,8 @@ fn verify_via_persistent_lsp(
     lake_bin: &std::path::Path,
     lake_dir: &std::path::Path,
     lean_code: &str,
-) -> std::io::Result<Lean4VerifyResult> {
+    user_lines: usize,
+) -> std::io::Result<(Lean4VerifyResult, String)> {
     let lock = LEAN_LSP_SESSION.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -436,10 +579,16 @@ fn verify_via_persistent_lsp(
             *guard = Some(LeanLspSession::start(lean_bin, lake_bin, lake_dir)?);
         }
         if let Some(sess) = guard.as_mut() {
-            match sess.check_code(lean_code) {
+            let watchdog = Watchdog::start(sess.child.id(), time_limit());
+            let checked = sess.check_code(lean_code, user_lines);
+            let expired = watchdog.expired();
+            match checked {
                 Ok(res) => return Ok(res),
                 Err(_) => {
                     *guard = None;
+                    if expired {
+                        return Err(timeout_error());
+                    }
                 }
             }
         }
@@ -568,9 +717,50 @@ fn run_lean_stdin(
         .stderr(Stdio::piped());
     configure_no_window(&mut cmd);
 
+    run_with_limit(cmd, lean_code, time_limit())
+}
+
+fn run_with_limit(mut cmd: Command, input: &str, limit: Duration) -> std::io::Result<std::process::Output> {
     let mut child = cmd.spawn()?;
+    let watchdog = Watchdog::start(child.id(), limit);
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(lean_code.as_bytes());
+        let _ = stdin.write_all(input.as_bytes());
     }
-    child.wait_with_output()
+    let output = child.wait_with_output();
+    if watchdog.expired() { Err(timeout_error()) } else { output }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_past_the_limit_is_killed_with_its_children() {
+        // The shell starts a second process that holds the output pipe open.
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 60 127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 60; true"]);
+            c
+        };
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_no_window(&mut cmd);
+        let start = std::time::Instant::now();
+        let err = run_with_limit(cmd, "", Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_run_within_the_limit_keeps_its_output() {
+        let mut cmd = if cfg!(windows) { Command::new("cmd") } else { Command::new("sh") };
+        cmd.args(if cfg!(windows) { ["/C", "echo ok"] } else { ["-c", "echo ok"] });
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_no_window(&mut cmd);
+        let output = run_with_limit(cmd, "", Duration::from_secs(60)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
 }

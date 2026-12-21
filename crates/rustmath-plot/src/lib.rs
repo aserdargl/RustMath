@@ -49,6 +49,12 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn differential_binding_is_reserved() {
+        let vars = std::collections::HashMap::from([("d".to_owned(), 2.0)]);
+        assert!(crate::PlotSampler::compile("d*x", "x", vars, &[]).is_err());
+    }
+
+    #[test]
     fn sample_2d_curve_detects_asymptote_and_batch_samples() {
         let inv = sample_plot_curve("1 / x", "x", -2.0, 2.0, 200, HashMap::new(), &[]).unwrap();
         assert!(!inv.discontinuities.is_empty());

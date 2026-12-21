@@ -71,6 +71,9 @@ pub struct BatchPlotRequest {
     pub aliases: Vec<String>,
 }
 
+/// Larger values would overflow the span arithmetic; the viewport clips long before this.
+const VALUE_LIMIT: f64 = 1e300;
+
 fn default_var() -> String {
     String::from("x")
 }
@@ -99,10 +102,18 @@ impl PlotSampler {
         if trimmed.is_empty() {
             return Err("Boş ifade çizilemez".into());
         }
+        rustmath_core::evaluation_scope::check_bindings(&vars)?;
         let raw_ast = parse_auto(trimmed);
         let ast = coalesce_known_aliases(&raw_ast, aliases);
         let parsed = mathlist_to_expr(&ast)?;
 
+        let sampler = Self::from_expression(parsed, var_name, vars);
+        rustmath_core::evaluation_scope::check_variable_binding(sampler.var_name())?;
+        Ok(sampler)
+    }
+
+    /// Sample a computed expression without printing and parsing it again.
+    pub fn from_expression(parsed: Expr, var_name: &str, vars: HashMap<String, f64>) -> Self {
         let mut chosen_var = var_name.trim().to_string();
         let expr = match parsed {
             Expr::Equation(lhs, rhs) => {
@@ -142,11 +153,9 @@ impl PlotSampler {
             chosen_var = String::from("x");
         }
 
-        Ok(Self {
-            expr,
-            var_name: chosen_var,
-            base_vars: vars,
-        })
+        let mut vars = vars;
+        vars.retain(|name, _| rustmath_core::evaluation_scope::check_variable_binding(name).is_ok());
+        Self { expr, var_name: chosen_var, base_vars: vars }
     }
 
     pub fn var_name(&self) -> &str {
@@ -154,7 +163,10 @@ impl PlotSampler {
     }
 
     pub fn set_var(&mut self, name: impl Into<String>, value: f64) {
-        self.base_vars.insert(name.into(), value);
+        let name = name.into();
+        if rustmath_core::evaluation_scope::check_variable_binding(&name).is_ok() {
+            self.base_vars.insert(name, value);
+        }
     }
 
     /// Evaluate the compiled expression at a single point `x`.
@@ -170,7 +182,8 @@ impl PlotSampler {
         let (x0_range, x1_range) = if x_min < x_max {
             (x_min, x_max)
         } else {
-            (x_max, x_min + 1.0)
+            // Limits given in reverse describe the same range.
+            (x_max, if x_min > x_max { x_min } else { x_min + 1.0 })
         };
         let n = num_samples.clamp(16, 50_000);
         let dx = (x1_range - x0_range) / (n - 1) as f64;
@@ -183,7 +196,7 @@ impl PlotSampler {
         for i in 0..n {
             let x = x0_range + dx * i as f64;
             crate::bind(&mut env, &self.var_name, x);
-            let y = eval(&self.expr, &env).ok().filter(|v| v.is_finite() && v.abs() < 1e12);
+            let y = eval(&self.expr, &env).ok().filter(|v| v.abs() < VALUE_LIMIT);
             raw_x.push(x);
             raw_y.push(y);
             if let Some(yv) = y {
@@ -204,7 +217,7 @@ impl PlotSampler {
 
         let eval_fast = |env: &mut HashMap<String, f64>, x: f64| -> Option<f64> {
             crate::bind(env, &self.var_name, x);
-            eval(&self.expr, env).ok().filter(|v| v.is_finite() && v.abs() < 1e12)
+            eval(&self.expr, env).ok().filter(|v| v.abs() < VALUE_LIMIT)
         };
 
         let mut iv_env: HashMap<String, Interval> = self
@@ -240,7 +253,12 @@ impl PlotSampler {
                     } else {
                         false
                     };
-                    let suspected = dy > jump_detect_dy || interval_pole;
+                    // A step stands out from its neighbours even when it is small on the plot.
+                    let step = |a: Option<f64>, b: f64| a.map_or(0.0, |a| (a - b).abs());
+                    let local = step(i.checked_sub(2).and_then(|k| raw_y[k]), py)
+                        .max(step(raw_y.get(i + 1).copied().flatten(), cy));
+                    let stands_out = dy > 3.0 * local + 1e-9 * robust_span;
+                    let suspected = dy > jump_detect_dy || interval_pole || stands_out;
                     let mut broke = false;
 
                     if suspected {
@@ -277,7 +295,7 @@ impl PlotSampler {
 
                     if !broke {
                         // Sign-change root refinement on continuous spans
-                        if py == 0.0 {
+                        if py == 0.0 && cy != 0.0 {
                             push_unique_root(&mut roots, prev_x, dx);
                         } else if ((py < 0.0 && cy > 0.0) || (py > 0.0 && cy < 0.0))
                             && let Some(rx) = bisect_root(&mut env, prev_x, x, py, &eval_fast) {
@@ -428,10 +446,13 @@ fn refine_discontinuity(
     let mut ya = y0;
     let mut yb = y1;
 
-    for _ in 0..14 {
+    for _ in 0..40 {
         let mid = 0.5 * (a + b);
+        if mid <= a || mid >= b {
+            break;
+        }
         env.insert(var_name.to_string(), mid);
-        let ym_opt = eval(expr, env).ok().filter(|v| v.is_finite() && v.abs() < 1e12);
+        let ym_opt = eval(expr, env).ok().filter(|v| v.abs() < VALUE_LIMIT);
         match ym_opt {
             None => {
                 // Pole / hole sits right around mid
@@ -464,7 +485,7 @@ fn refine_discontinuity(
     let max_mag = ya.abs().max(yb.abs());
     let x_mid = 0.5 * (a + b);
 
-    // If narrowing the interval by 2^14 still leaves a large vertical gap, it is a true discontinuity!
+    // A continuous curve closes the gap as the interval narrows by up to 2^40; a jump keeps it.
     if max_mag > robust_span * 15.0 && (ya * yb < 0.0 || max_mag > 1e4) {
         return Some(PlotDiscontinuity {
             x: x_mid,
@@ -473,7 +494,7 @@ fn refine_discontinuity(
             kind: DiscontinuityKind::Asymptote,
         });
     }
-    if final_dy > (robust_span * 0.08).max(1e-3) {
+    if final_dy > 0.25 * (y1 - y0).abs() && final_dy > 1e-9 * robust_span {
         return Some(PlotDiscontinuity {
             x: x_mid,
             y_left: Some(ya),

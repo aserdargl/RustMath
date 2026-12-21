@@ -31,7 +31,7 @@ fn trigonometric_general_solutions() {
         format!(r"x = -\frac{{\pi}}{{6}} + 2k\pi,\quad x = \frac{{\pi}}{{2}} + 2k\pi,\quad x = \frac{{7\pi}}{{6}} + 2k\pi{z}")
     );
     let cos = solve(r"\cos(x)=-\frac{\sqrt{3}}{2}");
-    assert!(cos.contains(r"\frac{5\pi}{6}") && cos.contains(r"-\frac{5\pi}{6}"), "{cos}");
+    assert_eq!(cos, format!(r"x = \pm \frac{{5\pi}}{{6}} + 2k\pi{z}"));
     assert_eq!(solve(r"\sin(x)=2"), r"\emptyset");
 }
 

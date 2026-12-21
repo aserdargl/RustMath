@@ -192,6 +192,7 @@ fn evaluate(
     mode: Rounding,
     certify: bool,
 ) -> Result<String, String> {
+    crate::evaluation_scope::check_bindings(vars)?;
     if digits > 10000 {
         return Err("En fazla 10000 ondalık basamak".into());
     }
@@ -233,7 +234,14 @@ fn evaluate(
         if p > 30000 {
             break;
         }
-        let value = decimal_eval(&expr, &exact, p, &peak)?;
+        let value = match decimal_eval(&expr, &exact, p, &peak) {
+            Ok(v) => v,
+            // Special functions (Bessel, Airy, ζ, Si, …) exist only as certified enclosures.
+            Err(e) if e.starts_with("Desteklenmeyen") => {
+                return certified::rounded(&expr, &exact, digits, mode).map_err(|_| e);
+            }
+            Err(e) => return Err(e),
+        };
         if p < digits + peak.get() + 12 {
             continue;
         }

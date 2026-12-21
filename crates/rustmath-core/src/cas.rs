@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashMap};
 use crate::ast::{
     BigOpKind, DelimiterKind, FractionKind, MathList, Node, SymbolClass,
 };
-use crate::parser::parse_latex;
 mod calculus_operators;
 
 /// Comparison operator used in piecewise function branch conditions.
@@ -103,6 +102,12 @@ pub struct CasReport {
 
 /// Analyze a `MathList` with given variable bindings.
 pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasReport {
+    if let Err(error) = crate::evaluation_scope::check_bindings(vars) {
+        return CasReport {
+            expr: None, variables: Vec::new(), numeric_value: None,
+            matrix_determinant: None, error: Some(error),
+        };
+    }
     // Special case: single numeric square matrix -> compute determinant!
     if list.nodes.len() == 1
         && let Node::Matrix { rows, .. } = &list.nodes[0]
@@ -155,7 +160,74 @@ pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasRepo
     }
 }
 
-pub(crate) fn collect_vars(expr: &Expr, out: &mut BTreeSet<String>) {
+impl Expr {
+    /// Rebuild this node with `f` applied to each direct child expression.
+    ///
+    /// The match is exhaustive on purpose: a new variant must decide here what its children
+    /// are, instead of being skipped silently by every rewrite.
+    pub(crate) fn map_children(&self, f: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
+        fn cond(c: &Condition, f: &mut dyn FnMut(&Expr) -> Expr) -> Condition {
+            match c {
+                Condition::Always => Condition::Always,
+                Condition::Compare(a, op, b) => {
+                    Condition::Compare(Box::new(f(a)), *op, Box::new(f(b)))
+                }
+                Condition::And(a, b) => Condition::And(Box::new(cond(a, f)), Box::new(cond(b, f))),
+                Condition::Or(a, b) => Condition::Or(Box::new(cond(a, f)), Box::new(cond(b, f))),
+            }
+        }
+        match self {
+            Expr::Num(_) | Expr::ExactInt(_) | Expr::Var(_) => self.clone(),
+            Expr::Neg(a) => Expr::Neg(Box::new(f(a))),
+            Expr::Abs(a) => Expr::Abs(Box::new(f(a))),
+            Expr::Factorial(a) => Expr::Factorial(Box::new(f(a))),
+            Expr::Add(a, b) => Expr::Add(Box::new(f(a)), Box::new(f(b))),
+            Expr::Sub(a, b) => Expr::Sub(Box::new(f(a)), Box::new(f(b))),
+            Expr::Mul(a, b) => Expr::Mul(Box::new(f(a)), Box::new(f(b))),
+            Expr::Div(a, b) => Expr::Div(Box::new(f(a)), Box::new(f(b))),
+            Expr::Pow(a, b) => Expr::Pow(Box::new(f(a)), Box::new(f(b))),
+            Expr::Equation(a, b) => Expr::Equation(Box::new(f(a)), Box::new(f(b))),
+            Expr::Compare(a, op, b) => Expr::Compare(Box::new(f(a)), *op, Box::new(f(b))),
+            Expr::Call(name, a) => Expr::Call(name.clone(), Box::new(f(a))),
+            Expr::CallMulti(name, args) => {
+                Expr::CallMulti(name.clone(), args.iter().map(f).collect())
+            }
+            Expr::Index(base, indices) => {
+                let base = Box::new(f(base));
+                Expr::Index(base, indices.iter().map(f).collect())
+            }
+            Expr::Piecewise(branches) => Expr::Piecewise(
+                branches
+                    .iter()
+                    .map(|(value, c)| {
+                        let value = f(value);
+                        (value, cond(c, f))
+                    })
+                    .collect(),
+            ),
+            Expr::Sum { var, start, end, body } => Expr::Sum {
+                var: var.clone(),
+                start: Box::new(f(start)),
+                end: Box::new(f(end)),
+                body: Box::new(f(body)),
+            },
+            Expr::Prod { var, start, end, body } => Expr::Prod {
+                var: var.clone(),
+                start: Box::new(f(start)),
+                end: Box::new(f(end)),
+                body: Box::new(f(body)),
+            },
+            Expr::Integral { var, lower, upper, body } => Expr::Integral {
+                var: var.clone(),
+                lower: Box::new(f(lower)),
+                upper: Box::new(f(upper)),
+                body: Box::new(f(body)),
+            },
+        }
+    }
+}
+
+pub fn collect_vars(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Num(_) | Expr::ExactInt(_) => {}
         Expr::Var(v) => {
@@ -269,6 +341,34 @@ enum Token {
     },
 }
 
+/// Deepest expression tree the engine accepts. Evaluation, simplification and the other
+/// passes recurse over the tree, and a program's main thread has a 1 MB stack on Windows.
+const MAX_EXPR_DEPTH: usize = 400;
+
+fn too_deep() -> String {
+    format!("İfade çok uzun veya çok iç içe (en fazla {MAX_EXPR_DEPTH} düzey). Parçalara bölün")
+}
+
+fn deeper_than(expr: &Expr, limit: usize) -> bool {
+    let Some(limit) = limit.checked_sub(1) else { return true };
+    let any = |list: &[Expr]| list.iter().any(|e| deeper_than(e, limit));
+    match expr {
+        Expr::Neg(a) | Expr::Abs(a) | Expr::Factorial(a) | Expr::Call(_, a) => deeper_than(a, limit),
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) | Expr::Pow(a, b)
+        | Expr::Equation(a, b) | Expr::Compare(a, _, b) => deeper_than(a, limit) || deeper_than(b, limit),
+        Expr::CallMulti(_, args) => any(args),
+        Expr::Index(a, args) => deeper_than(a, limit) || any(args),
+        Expr::Sum { start, end, body, .. } | Expr::Prod { start, end, body, .. } => {
+            deeper_than(start, limit) || deeper_than(end, limit) || deeper_than(body, limit)
+        }
+        Expr::Integral { lower, upper, body, .. } => {
+            deeper_than(lower, limit) || deeper_than(upper, limit) || deeper_than(body, limit)
+        }
+        Expr::Piecewise(branches) => branches.iter().any(|(value, _)| deeper_than(value, limit)),
+        _ => false,
+    }
+}
+
 pub fn mathlist_to_expr(list: &MathList) -> Result<Expr, String> {
     if list.is_empty() {
         return Err("Boş ifade".into());
@@ -277,8 +377,11 @@ pub fn mathlist_to_expr(list: &MathList) -> Result<Expr, String> {
     if tokens.is_empty() {
         return Err("Değerlendirilebilir terim yok".into());
     }
-    let mut p = ExprParser { tokens: &tokens, pos: 0 };
+    let mut p = ExprParser { tokens: &tokens, pos: 0, signs: 0 };
     let expr = p.parse_equation()?;
+    if deeper_than(&expr, MAX_EXPR_DEPTH) {
+        return Err(too_deep());
+    }
     if p.pos < p.tokens.len() {
         return Err("İfadenin tamamı ayrıştırılamadı (beklenmeyen son ek)".into());
     }
@@ -311,6 +414,7 @@ fn function_call(
             "Y" | "bessel_y" => Expr::CallMulti("bessel_y".into(), vec![sub_expr, arg]),
             "I" | "bessel_i" => Expr::CallMulti("bessel_i".into(), vec![sub_expr, arg]),
             "K" | "bessel_k" => Expr::CallMulti("bessel_k".into(), vec![sub_expr, arg]),
+            "polygamma" => Expr::CallMulti("polygamma".into(), vec![sub_expr, arg]),
             "E" if sub_expr == Expr::Num(1.0) => Expr::Call("E1".into(), Box::new(arg)),
             _ => return Err("Desteklenmeyen fonksiyon alt indisi".into()),
         }
@@ -427,7 +531,8 @@ fn parse_parenthesized_deriv_order(sup: &MathList) -> Option<usize> {
 fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut i = 0;
-    let nodes = &list.nodes;
+    let merged = list.merge_number_bases();
+    let nodes = &merged.nodes;
 
     while i < nodes.len() {
         match &nodes[i] {
@@ -618,6 +723,14 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                             if let Some(Token::Var(prev)) = tokens.last_mut() {
                                 let (base, ord) = split_deriv_var(prev);
                                 *prev = canonical_deriv_var(base, ord + 1);
+                            } else if let Some(Token::Func(name, None, None)) = tokens.last_mut()
+                                && let Some(prime) = match name.as_str() {
+                                    "airy_ai" | "Ai" => Some("airy_ai_prime"),
+                                    "airy_bi" | "Bi" => Some("airy_bi_prime"),
+                                    _ => None,
+                                }
+                            {
+                                *name = prime.into();
                             } else {
                                 return Err("Türev işareti (') bir değişkenden sonra gelmelidir".into());
                             }
@@ -688,6 +801,13 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                             }
                         } else if *class == SymbolClass::Binary || *class == SymbolClass::Relation {
                             return Err(format!("Desteklenmeyen operatör: '{}'", display.trim()));
+                        } else if display == "," {
+                            // A comma closing pasted display math is only punctuation.
+                            if i + 1 < nodes.len() {
+                                return Err("Beklenmeyen virgül. Ondalık ayırıcı olarak nokta kullanın (örn. 3.5)".into());
+                            }
+                        } else if matches!(class, SymbolClass::Punct | SymbolClass::Open | SymbolClass::Close) {
+                            return Err(format!("Beklenmeyen sembol: '{}'", display.trim()));
                         }
                     }
                 }
@@ -776,6 +896,14 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     && let Node::Symbol { latex, display, .. } = &base.nodes[0]
                     && let Some(fn_name) = greek_symbol_fn_name(latex, display)
                 {
+                    // `\psi^{(n)}(x)` is the n-th derivative, not a power.
+                    if fn_name == "digamma"
+                        && let Some(order) = sup.as_ref().and_then(parse_parenthesized_deriv_order)
+                    {
+                        tokens.push(Token::Func("polygamma".into(), None, Some(Expr::Num(order as f64))));
+                        i += 1;
+                        continue;
+                    }
                     tokens.push(Token::Func(
                         fn_name.into(),
                         sup.as_ref().map(mathlist_to_expr).transpose()?,
@@ -987,6 +1115,8 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
 struct ExprParser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    /// Leading signs seen so far; each one is a recursive call.
+    signs: usize,
 }
 
 impl<'a> ExprParser<'a> {
@@ -1017,7 +1147,10 @@ impl<'a> ExprParser<'a> {
 
     fn parse_add(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_mul()?;
-        loop {
+        for steps in 0.. {
+            if steps > MAX_EXPR_DEPTH {
+                return Err(too_deep());
+            }
             match self.peek() {
                 Some(Token::Plus) => {
                     self.bump();
@@ -1053,7 +1186,10 @@ impl<'a> ExprParser<'a> {
 
     fn parse_mul(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_unary()?;
-        loop {
+        for steps in 0.. {
+            if steps > MAX_EXPR_DEPTH {
+                return Err(too_deep());
+            }
             match self.peek() {
                 Some(Token::Mul) => {
                     self.bump();
@@ -1110,6 +1246,12 @@ impl<'a> ExprParser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
+        if matches!(self.peek(), Some(Token::Plus | Token::Minus)) {
+            self.signs += 1;
+            if self.signs > MAX_EXPR_DEPTH {
+                return Err(too_deep());
+            }
+        }
         match self.peek() {
             Some(Token::Plus) => {
                 self.bump();
@@ -1126,7 +1268,10 @@ impl<'a> ExprParser<'a> {
 
     fn parse_postfix(&mut self) -> Result<Expr, String> {
         let mut expr = self.parse_primary()?;
-        loop {
+        for steps in 0.. {
+            if steps > MAX_EXPR_DEPTH {
+                return Err(too_deep());
+            }
             match self.peek() {
                 Some(Token::Bang) => {
                     self.bump();
@@ -1244,7 +1389,7 @@ impl<'a> ExprParser<'a> {
                         k += 1;
                     }
                     let body = if let Some(end) = own {
-                        let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos };
+                        let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos, signs: self.signs };
                         let body = inner.parse_add()?;
                         if inner.pos != end {
                             return Err("İntegralin içi ayrıştırılamadı".into());
@@ -1278,6 +1423,11 @@ impl<'a> ExprParser<'a> {
                     if upper.is_some() {
                         return Err("Limitte üst sınır kullanılamaz".into());
                     }
+                    if let Some(target) = calculus_operators::vector_target(lower.as_ref()) {
+                        let (vars, point) = target?;
+                        let body = self.parse_mul()?;
+                        return calculus_operators::vector_limit(&body, &vars, &point);
+                    }
                     let (var, point) = calculus_operators::target(lower.as_ref())?;
                     let body = self.parse_mul()?;
                     calculus_operators::limit(&body, &var, point)
@@ -1293,14 +1443,19 @@ impl<'a> ExprParser<'a> {
                         (Some(Token::Var(d)), Some(Token::Var(a))) if d == "d" && matches!(a.as_str(), "A" | "V" | "S")
                     );
                     let end = self.tokens.len().saturating_sub(if element { 2 } else { count * 2 });
-                    if end <= self.pos {
+                    if end < self.pos {
                         return Err("Çok katlı integralde ifade veya diferansiyel eksik".into());
                     }
-                    let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos };
-                    let mut body = inner.parse_add()?;
-                    if inner.pos != end {
-                        return Err("Çok katlı integralin içi ayrıştırılamadı".into());
-                    }
+                    let mut body = if end == self.pos {
+                        Expr::Num(1.0)
+                    } else {
+                        let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos, signs: self.signs };
+                        let expr = inner.parse_add()?;
+                        if inner.pos != end {
+                            return Err("Çok katlı integralin içi ayrıştırılamadı".into());
+                        }
+                        expr
+                    };
                     let mut order = Vec::new();
                     if element {
                         let mut vars = BTreeSet::new();
@@ -1352,7 +1507,7 @@ impl<'a> ExprParser<'a> {
                         return Err("Çizgi integralinde diferansiyel eksik (dz)".into());
                     }
                     let var = var.clone();
-                    let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos };
+                    let mut inner = ExprParser { tokens: &self.tokens[..end], pos: self.pos, signs: self.signs };
                     let body = inner.parse_add()?;
                     if inner.pos != end {
                         return Err("Çizgi integralinin içi ayrıştırılamadı".into());
@@ -1546,6 +1701,10 @@ fn is_valid_var_symbol(display: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
+    // `30°` and `20 °C` reach the unit engine as ordinary symbols.
+    if display == "°" {
+        return true;
+    }
     if !(first.is_alphabetic() || first == '_') {
         return false;
     }
@@ -1603,6 +1762,11 @@ pub fn eval(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
 
 /// Evaluate one parsed formula across many samples. Failure is local to each point.
 pub fn eval_batch(expr: &Expr, variable: &str, samples: &[f64], vars: &HashMap<String,f64>) -> Vec<Result<f64,String>> {
+    if let Err(error) = crate::evaluation_scope::check_variable_binding(variable)
+        .and_then(|_| crate::evaluation_scope::check_bindings(vars))
+    {
+        return vec![Err(error); samples.len()];
+    }
     let mut env = vars.clone();
     env.entry(variable.to_owned()).or_default();
     samples.iter().map(|&x| {
@@ -1665,8 +1829,21 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 .ok_or_else(|| format!("Tanımsız değişken: {}", name)),
         },
         Expr::Neg(a) => Ok(-eval(a, vars)?),
-        Expr::Add(a, b) => Ok(eval(a, vars)? + eval(b, vars)?),
-        Expr::Sub(a, b) => Ok(eval(a, vars)? - eval(b, vars)?),
+        Expr::Add(..) | Expr::Sub(..) => {
+            // Long sums nest to the left; walking the spine keeps the stack flat.
+            let mut terms = Vec::new();
+            let mut head = expr;
+            while let Expr::Add(a, b) | Expr::Sub(a, b) = head {
+                terms.push((b.as_ref(), matches!(head, Expr::Sub(..))));
+                head = a.as_ref();
+            }
+            let mut total = eval(head, vars)?;
+            for (term, minus) in terms.into_iter().rev() {
+                let v = eval(term, vars)?;
+                total = if minus { total - v } else { total + v };
+            }
+            Ok(total)
+        }
         Expr::Mul(a, b) => {
             // Evaluate equal real square roots before rounding either factor.
             let radicand = match a.as_ref() {
@@ -1836,6 +2013,9 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     crate::special::lambertw_branch(ki, *x)
                 }
                 ("polylog" | "Li", [s, x]) => crate::special::polylog(*s, *x),
+                ("EllipticF" | "ellipticF" | "EllipticE" | "ellipticE" | "sn" | "cn" | "dn", args @ [_, _]) => {
+                    crate::elliptic::eval_call(name, args).ok_or("Bilinmeyen fonksiyon")?
+                }
                 ("gcd", list) if !list.is_empty() => {
                     let mut acc = 0_u128;
                     for &v in list {
@@ -1909,7 +2089,8 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 ("max", list) if !list.is_empty() => {
                     Ok(list.iter().copied().fold(f64::NEG_INFINITY, f64::max))
                 }
-                ("clamp", [x, lo, hi]) => Ok(x.clamp(*lo, *hi)),
+                ("clamp", [x, lo, hi]) if lo <= hi => Ok(x.clamp(*lo, *hi)),
+                ("clamp", [_, _, _]) => Err("clamp: alt sınır üst sınırdan büyük olamaz".into()),
                 ("normal_pdf", [x, mu, sigma]) => Ok(crate::stats::normal_pdf(*x, *mu, *sigma)),
                 ("normal_cdf", [x, mu, sigma]) => Ok(crate::stats::normal_cdf(*x, *mu, *sigma)),
                 ("normal_quantile", [p, mu, sigma]) => Ok(crate::stats::normal_quantile(*p, *mu, *sigma)),
@@ -2089,6 +2270,7 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     Err("Gerçel tanım kümesi dışında".into())
                 }
                 "ln" => Ok(x.ln()),
+                "log1p" => Ok(x.ln_1p()),
                 "log" | "log10" => Ok(x.log10()),
                 "log2" => Ok(x.log2()),
                 "exp" => Ok(x.exp()),
@@ -2136,6 +2318,8 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 "airy_ai_prime" | "Ai_prime" | "aiprime" => crate::special::airy_ai_prime(x),
                 "airy_bi" | "Bi" => crate::special::airy_bi(x),
                 "airy_bi_prime" | "Bi_prime" | "biprime" => crate::special::airy_bi_prime(x),
+                "Cl2" => crate::elliptic::clausen2(x),
+                "Ti2" => crate::elliptic::ti2(x),
                 "elliptic_k" | "ellipk" | "K" => crate::special::elliptic_k(x),
                 "elliptic_e" | "ellipe" | "E" => crate::special::elliptic_e(x),
                 "hypot" => Ok(x.abs()),
@@ -2267,6 +2451,9 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
             body,
         } => {
             let s = discrete_bound(start, vars)?;
+            if matches!(end.as_ref(), Expr::Num(v) if *v == f64::INFINITY) {
+                return crate::series::infinite_sum(body, var, s, vars);
+            }
             let e = discrete_bound(end, vars)?;
             if s.abs_diff(e) > 100_000 {
                 return Err("Toplam aralığı çok büyük".into());
@@ -2286,6 +2473,9 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
             body,
         } => {
             let s = discrete_bound(start, vars)?;
+            if matches!(end.as_ref(), Expr::Num(v) if *v == f64::INFINITY) {
+                return crate::series::infinite_product(body, var, s, vars);
+            }
             let e = discrete_bound(end, vars)?;
             if s.abs_diff(e) > 10_000 {
                 return Err("Çarpım aralığı çok büyük".into());
@@ -3321,6 +3511,9 @@ fn diff_call_multi(name: &str, args: &[Expr], var: &str) -> Result<Expr, String>
             let outer = Expr::CallMulti("polygamma".into(), vec![np1, u.clone()]);
             Ok(chain_mul(outer, du))
         }
+        ("EllipticF" | "ellipticF" | "EllipticE" | "ellipticE" | "sn" | "cn" | "dn", [u, m]) => {
+            diff_elliptic(name, u, m, var)
+        }
         ("polylog" | "Li", [s, u]) => {
             if contains_var(s, var) {
                 return Err(
@@ -3694,6 +3887,7 @@ fn diff_raw(expr: &Expr, var: &str) -> Result<Expr, String> {
                 // Exponentials, logarithms, roots
                 "exp" => Expr::Call("exp".into(), u.clone()),
                 "ln" => Expr::Div(Box::new(Expr::Num(1.0)), u.clone()),
+                "log1p" => Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Add(Box::new(Expr::Num(1.0)), u.clone()))),
                 "log" | "log10" => Expr::Div(
                     Box::new(Expr::Num(1.0)),
                     Box::new(Expr::Mul(
@@ -3818,6 +4012,13 @@ fn diff_raw(expr: &Expr, var: &str) -> Result<Expr, String> {
                 "airy_bi" | "Bi" => Expr::Call("airy_bi_prime".into(), u.clone()),
                 "airy_bi_prime" | "Bi_prime" | "biprime" => {
                     Expr::Mul(u.clone(), Box::new(Expr::Call("airy_bi".into(), u.clone())))
+                }
+
+                "Ti2" => Expr::Div(Box::new(Expr::Call("arctan".into(), u.clone())), u.clone()),
+                "Cl2" => {
+                    let half = Expr::Div(u.clone(), Box::new(Expr::Num(2.0)));
+                    let two_sin = Expr::Mul(Box::new(Expr::Num(2.0)), Box::new(Expr::Call("sin".into(), Box::new(half))));
+                    Expr::Neg(Box::new(Expr::Call("ln".into(), Box::new(Expr::Abs(Box::new(two_sin))))))
                 }
 
                 // Complete elliptic integrals K(m), E(m) in parameter m = k^2
@@ -4054,158 +4255,6 @@ fn contains_var(expr: &Expr, var: &str) -> bool {
     set.contains(var)
 }
 
-/// Multi-start Newton-Raphson numeric root finder for `f(var) = 0`.
-/// Find real roots of `expr` (or `lhs = rhs`) with respect to `var`.
-///
-/// Uses companion-matrix eigenvalues for univariate polynomials (finding all real roots
-/// across `ℝ`), and analytic-derivative Newton-Raphson + Brent bracketing for general expressions.
-pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> Vec<f64> {
-    let target = match expr {
-        Expr::Equation(lhs, rhs) => Expr::Sub(lhs.clone(), rhs.clone()),
-        other => other.clone(),
-    };
-
-    // Substitute known base_vars into a copy for polynomial detection
-    let mut substituted = target.clone();
-    for (k, &v) in base_vars {
-        if k != var {
-            substituted = crate::calculus::substitute(&substituted, k, &Expr::Num(v));
-        }
-    }
-    if let Some(poly) = crate::poly::UniPoly::from_expr(&simplify(&substituted), var)
-        && poly.degree() >= 1
-            && let Some(roots) = polynomial_real_roots(&poly) {
-                return roots;
-            }
-
-    let mut roots: Vec<f64> = Vec::new();
-    let mut local = base_vars.clone();
-    local.entry(var.to_owned()).or_default();
-    let analytic_deriv = differentiate(&target, var).ok();
-
-    let eval_at = |x: f64, map: &mut HashMap<String, f64>| -> Option<f64> {
-        *map.get_mut(var)? = x;
-        eval(&target, map).ok().filter(|v| v.is_finite())
-    };
-
-    let push_root = |roots: &mut Vec<f64>, val: f64| {
-        let clean = if val.abs() < 1e-9 { 0.0 } else { val };
-        if !roots.iter().any(|r| (r - clean).abs() < 1e-5) {
-            roots.push(clean);
-        }
-    };
-
-    // 1. Bracketing + Brent's method on [-100, 100]
-    let grid: Vec<f64> = (-200..=200).map(|k| k as f64 * 0.5).collect();
-    for w in grid.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let (Some(fa), Some(fb)) = (eval_at(a, &mut local), eval_at(b, &mut local)) else {
-            continue;
-        };
-        if fa.abs() < 1e-11 {
-            push_root(&mut roots, a);
-        } else if fa * fb < 0.0
-            && let Some(r) = brent_root(&mut |x| eval_at(x, &mut local), a, b, 1e-12, 60)
-            && eval_at(r, &mut local).is_some_and(|v| v.abs() < 1e-8) {
-                push_root(&mut roots, r);
-            }
-    }
-
-    // 2. Analytic-derivative Newton-Raphson from seed points (catches even-multiplicity tangent roots)
-    let seeds: Vec<f64> = (-25..=25).map(|k| k as f64 * 0.5).collect();
-    for seed in seeds {
-        let mut x = seed;
-        let mut converged = false;
-        for _ in 0..45 {
-            let Some(fx) = eval_at(x, &mut local) else {
-                break;
-            };
-            if fx.abs() < 1e-10 {
-                converged = true;
-                break;
-            }
-            let df = if let Some(ref d_expr) = analytic_deriv {
-                // eval_at just bound x in this environment.
-                eval(d_expr, &local).ok().filter(|v| v.is_finite())
-            } else {
-                let h = 1e-6;
-                match (eval_at(x + h, &mut local), eval_at(x - h, &mut local)) {
-                    (Some(fp), Some(fm)) => Some((fp - fm) / (2.0 * h)),
-                    _ => None,
-                }
-            };
-            let Some(df) = df else {
-                break;
-            };
-            if df.abs() < 1e-12 {
-                break;
-            }
-            let next = x - fx / df;
-            if !next.is_finite() || next.abs() > 1e6 {
-                break;
-            }
-            if (next - x).abs() < 1e-10 {
-                x = next;
-                if let Some(check) = eval_at(x, &mut local)
-                    && check.abs() < 1e-7 {
-                        converged = true;
-                    }
-                break;
-            }
-            x = next;
-        }
-        if converged {
-            push_root(&mut roots, x);
-        }
-    }
-    roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    roots
-}
-
-fn polynomial_real_roots(poly: &crate::poly::UniPoly) -> Option<Vec<f64>> {
-    let n = poly.degree();
-    if n == 0 {
-        return Some(Vec::new());
-    }
-    if n == 1 {
-        let r = -poly.coeffs[0].to_f64() / poly.coeffs[1].to_f64();
-        return Some(vec![r]);
-    }
-    let monic = poly.monic()?;
-    let mut comp = crate::linalg::Matrix::zeros(n, n);
-    for i in 1..n {
-        comp.data[i][i - 1] = 1.0;
-    }
-    for i in 0..n {
-        comp.data[i][n - 1] = -monic.coeffs[i].to_f64();
-    }
-    let eigs = comp.eigenvalues().ok()?;
-    let mut roots: Vec<f64> = Vec::new();
-    let deriv = poly.derivative()?;
-    for c in eigs {
-        if c.im.abs() < 1e-6 {
-            // Polish with 4 Newton steps on the polynomial
-            let mut x = c.re;
-            for _ in 0..6 {
-                let fx = poly.eval_f64(x);
-                let dfx = deriv.eval_f64(x);
-                if dfx.abs() < 1e-14 {
-                    break;
-                }
-                x -= fx / dfx;
-            }
-            if poly.eval_f64(x).abs() < 1e-5 {
-                let clean = if x.abs() < 1e-9 { 0.0 } else { x };
-                if !roots.iter().any(|r| (r - clean).abs() < 1e-5) {
-                    roots.push(clean);
-                }
-            }
-        }
-    }
-    roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Some(roots)
-}
-
 fn brent_root<F>(f: &mut F, mut a: f64, mut b: f64, tol: f64, max_iter: usize) -> Option<f64>
 where
     F: FnMut(f64) -> Option<f64>,
@@ -4273,6 +4322,9 @@ where
 }
 
 mod formatting;
+mod notation;
+mod roots;
+pub use roots::find_roots;
 pub use formatting::*;
 
 // ============================================================================
@@ -4477,4 +4529,51 @@ pub fn eval_matrix_determinant(rows: &[Vec<MathList>], vars: &HashMap<String, f6
         }
     }
     Some(det)
+}
+
+/// Derivatives of incomplete elliptic integrals (both arguments) and Jacobi functions (first).
+fn diff_elliptic(name: &str, u: &Expr, m: &Expr, var: &str) -> Result<Expr, String> {
+    let multi = |f: &str| Expr::CallMulti(f.into(), vec![u.clone(), m.clone()]);
+    let mul = |a: Expr, b: Expr| Expr::Mul(Box::new(a), Box::new(b));
+    let div = |a: Expr, b: Expr| Expr::Div(Box::new(a), Box::new(b));
+    let sub = |a: Expr, b: Expr| Expr::Sub(Box::new(a), Box::new(b));
+    let num = Expr::Num;
+    let sin = Expr::Call("sin".into(), Box::new(u.clone()));
+    let root = Expr::Call(
+        "sqrt".into(),
+        Box::new(sub(num(1.0), mul(m.clone(), Expr::Pow(Box::new(sin.clone()), Box::new(num(2.0)))))),
+    );
+    let first = matches!(name, "EllipticF" | "ellipticF");
+    let by_u = match name {
+        "sn" => mul(multi("cn"), multi("dn")),
+        "cn" => Expr::Neg(Box::new(mul(multi("sn"), multi("dn")))),
+        "dn" => Expr::Neg(Box::new(mul(m.clone(), mul(multi("sn"), multi("cn"))))),
+        _ if first => div(num(1.0), root.clone()),
+        _ => root.clone(),
+    };
+    let mut parts = Vec::new();
+    if contains_var(u, var) {
+        parts.push(chain_mul(by_u, diff_raw(u, var)?));
+    }
+    if contains_var(m, var) {
+        let two_m = mul(num(2.0), m.clone());
+        let by_m = match name {
+            "sn" | "cn" | "dn" => return Err("Jacobi fonksiyonunun m parametresine göre türevi desteklenmiyor".into()),
+            _ if first => {
+                let co = sub(num(1.0), m.clone());
+                let cos = Expr::Call("cos".into(), Box::new(u.clone()));
+                sub(
+                    sub(div(multi("EllipticE"), mul(two_m.clone(), co.clone())), div(multi("EllipticF"), two_m)),
+                    div(mul(sin, cos), mul(mul(num(2.0), co), root)),
+                )
+            }
+            _ => div(sub(multi("EllipticE"), multi("EllipticF")), two_m),
+        };
+        parts.push(chain_mul(by_m, diff_raw(m, var)?));
+    }
+    Ok(match parts.len() {
+        0 => num(0.0),
+        1 => parts.remove(0),
+        _ => sum_exprs(parts),
+    })
 }
