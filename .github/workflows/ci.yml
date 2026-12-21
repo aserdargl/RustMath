@@ -121,7 +121,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then cli+=.exe; fi
           python crates/rustmath-core/tests/check_rounding.py "$cli"
       - name: Build the browser module
-        run: cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
+        run: cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown --target-dir target
       - name: Install matching wasm-bindgen CLI
         shell: bash
         run: |

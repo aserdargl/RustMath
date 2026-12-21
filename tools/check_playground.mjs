@@ -24,3 +24,9 @@ assert.match(theorem, / = \(3 : ℝ\) := by/);
 editor.free();
 const curve = JSON.parse(bindings.sample_plot_2d_json("x^2", "x", -1, 1, 20, "{}"));
 assert.ok(curve.xs.length > 0 && curve.ys.length === curve.xs.length);
+// The browser has no threads, so recursive solvers must run in place.
+const solved = JSON.parse(bindings.solve_steps_json("x^2 - 5x + 6 = 0", "x"));
+assert.match(JSON.stringify(solved), /x_\{1\} = 2.*x_\{2\} = 3/);
+const integral = new bindings.WasmMathEditor("\\int_0^1 x e^x \\, dx");
+assert.equal(integral.evaluate(), "≈ 1");
+integral.free();
