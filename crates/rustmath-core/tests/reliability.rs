@@ -8,6 +8,82 @@ fn at(e: &Expr, x: f64) -> Result<f64, String> {
     eval(e, &HashMap::from([("x".into(), x)]))
 }
 #[test]
+fn exact_calculus_coefficients() {
+    let expansion = taylor_series(&expr("exp(x)"), "x", 0., 35).unwrap();
+    let text = expr_to_latex(&expansion);
+    assert!(text.contains(r"\frac{1}{120}"), "{text}");
+    assert!(text.contains(&BigInt::factorial(35).to_string()), "{text}");
+    let shifted = taylor_series(&expr("exp(x)"), "x", 1., 2).unwrap();
+    assert!(expr_to_latex(&shifted).contains("exp"));
+    let integral = symbolic_integrate(&expr("1/(x^3-1)"), "x").unwrap();
+    let text = expr_to_latex(&integral);
+    assert!(text.contains(r"- \frac{1}{6}") && text.contains(r"\sqrt"), "{text}");
+    assert!(!text.contains("+ -"), "{text}");
+    for x in [-2., -0.5, 0.25, 2.] {
+        let h = 1e-5;
+        let slope = (at(&integral, x+h).unwrap() - at(&integral, x-h).unwrap()) / (2.*h);
+        assert!((slope - 1./(x*x*x-1.)).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn symbolic_powers_and_families() {
+    for point in [LimitPoint::PosInfinity, LimitPoint::NegInfinity] {
+        assert_eq!(symbolic_limit(&expr("(1+1/x)^x"), "x", point).to_latex(), "e");
+        assert_eq!(symbolic_limit(&expr("(1+2/x)^x"), "x", point).to_latex(), "e^{2}");
+    }
+    let solve = |s| solve_equation_steps(&expr(s), "x").unwrap().result_latex;
+    assert_eq!(solve("2^x=8"), "x = 3");
+    assert_eq!(solve("1/8=2^x"), "x = -3");
+    assert!(solve("2^x=3").contains(r"\ln"));
+    assert_eq!(solve("sin(x)=2"), r"\emptyset");
+    let sine = solve("sin(x)=1/2");
+    assert!(sine.contains(r"\frac{\pi}{6}") && sine.contains(r"\frac{5\pi}{6}"));
+    assert_eq!(sine.matches(r"2k\pi").count(), 2);
+    assert_eq!(solve("x^2+1=0"), r"x_{1,2} = \pm i");
+}
+
+#[test]
+fn calculus_preserves_values_and_domains() {
+    for source in ["log(x)", "log(2*x+1)", "x*sin(x)", "1/(x^2+2)", "exp(x)"] {
+        let f = expr(source);
+        let primitive = symbolic_integrate(&f, "x").unwrap();
+        let derivative = differentiate(&primitive, "x").unwrap();
+        for i in 1..=12 {
+            let x = i as f64 / 4.;
+            assert!((at(&derivative, x).unwrap()-at(&f, x).unwrap()).abs() < 1e-10, "{source}");
+        }
+    }
+    let mut ctx = AssumptionContext::new();
+    ctx.assume("x", Assumption::Positive);
+    assert_eq!(simplify_with_assumptions(&expr("exp(ln(x))"), &ctx), expr("x"));
+    assert_ne!(simplify_with_assumptions(&expr("exp(log(x))"), &ctx), expr("x"));
+    for i in -4..=4 {
+        let f = expr(&format!("({i}*x+1)^2+1*ln(x)"));
+        let reduced = simplify(&f);
+        for j in 1..=10 {
+            let x = j as f64 / 3.;
+            assert!((at(&reduced, x).unwrap()-at(&f, x).unwrap()).abs() < 1e-10);
+        }
+        assert!(at(&reduced, 0.).is_err());
+    }
+}
+
+#[test]
+fn generated_parser_inputs_do_not_panic() {
+    let fragments = ["x", "π", "^", "{", "}", "(", ")", "1.", "-", "/", r"\sqrt", r"\frac", "😊"];
+    let mut seed = 42u32;
+    for _ in 0..512 {
+        let mut input = String::new();
+        for _ in 0..16 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            input.push_str(fragments[seed as usize % fragments.len()]);
+        }
+        let _ = mathlist_to_expr(&parse_auto(&input));
+    }
+}
+
+#[test]
 fn function_powers() {
     for s in [r"\sin^2(x)", r"\sin(x)^2", "sin(x)^2"] {
         assert_eq!(at(&expr(s), 2.).unwrap(), 2f64.sin().powi(2), "{s}");

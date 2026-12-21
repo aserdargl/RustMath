@@ -130,7 +130,7 @@ pub fn render_svg_detailed(layout: &LayoutResult, opts: &SvgRenderOptions) -> Re
             .iter()
             .any(|it| matches!(it, DrawItem::OutlineGlyph { .. }));
     let auto_font = if needs_font {
-        OpenTypeMathFont::load_system_math_font()
+        OpenTypeMathFont::from_embedded_or_system()
     } else {
         None
     };

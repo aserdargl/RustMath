@@ -19,7 +19,7 @@ use rustmath_lean::{
     verify_lean4_code, verify_steps_lean4, warmup_lean4_server, Lean4VerifyResult,
 };
 use rustmath_layout::{
-    layout_math, render_pdf, render_png, render_rgba, render_svg, DefaultMetrics, DrawItem,
+    layout_math, render_pdf, render_png, render_rgba, DefaultMetrics, DrawItem,
     OpenTypeMathFont,
 };
 
@@ -83,9 +83,8 @@ struct MathCell {
 impl MathCell {
     fn source(&self) -> String {
         let latex = self.editor.to_latex();
-        if let Some((source, initial)) = &self.origin {
-            if initial == &latex { return source.clone(); }
-        }
+        if let Some((source, initial)) = &self.origin
+            && initial == &latex { return source.clone(); }
         latex
     }
 
@@ -286,6 +285,24 @@ pub struct RustMathEngine {
 }
 
 impl RustMathEngine {
+    /// Use the same face for rendering and pointer hit testing.
+    pub fn set_formula_font(&mut self, font: Option<OpenTypeMathFont>) {
+        self.ot_font = font;
+    }
+
+    pub fn formula_font(&self) -> Option<&OpenTypeMathFont> {
+        self.ot_font.as_ref()
+    }
+
+    /// Access the standalone formula editor for host-specific caret navigation.
+    pub fn formula_editor_mut(&mut self) -> Option<&mut MathEditor> {
+        let cells = &mut self.sheet_mut().cells;
+        if cells.len() != 1 || cells[0].kind != CellKind::Equation {
+            return None;
+        }
+        Some(&mut cells[0].editor)
+    }
+
     fn new() -> Self {
         Self {
             sheets: vec![CalcSheet::demo_sheet(), CalcSheet::lean_sheet()],
@@ -305,13 +322,11 @@ impl RustMathEngine {
     }
 
     fn sync_lean_if_needed(&mut self, row: usize) {
-        if self.sheet().engine == SheetEngine::Lean4 {
-            if let Some(cell) = self.sheet_mut().cells.get_mut(row) {
-                if !cell.lean_custom_edited {
+        if self.sheet().engine == SheetEngine::Lean4
+            && let Some(cell) = self.sheet_mut().cells.get_mut(row)
+                && !cell.lean_custom_edited {
                     cell.refresh_lean_code(row);
                 }
-            }
-        }
     }
 }
 
@@ -359,8 +374,10 @@ pub unsafe extern "C" fn rm_drop_studio_engine(engine: *mut RustMathEngine) {
     unsafe { drop(Box::from_raw(engine)) };
 }
 
+/// # Safety
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_create_formula_engine(source: *const c_char) -> *mut RustMathEngine {
+pub unsafe extern "C" fn rm_create_formula_engine(source: *const c_char) -> *mut RustMathEngine {
     let mut sheet = CalcSheet::blank(String::new(), SheetEngine::RustCas);
     sheet.cells[0].editor = MathEditor::from_auto(from_c_str(source));
     Box::into_raw(Box::new(RustMathEngine {
@@ -372,15 +389,19 @@ pub extern "C" fn rm_create_formula_engine(source: *const c_char) -> *mut RustMa
     }))
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_select_all(e: *mut RustMathEngine, row: i32) {
+pub unsafe extern "C" fn rm_row_select_all(e: *mut RustMathEngine, row: i32) {
     if let Some(cell) = unsafe { &mut *e }.sheet_mut().cells.get_mut(row as usize) {
         cell.editor.select_all();
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_copy(e: *mut RustMathEngine, row: i32, cut: bool) -> *mut c_char {
+pub unsafe extern "C" fn rm_row_copy(e: *mut RustMathEngine, row: i32, cut: bool) -> *mut c_char {
     let engine = unsafe { &mut *e };
     let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) else {
         return ptr::null_mut();
@@ -394,8 +415,11 @@ pub extern "C" fn rm_row_copy(e: *mut RustMathEngine, row: i32, cut: bool) -> *m
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_paste(e: *mut RustMathEngine, row: i32, text: *const c_char) {
+pub unsafe extern "C" fn rm_row_paste(e: *mut RustMathEngine, row: i32, text: *const c_char) {
     let engine = unsafe { &mut *e };
     if let Some(cell) = engine.sheet_mut().cells.get_mut(row as usize) {
         cell.editor.paste_latex(&rustmath_core::to_latex(&parse_auto(from_c_str(text))));
@@ -443,8 +467,10 @@ fn format_result(v: f64) -> String {
     }
 }
 
+/// # Safety
+/// Pass null or an unchanged RustMath-owned string exactly once, with no outstanding borrows.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_free_str(s: *mut c_char) {
+pub unsafe extern "C" fn rm_free_str(s: *mut c_char) {
     if !s.is_null() {
         unsafe {
             let _ = CString::from_raw(s);
@@ -452,8 +478,10 @@ pub extern "C" fn rm_free_str(s: *mut c_char) {
     }
 }
 
+/// # Safety
+/// Pass an unchanged RustMath image exactly once, with no outstanding pixel borrows.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_free_image(img: RmImage) {
+pub unsafe extern "C" fn rm_free_image(img: RmImage) {
     if !img.rgba.is_null() {
         unsafe {
             drop(Box::from_raw(ptr::slice_from_raw_parts_mut(img.rgba, img.len)));
@@ -461,26 +489,34 @@ pub extern "C" fn rm_free_image(img: RmImage) {
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_sheet_count(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_sheet_count(e: *const RustMathEngine) -> i32 {
     unsafe { (*e).sheets.len() as i32 }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_active_sheet(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_active_sheet(e: *const RustMathEngine) -> i32 {
     unsafe { (*e).active_sheet as i32 }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_active_sheet(e: *mut RustMathEngine, idx: i32) {
+pub unsafe extern "C" fn rm_set_active_sheet(e: *mut RustMathEngine, idx: i32) {
     let eng = unsafe { &mut *e };
     if idx >= 0 && (idx as usize) < eng.sheets.len() {
         eng.active_sheet = idx as usize;
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_sheet_name(e: *const RustMathEngine, idx: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_sheet_name(e: *const RustMathEngine, idx: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     if idx >= 0 && (idx as usize) < eng.sheets.len() {
         to_c_str(eng.sheets[idx as usize].name.clone())
@@ -489,16 +525,21 @@ pub extern "C" fn rm_sheet_name(e: *const RustMathEngine, idx: i32) -> *mut c_ch
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_sheet_name(e: *mut RustMathEngine, idx: i32, name: *const c_char) {
+pub unsafe extern "C" fn rm_set_sheet_name(e: *mut RustMathEngine, idx: i32, name: *const c_char) {
     let eng = unsafe { &mut *e };
     if idx >= 0 && (idx as usize) < eng.sheets.len() {
         eng.sheets[idx as usize].name = from_c_str(name).to_string();
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_sheet_is_lean(e: *const RustMathEngine, idx: i32) -> i32 {
+pub unsafe extern "C" fn rm_sheet_is_lean(e: *const RustMathEngine, idx: i32) -> i32 {
     let eng = unsafe { &*e };
     if idx >= 0 && (idx as usize) < eng.sheets.len() {
         i32::from(eng.sheets[idx as usize].engine == SheetEngine::Lean4)
@@ -507,8 +548,10 @@ pub extern "C" fn rm_sheet_is_lean(e: *const RustMathEngine, idx: i32) -> i32 {
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_add_sheet(e: *mut RustMathEngine, is_lean: i32) -> i32 {
+pub unsafe extern "C" fn rm_add_sheet(e: *mut RustMathEngine, is_lean: i32) -> i32 {
     let eng = unsafe { &mut *e };
     let n = eng.sheets.len() + 1;
     let engine = if is_lean != 0 {
@@ -526,8 +569,10 @@ pub extern "C" fn rm_add_sheet(e: *mut RustMathEngine, is_lean: i32) -> i32 {
     eng.active_sheet as i32
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_delete_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
+pub unsafe extern "C" fn rm_delete_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
     let eng = unsafe { &mut *e };
     if eng.sheets.len() <= 1 || idx < 0 || (idx as usize) >= eng.sheets.len() {
         return 0;
@@ -542,8 +587,10 @@ pub extern "C" fn rm_delete_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
     1
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_duplicate_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
+pub unsafe extern "C" fn rm_duplicate_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
     let eng = unsafe { &mut *e };
     if idx < 0 || (idx as usize) >= eng.sheets.len() {
         return -1;
@@ -575,8 +622,10 @@ pub extern "C" fn rm_duplicate_sheet(e: *mut RustMathEngine, idx: i32) -> i32 {
     eng.active_sheet as i32
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_sheet_lean(e: *mut RustMathEngine, idx: i32, is_lean: i32) {
+pub unsafe extern "C" fn rm_set_sheet_lean(e: *mut RustMathEngine, idx: i32, is_lean: i32) {
     let eng = unsafe { &mut *e };
     if idx < 0 || (idx as usize) >= eng.sheets.len() {
         return;
@@ -600,26 +649,34 @@ pub extern "C" fn rm_set_sheet_lean(e: *mut RustMathEngine, idx: i32, is_lean: i
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_count(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_row_count(e: *const RustMathEngine) -> i32 {
     unsafe { (*e).sheet().cells.len() as i32 }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_active_row(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_active_row(e: *const RustMathEngine) -> i32 {
     unsafe { (*e).sheet().active_cell as i32 }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_active_row(e: *mut RustMathEngine, idx: i32) {
+pub unsafe extern "C" fn rm_set_active_row(e: *mut RustMathEngine, idx: i32) {
     let eng = unsafe { &mut *e };
     if idx >= 0 && (idx as usize) < eng.sheet().cells.len() {
         eng.sheet_mut().active_cell = idx as usize;
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_is_note(e: *const RustMathEngine, row: i32) -> i32 {
+pub unsafe extern "C" fn rm_row_is_note(e: *const RustMathEngine, row: i32) -> i32 {
     let eng = unsafe { &*e };
     eng.sheet()
         .cells
@@ -628,8 +685,10 @@ pub extern "C" fn rm_row_is_note(e: *const RustMathEngine, row: i32) -> i32 {
         .unwrap_or(0)
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_note_text(e: *const RustMathEngine, row: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_row_note_text(e: *const RustMathEngine, row: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let txt = eng
         .sheet()
@@ -640,16 +699,21 @@ pub extern "C" fn rm_row_note_text(e: *const RustMathEngine, row: i32) -> *mut c
     to_c_str(txt)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_row_note_text(e: *mut RustMathEngine, row: i32, text: *const c_char) {
+pub unsafe extern "C" fn rm_set_row_note_text(e: *mut RustMathEngine, row: i32, text: *const c_char) {
     let eng = unsafe { &mut *e };
     if let Some(cell) = eng.sheet_mut().cells.get_mut(row as usize) {
         cell.note_text = from_c_str(text).to_string();
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_latex(e: *const RustMathEngine, row: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_row_latex(e: *const RustMathEngine, row: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let ltx = eng
         .sheet()
@@ -660,8 +724,11 @@ pub extern "C" fn rm_row_latex(e: *const RustMathEngine, row: i32) -> *mut c_cha
     to_c_str(ltx)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_row_latex(e: *mut RustMathEngine, row: i32, latex: *const c_char) {
+pub unsafe extern "C" fn rm_set_row_latex(e: *mut RustMathEngine, row: i32, latex: *const c_char) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(r) {
@@ -670,8 +737,11 @@ pub extern "C" fn rm_set_row_latex(e: *mut RustMathEngine, row: i32, latex: *con
     eng.sync_lean_if_needed(r);
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_add_row_after(
+pub unsafe extern "C" fn rm_add_row_after(
     e: *mut RustMathEngine,
     after_idx: i32,
     latex: *const c_char,
@@ -692,8 +762,11 @@ pub extern "C" fn rm_add_row_after(
     pos as i32
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_add_note_after(
+pub unsafe extern "C" fn rm_add_note_after(
     e: *mut RustMathEngine,
     after_idx: i32,
     text: *const c_char,
@@ -710,8 +783,10 @@ pub extern "C" fn rm_add_note_after(
     pos as i32
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_delete_row(e: *mut RustMathEngine, row: i32) {
+pub unsafe extern "C" fn rm_delete_row(e: *mut RustMathEngine, row: i32) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if eng.sheet().cells.len() > 1 && r < eng.sheet().cells.len() {
@@ -726,8 +801,10 @@ pub extern "C" fn rm_delete_row(e: *mut RustMathEngine, row: i32) {
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_duplicate_row(e: *mut RustMathEngine, row: i32) {
+pub unsafe extern "C" fn rm_duplicate_row(e: *mut RustMathEngine, row: i32) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if let Some(cell) = eng.sheet().cells.get(r) {
@@ -742,8 +819,10 @@ pub extern "C" fn rm_duplicate_row(e: *mut RustMathEngine, row: i32) {
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_swap_rows(e: *mut RustMathEngine, a: i32, b: i32) {
+pub unsafe extern "C" fn rm_swap_rows(e: *mut RustMathEngine, a: i32, b: i32) {
     let eng = unsafe { &mut *e };
     let len = eng.sheet().cells.len();
     if a >= 0 && b >= 0 && (a as usize) < len && (b as usize) < len && a != b {
@@ -756,8 +835,10 @@ pub extern "C" fn rm_swap_rows(e: *mut RustMathEngine, a: i32, b: i32) {
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_render_row_image(
+pub unsafe extern "C" fn rm_render_row_image(
     e: *const RustMathEngine,
     row: i32,
     font_px: f32,
@@ -823,8 +904,10 @@ pub extern "C" fn rm_render_row_image(
 }
 
 /// Keep the worksheet editor's hit boxes and render with the Studio rasterizer.
+/// # Safety
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_render_canvas_layout(json: *const c_char, scale: f32, dark: i32) -> RmImage {
+pub unsafe extern "C" fn rm_render_canvas_layout(json: *const c_char, scale: f32, dark: i32) -> RmImage {
     let Ok(layout) = serde_json::from_str::<rustmath_layout::LayoutResult>(from_c_str(json)) else {
         return RmImage::empty();
     };
@@ -880,8 +963,10 @@ fn render_canvas(
     }
 }
 
+/// # Safety
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_render_latex_tile(
+pub unsafe extern "C" fn rm_render_latex_tile(
     latex: *const c_char,
     font_px: f32,
     max_w: f32,
@@ -941,8 +1026,11 @@ pub extern "C" fn rm_render_latex_tile(
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_insert_text(e: *mut RustMathEngine, row: i32, text: *const c_char) {
+pub unsafe extern "C" fn rm_row_insert_text(e: *mut RustMathEngine, row: i32, text: *const c_char) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(r) {
@@ -955,8 +1043,10 @@ pub extern "C" fn rm_row_insert_text(e: *mut RustMathEngine, row: i32, text: *co
     eng.sync_lean_if_needed(r);
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_in_command_mode(e: *const RustMathEngine, row: i32) -> i32 {
+pub unsafe extern "C" fn rm_row_in_command_mode(e: *const RustMathEngine, row: i32) -> i32 {
     let eng = unsafe { &*e };
     eng.sheet()
         .cells
@@ -965,8 +1055,10 @@ pub extern "C" fn rm_row_in_command_mode(e: *const RustMathEngine, row: i32) -> 
         .unwrap_or(0)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_key(e: *mut RustMathEngine, row: i32, key_code: i32, shift: i32) {
+pub unsafe extern "C" fn rm_row_key(e: *mut RustMathEngine, row: i32, key_code: i32, shift: i32) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     let sh = shift != 0;
@@ -987,19 +1079,20 @@ pub extern "C" fn rm_row_key(e: *mut RustMathEngine, row: i32, key_code: i32, sh
                     let _ = cell.editor.commit_command_mode();
                 }
             }
-            12 => {
-                if cell.editor.is_in_command_mode() {
+            12
+                if cell.editor.is_in_command_mode() => {
                     cell.editor.cancel_command_mode();
                 }
-            }
             _ => {}
         }
     }
     eng.sync_lean_if_needed(r);
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_click(
+pub unsafe extern "C" fn rm_row_click(
     e: *mut RustMathEngine,
     row: i32,
     lx: f32,
@@ -1031,8 +1124,11 @@ pub extern "C" fn rm_row_click(
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_insert_tool(
+pub unsafe extern "C" fn rm_insert_tool(
     e: *mut RustMathEngine,
     tool_kind: i32,
     arg: *const c_char,
@@ -1082,8 +1178,10 @@ pub extern "C" fn rm_insert_tool(
     eng.sync_lean_if_needed(active);
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_can_undo(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_can_undo(e: *const RustMathEngine) -> i32 {
     let eng = unsafe { &*e };
     let idx = eng.sheet().active_cell;
     eng.sheet()
@@ -1093,8 +1191,10 @@ pub extern "C" fn rm_can_undo(e: *const RustMathEngine) -> i32 {
         .unwrap_or(0)
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_can_redo(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_can_redo(e: *const RustMathEngine) -> i32 {
     let eng = unsafe { &*e };
     let idx = eng.sheet().active_cell;
     eng.sheet()
@@ -1104,8 +1204,10 @@ pub extern "C" fn rm_can_redo(e: *const RustMathEngine) -> i32 {
         .unwrap_or(0)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_undo(e: *mut RustMathEngine) {
+pub unsafe extern "C" fn rm_undo(e: *mut RustMathEngine) {
     let eng = unsafe { &mut *e };
     let idx = eng.sheet().active_cell;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(idx) {
@@ -1114,8 +1216,10 @@ pub extern "C" fn rm_undo(e: *mut RustMathEngine) {
     eng.sync_lean_if_needed(idx);
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_redo(e: *mut RustMathEngine) {
+pub unsafe extern "C" fn rm_redo(e: *mut RustMathEngine) {
     let eng = unsafe { &mut *e };
     let idx = eng.sheet().active_cell;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(idx) {
@@ -1124,8 +1228,11 @@ pub extern "C" fn rm_redo(e: *mut RustMathEngine) {
     eng.sync_lean_if_needed(idx);
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_eval_badge(
+pub unsafe extern "C" fn rm_row_eval_badge(
     e: *const RustMathEngine,
     row: i32,
     out_is_symbolic: *mut i32,
@@ -1175,28 +1282,32 @@ pub extern "C" fn rm_row_eval_badge(
     }
 
     let mut scope = eng.sheet().scope_before(row as usize);
-    let (text, status) = badge_for(cell, row as usize, &mut scope);
+    let (text, status, _) = badge_for(cell, row as usize, &mut scope);
     if !out_is_symbolic.is_null() { unsafe { *out_is_symbolic = status }; }
     to_c_str(text)
 }
 
-fn badge_for(cell: &MathCell, index: usize, scope: &mut rustmath_core::evaluation_scope::Scope) -> (String,i32) {
-    let (_, value, _, error, assignment) = scope.evaluate_row(index, &cell.source());
+fn badge_for(cell: &MathCell, index: usize, scope: &mut rustmath_core::evaluation_scope::Scope) -> (String, i32, String) {
+    let (_, value, latex, error, assignment) = scope.evaluate_row(index, &cell.source());
     if !error.is_empty() {
         let report = analyze_mathlist(&cell.editor.root, &scope.numeric);
         if let Some(det) = report.matrix_determinant {
-            return (format!("det = {}", format_result(det)),0);
+            let text = format!("det = {}", format_result(det));
+            return (text.clone(), 0, text);
         }
-        return (error,2);
+        return (error, 2, String::new());
     }
     let symbolic = !assignment && value.chars().any(char::is_alphabetic);
     let text = if assignment || value.is_empty() { value } else { format!("= {value}") };
-    (text,i32::from(symbolic))
+    let latex = if assignment || latex.is_empty() { latex } else { format!("= {latex}") };
+    (text, i32::from(symbolic), latex)
 }
 
 /// One pass through all dependencies for each Notebook refresh.
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_char {
+pub unsafe extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_char {
     let sheet = unsafe { &*e }.sheet();
     let mut scope = sheet.scope_before(0);
     let mut rows = Vec::with_capacity(sheet.cells.len());
@@ -1205,29 +1316,36 @@ pub extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_char {
             rows.push(serde_json::Value::Null);
             continue;
         }
-        let (value,status) = badge_for(cell,i,&mut scope);
+        let (value, status, latex) = badge_for(cell,i,&mut scope);
         rows.push(serde_json::json!({
-            "value":value, "status":status,
+            "value":value, "status":status, "latex":latex,
             "approximate":scope.approximate.map(rustmath_core::evaluation_scope::format_f64)
         }));
     }
     to_c_str(serde_json::Value::Array(rows).to_string())
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_count(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_var_count(e: *const RustMathEngine) -> i32 {
     unsafe { (*e).sheet().variables.len() as i32 }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_name(e: *const RustMathEngine, idx: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_var_name(e: *const RustMathEngine, idx: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let names = eng.sheet().sorted_var_names();
     to_c_str(names.get(idx as usize).cloned().unwrap_or_default())
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_is_symbolic(e: *const RustMathEngine, name: *const c_char) -> i32 {
+pub unsafe extern "C" fn rm_var_is_symbolic(e: *const RustMathEngine, name: *const c_char) -> i32 {
     let eng = unsafe { &*e };
     match eng.sheet().variables.get(from_c_str(name)) {
         Some(VarDef::Symbolic(_)) => 1,
@@ -1235,8 +1353,11 @@ pub extern "C" fn rm_var_is_symbolic(e: *const RustMathEngine, name: *const c_ch
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_numeric(e: *const RustMathEngine, name: *const c_char) -> f64 {
+pub unsafe extern "C" fn rm_var_numeric(e: *const RustMathEngine, name: *const c_char) -> f64 {
     let eng = unsafe { &*e };
     match eng.sheet().variables.get(from_c_str(name)) {
         Some(VarDef::Numeric(n)) => *n,
@@ -1244,8 +1365,11 @@ pub extern "C" fn rm_var_numeric(e: *const RustMathEngine, name: *const c_char) 
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_symbolic_expr(e: *const RustMathEngine, name: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn rm_var_symbolic_expr(e: *const RustMathEngine, name: *const c_char) -> *mut c_char {
     let eng = unsafe { &*e };
     match eng.sheet().variables.get(from_c_str(name)) {
         Some(VarDef::Symbolic(s)) => to_c_str(s.clone()),
@@ -1253,8 +1377,11 @@ pub extern "C" fn rm_var_symbolic_expr(e: *const RustMathEngine, name: *const c_
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_set_numeric(e: *mut RustMathEngine, name: *const c_char, val: f64) {
+pub unsafe extern "C" fn rm_var_set_numeric(e: *mut RustMathEngine, name: *const c_char, val: f64) {
     let eng = unsafe { &mut *e };
     let k = from_c_str(name).to_string();
     if !k.is_empty() {
@@ -1262,8 +1389,11 @@ pub extern "C" fn rm_var_set_numeric(e: *mut RustMathEngine, name: *const c_char
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_set_symbolic(
+pub unsafe extern "C" fn rm_var_set_symbolic(
     e: *mut RustMathEngine,
     name: *const c_char,
     expr: *const c_char,
@@ -1277,8 +1407,11 @@ pub extern "C" fn rm_var_set_symbolic(
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_toggle_mode(e: *mut RustMathEngine, name: *const c_char) {
+pub unsafe extern "C" fn rm_var_toggle_mode(e: *mut RustMathEngine, name: *const c_char) {
     let eng = unsafe { &mut *e };
     if let Some(cur) = eng.sheet_mut().variables.get_mut(from_c_str(name)) {
         *cur = match cur {
@@ -1288,8 +1421,11 @@ pub extern "C" fn rm_var_toggle_mode(e: *mut RustMathEngine, name: *const c_char
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_add(
+pub unsafe extern "C" fn rm_var_add(
     e: *mut RustMathEngine,
     name: *const c_char,
     is_sym: i32,
@@ -1311,8 +1447,11 @@ pub extern "C" fn rm_var_add(
     eng.sheet_mut().variables.insert(k, def);
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_var_remove(e: *mut RustMathEngine, name: *const c_char) {
+pub unsafe extern "C" fn rm_var_remove(e: *mut RustMathEngine, name: *const c_char) {
     let eng = unsafe { &mut *e };
     let k = from_c_str(name);
     if k != "x" {
@@ -1320,20 +1459,24 @@ pub extern "C" fn rm_var_remove(e: *mut RustMathEngine, name: *const c_char) {
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_insert_var_name(e: *mut RustMathEngine, name: *const c_char) {
+pub unsafe extern "C" fn rm_insert_var_name(e: *mut RustMathEngine, name: *const c_char) {
     let eng = unsafe { &mut *e };
     let idx = eng.sheet().active_cell;
-    if let Some(cell) = eng.sheet_mut().cells.get_mut(idx) {
-        if cell.kind == CellKind::Equation {
+    if let Some(cell) = eng.sheet_mut().cells.get_mut(idx)
+        && cell.kind == CellKind::Equation {
             cell.editor.paste_latex(from_c_str(name));
         }
-    }
     eng.sync_lean_if_needed(idx);
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_dependencies(e: *const RustMathEngine, row: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_row_dependencies(e: *const RustMathEngine, row: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let sheet = eng.sheet();
     let idx = row as usize;
@@ -1341,32 +1484,36 @@ pub extern "C" fn rm_row_dependencies(e: *const RustMathEngine, row: i32) -> *mu
         return to_c_str("[]");
     }
     let mut scope = sheet.scope_before(idx);
-    if let Some(cell) = sheet.cells.get(idx) {
-        if cell.kind == CellKind::Equation {
+    if let Some(cell) = sheet.cells.get(idx)
+        && cell.kind == CellKind::Equation {
             scope.evaluate_row(idx, &cell.source());
         }
-    }
     let deps = scope.dependencies.get(&idx).cloned().unwrap_or_default();
     to_c_str(serde_json::Value::Array(deps.into_iter().map(Into::into).collect()).to_string())
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_run_cas(
+pub unsafe extern "C" fn rm_run_cas(
     e: *mut RustMathEngine,
     op_id: i32,
     out_latex: *mut *mut c_char,
     out_steps: *mut *mut c_char,
 ) -> *mut c_char {
-    rm_run_cas_with_options(
-        e,
-        op_id,
-        ptr::null(),
-        ptr::null(),
-        5,
-        0,
-        out_latex,
-        out_steps,
-    )
+    unsafe {
+        rm_run_cas_with_options(
+            e,
+            op_id,
+            ptr::null(),
+            ptr::null(),
+            5,
+            0,
+            out_latex,
+            out_steps,
+        )
+    }
 }
 
 fn parse_limit_point_spec(spec: &str) -> LimitPoint {
@@ -1380,16 +1527,14 @@ fn parse_limit_point_spec(spec: &str) -> LimitPoint {
     if s == "-inf" || s == "-∞" || s == "-infty" {
         return LimitPoint::NegInfinity;
     }
-    if let Some(num_s) = s.strip_suffix('+') {
-        if let Ok(v) = num_s.trim().parse::<f64>() {
+    if let Some(num_s) = s.strip_suffix('+')
+        && let Ok(v) = num_s.trim().parse::<f64>() {
             return LimitPoint::Right(v);
         }
-    }
-    if let Some(num_s) = s.strip_suffix('-') {
-        if let Ok(v) = num_s.trim().parse::<f64>() {
+    if let Some(num_s) = s.strip_suffix('-')
+        && let Ok(v) = num_s.trim().parse::<f64>() {
             return LimitPoint::Left(v);
         }
-    }
     if s == "pi" || s == "π" {
         return LimitPoint::Finite(std::f64::consts::PI);
     }
@@ -1399,8 +1544,12 @@ fn parse_limit_point_spec(spec: &str) -> LimitPoint {
     LimitPoint::Finite(s.parse::<f64>().unwrap_or(0.0))
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_run_cas_with_options(
+pub unsafe extern "C" fn rm_run_cas_with_options(
     e: *mut RustMathEngine,
     op_id: i32,
     var_name: *const c_char,
@@ -1449,21 +1598,19 @@ pub extern "C" fn rm_run_cas_with_options(
 
     if matches!(op_id, 18 | 21 | 22 | 23 | 24) {
         let extract_matrix = || -> Option<Matrix> {
-            if cell.editor.root.nodes.len() == 1 {
-                if let Node::Matrix { rows, .. } = &cell.editor.root.nodes[0] {
-                    if let Ok(m) = Matrix::from_mathlist_rows(rows, &num_vars) {
+            if cell.editor.root.nodes.len() == 1
+                && let Node::Matrix { rows, .. } = &cell.editor.root.nodes[0]
+                    && let Ok(m) = Matrix::from_mathlist_rows(rows, &num_vars) {
                         return Some(m);
                     }
-                }
-            }
             let src = cell.source();
             let rhs = rustmath_core::evaluation_scope::split_assignment(&src)
                 .map_or(src.trim(), |(_, r)| r.trim());
             scope.matrices.get(rhs).cloned()
         };
         let extract_vec_exprs = || -> Result<Vec<Expr>, String> {
-            if cell.editor.root.nodes.len() == 1 {
-                if let Node::Matrix { rows, .. } = &cell.editor.root.nodes[0] {
+            if cell.editor.root.nodes.len() == 1
+                && let Node::Matrix { rows, .. } = &cell.editor.root.nodes[0] {
                     let mut out = Vec::new();
                     for r in rows {
                         for cell_ml in r {
@@ -1474,12 +1621,11 @@ pub extern "C" fn rm_run_cas_with_options(
                         return Ok(out);
                     }
                 }
-            }
             let src = cell.source();
             let trimmed = src.trim().trim_start_matches('[').trim_end_matches(']');
             let aliases: Vec<String> = num_vars.keys().chain(scope.symbolic.keys()).cloned().collect();
             let mut out = Vec::new();
-            for part in trimmed.split(|c| matches!(c, ',' | ';')) {
+            for part in trimmed.split([',', ';']) {
                 let p = part.trim();
                 if !p.is_empty() {
                     let e = rustmath_core::evaluation_scope::expression_for_evaluation(p, &aliases)?;
@@ -1603,9 +1749,8 @@ pub extern "C" fn rm_run_cas_with_options(
             24 => {
                 if let Some(mat) = extract_matrix() {
                     let flat: Vec<f64> = mat.data.iter().flatten().copied().collect();
-                    let mut sorted = flat.clone();
                     let m = mean(&flat).unwrap_or(0.0);
-                    let med = median(&mut sorted).unwrap_or(0.0);
+                    let med = median(&flat).unwrap_or(0.0);
                     let var = variance(&flat, true).unwrap_or(0.0);
                     let sd = std_dev(&flat, true).unwrap_or(0.0);
                     (
@@ -1666,13 +1811,11 @@ pub extern "C" fn rm_run_cas_with_options(
             for _ in 0..4 {
                 let mut next = cur.clone();
                 for (fname, (params, body)) in &scope.functions {
-                    if params.len() == 1 {
-                        if let Expr::Call(c, a) = &next {
-                            if c == fname {
+                    if params.len() == 1
+                        && let Expr::Call(c, a) = &next
+                            && c == fname {
                                 next = substitute(body, &params[0], a);
                             }
-                        }
-                    }
                 }
                 if next == cur {
                     break;
@@ -1881,11 +2024,10 @@ pub extern "C" fn rm_run_cas_with_options(
                     iv_vars.insert(k.clone(), iv);
                 }
             }
-            if !iv_vars.contains_key(target_var) {
-                if let Some(iv) = Interval::new(center_val - 0.5, center_val + 0.5) {
+            if !iv_vars.contains_key(target_var)
+                && let Some(iv) = Interval::new(center_val - 0.5, center_val + 0.5) {
                     iv_vars.insert(target_var.to_string(), iv);
                 }
-            }
             match eval_interval(&expr, &iv_vars) {
                 Some(iv) => (
                     "Aralık Aritmetiği (±0.5)".into(),
@@ -1910,8 +2052,10 @@ pub extern "C" fn rm_run_cas_with_options(
 /// Apply an inline CAS / evaluation action directly on a row's `MathEditor` (`undo`-aware):
 /// `mode`: `0` = evaluate inline (`= ...`), `1` = simplify, `2` = expand, `3` = factor.
 /// Returns `1` if modified, `0` otherwise.
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_inline_cas(e: *mut RustMathEngine, row: i32, mode: i32) -> i32 {
+pub unsafe extern "C" fn rm_row_inline_cas(e: *mut RustMathEngine, row: i32, mode: i32) -> i32 {
     let eng = unsafe { &mut *e };
     let Some(cell) = eng.sheet_mut().cells.get_mut(row as usize) else {
         return 0;
@@ -1931,8 +2075,10 @@ pub extern "C" fn rm_row_inline_cas(e: *mut RustMathEngine, row: i32, mode: i32)
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_lean_code(e: *const RustMathEngine, row: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_row_lean_code(e: *const RustMathEngine, row: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let code = eng
         .sheet()
@@ -1949,8 +2095,11 @@ pub extern "C" fn rm_row_lean_code(e: *const RustMathEngine, row: i32) -> *mut c
     to_c_str(code)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null string inputs must remain readable and NUL-terminated for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_set_row_lean_code(e: *mut RustMathEngine, row: i32, code: *const c_char) {
+pub unsafe extern "C" fn rm_set_row_lean_code(e: *mut RustMathEngine, row: i32, code: *const c_char) {
     let eng = unsafe { &mut *e };
     if let Some(cell) = eng.sheet_mut().cells.get_mut(row as usize) {
         cell.lean_code = from_c_str(code).to_string();
@@ -1958,8 +2107,10 @@ pub extern "C" fn rm_set_row_lean_code(e: *mut RustMathEngine, row: i32, code: *
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_refresh_row_lean_code(e: *mut RustMathEngine, row: i32) {
+pub unsafe extern "C" fn rm_refresh_row_lean_code(e: *mut RustMathEngine, row: i32) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     if let Some(cell) = eng.sheet_mut().cells.get_mut(r) {
@@ -1967,8 +2118,10 @@ pub extern "C" fn rm_refresh_row_lean_code(e: *mut RustMathEngine, row: i32) {
     }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_lean_steps_calc(e: *mut RustMathEngine, row: i32) {
+pub unsafe extern "C" fn rm_row_lean_steps_calc(e: *mut RustMathEngine, row: i32) {
     let eng = unsafe { &mut *e };
     let r = row as usize;
     let num_vars = eng.sheet().scope_before(r).numeric;
@@ -1979,13 +2132,12 @@ pub extern "C" fn rm_row_lean_steps_calc(e: *mut RustMathEngine, row: i32) {
     if let Some(ex) = rep.expr.as_ref() {
         let sol = solve_equation_steps(ex, "x").unwrap_or_else(|_| simplify_steps(ex));
         let calc = steps_to_lean4_calc(&sol.steps, &format!("eq_{}_calc", r + 1));
-        if !calc.is_empty() {
-            if let Some(cell_mut) = eng.sheet_mut().cells.get_mut(r) {
+        if !calc.is_empty()
+            && let Some(cell_mut) = eng.sheet_mut().cells.get_mut(r) {
                 cell_mut.lean_code = calc;
                 cell_mut.lean_custom_edited = true;
                 cell_mut.lean_result = None;
             }
-        }
     }
 }
 
@@ -2011,8 +2163,11 @@ fn format_lean_result_msg(res: &Lean4VerifyResult) -> (i32, String) {
     (status, msg)
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_verify_row_lean(
+pub unsafe extern "C" fn rm_verify_row_lean(
     e: *mut RustMathEngine,
     row: i32,
     out_status: *mut i32,
@@ -2043,8 +2198,10 @@ pub extern "C" fn rm_warmup_lean_server() {
     });
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_start_lean_verify(e: *mut RustMathEngine, row: i32) -> i32 {
+pub unsafe extern "C" fn rm_start_lean_verify(e: *mut RustMathEngine, row: i32) -> i32 {
     let eng = unsafe { &mut *e };
     if eng.lean_running.is_some() {
         return 0;
@@ -2064,14 +2221,19 @@ pub extern "C" fn rm_start_lean_verify(e: *mut RustMathEngine, row: i32) -> i32 
     1
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_is_lean_verifying(e: *const RustMathEngine) -> i32 {
+pub unsafe extern "C" fn rm_is_lean_verifying(e: *const RustMathEngine) -> i32 {
     let eng = unsafe { &*e };
     if eng.lean_running.is_some() { 1 } else { 0 }
 }
 
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_poll_lean_verify(
+pub unsafe extern "C" fn rm_poll_lean_verify(
     e: *mut RustMathEngine,
     out_sheet: *mut i32,
     out_row: *mut i32,
@@ -2086,11 +2248,10 @@ pub extern "C" fn rm_poll_lean_verify(
             eng.lean_rx = None;
             eng.lean_running = None;
             let (status, msg) = format_lean_result_msg(&res);
-            if let Some(sheet) = eng.sheets.get_mut(s_idx) {
-                if let Some(cell) = sheet.cells.get_mut(r_idx) {
+            if let Some(sheet) = eng.sheets.get_mut(s_idx)
+                && let Some(cell) = sheet.cells.get_mut(r_idx) {
                     cell.lean_result = Some(res);
                 }
-            }
             if !out_sheet.is_null() {
                 unsafe { *out_sheet = s_idx as i32 };
             }
@@ -2120,8 +2281,11 @@ pub extern "C" fn rm_poll_lean_verify(
     }
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_row_lean_result(
+pub unsafe extern "C" fn rm_row_lean_result(
     e: *const RustMathEngine,
     row: i32,
     out_status: *mut i32,
@@ -2141,8 +2305,10 @@ pub extern "C" fn rm_row_lean_result(
     to_c_str(msg)
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_export_code(e: *const RustMathEngine, format_idx: i32) -> *mut c_char {
+pub unsafe extern "C" fn rm_export_code(e: *const RustMathEngine, format_idx: i32) -> *mut c_char {
     let eng = unsafe { &*e };
     let idx = eng.sheet().active_cell;
     let Some(cell) = eng.sheet().cells.get(idx) else {
@@ -2167,8 +2333,11 @@ pub extern "C" fn rm_export_code(e: *const RustMathEngine, format_idx: i32) -> *
     to_c_str(out)
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// The sink must accept context and borrow the byte slice only during the callback.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_render_export(
+pub unsafe extern "C" fn rm_render_export(
     e: *const RustMathEngine,
     kind: i32,
     sink: extern "C" fn(*mut c_void, *const u8, usize),
@@ -2182,9 +2351,12 @@ pub extern "C" fn rm_render_export(
     if cell.kind != CellKind::Equation || cell.editor.to_latex().trim().is_empty() {
         return to_c_str("Dışa aktarmak için bir denklem seçin.");
     }
-    let lo = layout_math(&cell.editor.root, &DefaultMetrics, 28.0, None, false);
+    let lo = match eng.formula_font() {
+        Some(font) => layout_math(&cell.editor.root, font, 28.0, None, false),
+        None => layout_math(&cell.editor.root, &DefaultMetrics, 28.0, None, false),
+    };
     let data = match kind {
-        0 => Ok(render_svg(&lo, "#111827", None, 12.0).into_bytes()),
+        0 => Ok(rustmath_layout::render_svg_with_font(&lo, eng.formula_font(), &rustmath_layout::SvgRenderOptions::vector_paths()).svg.into_bytes()),
         1 => render_png(&lo, eng.ot_font.as_ref(), "#111827", None, 12.0, 300.0),
         2 => render_pdf(&lo, eng.ot_font.as_ref(), "#111827", None, 12.0),
         _ => Err("Geçersiz dosya biçimi".into()),
@@ -2223,13 +2395,11 @@ fn plot_expression_for_cell(
     for _ in 0..4 {
         let mut next = expr.clone();
         for (fname, (params, body)) in &scope.functions {
-            if params.len() == 1 {
-                if let Expr::Call(c, a) = &next {
-                    if c == fname {
+            if params.len() == 1
+                && let Expr::Call(c, a) = &next
+                    && c == fname {
                         next = substitute(body, &params[0], a);
                     }
-                }
-            }
         }
         if next == expr {
             break;
@@ -2240,8 +2410,10 @@ fn plot_expression_for_cell(
     rustmath_core::to_unicode_plain(&rustmath_core::cas::expr_to_mathlist(&expr))
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_plot_input(e: *const RustMathEngine) -> *mut c_char {
+pub unsafe extern "C" fn rm_plot_input(e: *const RustMathEngine) -> *mut c_char {
     let sheet = unsafe { &*e }.sheet();
     let Some(cell) = sheet.cells.get(sheet.active_cell) else { return to_c_str("{}") };
     if cell.kind != CellKind::Equation { return to_c_str("{}") }
@@ -2250,8 +2422,10 @@ pub extern "C" fn rm_plot_input(e: *const RustMathEngine) -> *mut c_char {
     to_c_str(serde_json::json!({"expression":rhs,"variables":scope.numeric}).to_string())
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_plot_segments(e: *const RustMathEngine, min: f64, max: f64) -> *mut c_char {
+pub unsafe extern "C" fn rm_plot_segments(e: *const RustMathEngine, min: f64, max: f64) -> *mut c_char {
     let sheet = unsafe { &*e }.sheet();
     let Some(cell) = sheet.cells.get(sheet.active_cell) else {return to_c_str("[]")};
     let scope = sheet.scope_before(sheet.active_cell);
@@ -2262,8 +2436,10 @@ pub extern "C" fn rm_plot_segments(e: *const RustMathEngine, min: f64, max: f64)
     to_c_str(segments.unwrap_or_else(|| "[]".to_string()))
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_plot_multi_segments(
+pub unsafe extern "C" fn rm_plot_multi_segments(
     e: *const RustMathEngine,
     min: f64,
     max: f64,
@@ -2296,11 +2472,10 @@ pub extern "C" fn rm_plot_multi_segments(
                 500,
                 base_scope.numeric.clone(),
                 &active_aliases,
-            ) {
-                if !curve.segments.is_empty() {
+            )
+                && !curve.segments.is_empty() {
                     series.push(serde_json::json!({"label": part, "segments": curve.segments}));
                 }
-            }
         }
     } else {
         let active_expr = plot_expression_for_cell(active, &base_scope);
@@ -2312,14 +2487,13 @@ pub extern "C" fn rm_plot_multi_segments(
             600,
             base_scope.numeric.clone(),
             &active_aliases,
-        ) {
-            if !curve.segments.is_empty() {
+        )
+            && !curve.segments.is_empty() {
                 series.push(serde_json::json!({
                     "label": active.source().trim(),
                     "segments": curve.segments
                 }));
             }
-        }
         if include_prev != 0 {
             for r in (0..sheet.active_cell).rev() {
                 if series.len() >= 5 {
@@ -2336,19 +2510,21 @@ pub extern "C" fn rm_plot_multi_segments(
                 let sc = sheet.scope_before(r);
                 let al: Vec<String> = sc.numeric.keys().cloned().collect();
                 let ex = plot_expression_for_cell(cell, &sc);
-                if let Ok(curve) = rustmath_plot::sample_plot_curve(&ex, "x", min, max, 500, sc.numeric, &al) {
-                    if !curve.segments.is_empty() {
+                if let Ok(curve) = rustmath_plot::sample_plot_curve(&ex, "x", min, max, 500, sc.numeric, &al)
+                    && !curve.segments.is_empty() {
                         series.push(serde_json::json!({"label": raw.trim(), "segments": curve.segments}));
                     }
-                }
             }
         }
     }
     to_c_str(serde_json::Value::Array(series).to_string())
 }
 
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+/// Non-null outputs must point to distinct, aligned, exclusively writable slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn rm_eval_graph_y(
+pub unsafe extern "C" fn rm_eval_graph_y(
     e: *const RustMathEngine,
     x: f64,
     out_ok: *mut i32,
@@ -2380,14 +2556,13 @@ pub extern "C" fn rm_eval_graph_y(
     let Some(ex) = ex else {
         return 0.0;
     };
-    if let Ok(y) = eval(&ex, &vars) {
-        if y.is_finite() {
+    if let Ok(y) = eval(&ex, &vars)
+        && y.is_finite() {
             if !out_ok.is_null() {
                 unsafe { *out_ok = 1 };
             }
             return y;
         }
-    }
     0.0
 }
 
@@ -2419,185 +2594,8 @@ struct NotebookFileDto {
     variables: Vec<NotebookVarDto>,
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rm_bind_worksheet_row(e: *mut RustMathEngine, row: usize, id: *const c_char) {
-    let eng = unsafe { &mut *e };
-    if let Some(cell) = eng.sheets[0].cells.get_mut(row) {
-        cell.worksheet_id = Some(from_c_str(id).to_owned());
-    }
-}
-
-fn notebook_from_sheet(sheet: &CalcSheet, include_custom_lean: bool) -> NotebookFileDto {
-    NotebookFileDto {
-        name: sheet.name.clone(),
-        lean_mode: sheet.engine == SheetEngine::Lean4,
-        cells: sheet
-            .cells
-            .iter()
-            .map(|c| NotebookCellDto {
-                worksheet_id: if include_custom_lean { c.worksheet_id.clone() } else { None },
-                source: (include_custom_lean && c.kind == CellKind::Equation).then(|| c.source()),
-                kind: if c.kind == CellKind::Note {
-                    "note".into()
-                } else {
-                    "equation".into()
-                },
-                content: if c.kind == CellKind::Note {
-                    c.note_text.clone()
-                } else {
-                    c.editor.to_latex()
-                },
-                custom_lean: (include_custom_lean && c.lean_custom_edited)
-                    .then(|| c.lean_code.clone()),
-            })
-            .collect(),
-        variables: sheet.sorted_var_names().iter()
-            .map(|k| match &sheet.variables[k] {
-                VarDef::Numeric(n) => NotebookVarDto {
-                    name: k.clone(),
-                    symbolic: false,
-                    numeric: *n,
-                    expr: String::new(),
-                },
-                VarDef::Symbolic(s) => NotebookVarDto {
-                    name: k.clone(),
-                    symbolic: true,
-                    numeric: 0.0,
-                    expr: s.clone(),
-                },
-            })
-            .collect(),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rm_notebook_save_json(
-    e: *const RustMathEngine,
-    path: *const c_char,
-) -> *mut c_char {
-    let eng = unsafe { &*e };
-    let path_str = from_c_str(path);
-    match serde_json::to_string_pretty(&notebook_from_sheet(eng.sheet(), false)) {
-        Ok(json) => match std::fs::write(path_str, json) {
-            Ok(_) => to_c_str(format!("Kaydedildi: {}", path_str)),
-            Err(err) => to_c_str(format!("Kaydetme hatası: {}", err)),
-        },
-        Err(err) => to_c_str(format!("JSON hatası: {}", err)),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rm_notebook_load_json(e: *mut RustMathEngine, path: *const c_char) -> i32 {
-    let eng = unsafe { &mut *e };
-    let path_str = from_c_str(path);
-    let Ok(raw) = std::fs::read_to_string(path_str) else {
-        return 0;
-    };
-    let Ok(dto) = serde_json::from_str::<NotebookFileDto>(&raw) else {
-        return 0;
-    };
-    eng.sheets.push(sheet_from_notebook(dto, 0));
-    eng.active_sheet = eng.sheets.len() - 1;
-    1
-}
-
-fn sheet_from_notebook(dto: NotebookFileDto, active_cell: usize) -> CalcSheet {
-    let mut vars = HashMap::new();
-    for v in dto.variables {
-        if v.symbolic {
-            vars.insert(v.name, VarDef::Symbolic(v.expr));
-        } else {
-            vars.insert(v.name, VarDef::Numeric(v.numeric));
-        }
-    }
-    let mut cells: Vec<MathCell> = dto
-        .cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, c)| {
-            let mut restored = if c.kind == "note" {
-                MathCell::note(&c.content)
-            } else {
-                let mut cell = MathCell::equation(&c.content);
-                if let Some(source) = c.source {
-                    cell.editor = MathEditor::from_auto(&source);
-                    cell.origin = Some((source,cell.editor.to_latex()));
-                }
-                cell.refresh_lean_code(index);
-                if let Some(code) = c.custom_lean {
-                    cell.lean_code = code;
-                    cell.lean_custom_edited = true;
-                }
-                cell
-            };
-            restored.worksheet_id = c.worksheet_id;
-            restored
-        })
-        .collect();
-    if cells.is_empty() {
-        let mut cell = MathCell::equation("");
-        cell.refresh_lean_code(0);
-        cells.push(cell);
-    }
-    CalcSheet {
-        name: if dto.name.trim().is_empty() {
-            "Notebook".into()
-        } else {
-            dto.name
-        },
-        engine: if dto.lean_mode {
-            SheetEngine::Lean4
-        } else {
-            SheetEngine::RustCas
-        },
-        active_cell: active_cell.min(cells.len() - 1),
-        cells,
-        variables: vars,
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StudioSheetDto {
-    active_cell: usize,
-    notebook: NotebookFileDto,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StudioSessionDto {
-    active_sheet: usize,
-    sheets: Vec<StudioSheetDto>,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rm_studio_session(e: *const RustMathEngine) -> *mut c_char {
-    let engine = unsafe { &*e };
-    let session = StudioSessionDto {
-        active_sheet: engine.active_sheet,
-        sheets: engine.sheets.iter().map(|sheet| StudioSheetDto {
-            active_cell: sheet.active_cell,
-            notebook: notebook_from_sheet(sheet, true),
-        }).collect(),
-    };
-    serde_json::to_string(&session).map(to_c_str).unwrap_or(ptr::null_mut())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn rm_restore_studio_session(e: *mut RustMathEngine, json: *const c_char) -> i32 {
-    let Ok(session) = serde_json::from_str::<StudioSessionDto>(from_c_str(json)) else {
-        return 0;
-    };
-    if session.sheets.is_empty() {
-        return 0;
-    }
-    let engine = unsafe { &mut *e };
-    engine.lean_rx = None;
-    engine.lean_running = None;
-    engine.active_sheet = session.active_sheet.min(session.sheets.len() - 1);
-    engine.sheets = session.sheets.into_iter()
-        .map(|sheet| sheet_from_notebook(sheet.notebook, sheet.active_cell))
-        .collect();
-    1
-}
+mod notebook;
+pub use notebook::*;
 
 #[cfg(test)]
 mod transfer_tests {
@@ -2610,7 +2608,7 @@ mod transfer_tests {
 
     fn read_string(ptr: *mut c_char) -> String {
         let value = from_c_str(ptr).to_string();
-        rm_free_str(ptr);
+        unsafe { rm_free_str(ptr) };
         value
     }
 
@@ -2621,7 +2619,7 @@ mod transfer_tests {
         engine.sheet_mut().active_cell = 0;
         for kind in 0..3 {
             let mut bytes = Vec::<u8>::new();
-            let result = rm_render_export(&engine, kind, copy_bytes, std::ptr::from_mut(&mut bytes).cast());
+            let result = unsafe { rm_render_export(&engine, kind, copy_bytes, std::ptr::from_mut(&mut bytes).cast()) };
             assert!(result.is_null(), "{}", read_string(result));
             match kind {
                 0 => assert!(String::from_utf8(bytes).unwrap().contains("<svg")),
@@ -2631,7 +2629,7 @@ mod transfer_tests {
         }
         engine.sheet_mut().cells[0] = MathCell::note("test");
         let mut bytes = Vec::<u8>::new();
-        let error = rm_render_export(&engine, 0, copy_bytes, std::ptr::from_mut(&mut bytes).cast());
+        let error = unsafe { rm_render_export(&engine, 0, copy_bytes, std::ptr::from_mut(&mut bytes).cast()) };
         assert!(!read_string(error).is_empty());
         assert!(bytes.is_empty());
     }
@@ -2643,12 +2641,21 @@ mod transfer_tests {
         sheet.variables.clear();
         sheet.cells = vec![MathCell::equation("a=3"),MathCell::equation("x"),MathCell::equation("a=8")];
         sheet.active_cell = 1;
-        rm_set_row_latex(&mut engine,1,c"a*x".as_ptr());
-        let plot: serde_json::Value = serde_json::from_str(&read_string(rm_plot_input(&engine))).unwrap();
+        unsafe { rm_set_row_latex(&mut engine,1,c"a*x".as_ptr()) };
+        let plot: serde_json::Value = serde_json::from_str(&read_string(unsafe { rm_plot_input(&engine) })).unwrap();
         assert_eq!(plot["variables"]["a"],3.0);
         let expected = generate_lean4_theorem(&engine.sheet().cells[1].editor.root,"eq_2");
-        assert_eq!(read_string(rm_row_lean_code(&engine,1)),expected);
-        rm_set_row_lean_code(&mut engine,1,c"#check Nat".as_ptr());
-        assert_eq!(read_string(rm_row_lean_code(&engine,1)),"#check Nat");
+        assert_eq!(read_string(unsafe { rm_row_lean_code(&engine,1) }),expected);
+        unsafe { rm_set_row_lean_code(&mut engine,1,c"#check Nat".as_ptr()) };
+        assert_eq!(read_string(unsafe { rm_row_lean_code(&engine,1) }),"#check Nat");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn result_badge_preserves_fraction_notation() {
+    let mut scope = rustmath_core::evaluation_scope::Scope::default();
+    let (_, status, latex) = badge_for(&MathCell::equation(r"\frac{1}{3}"), 0, &mut scope);
+    assert_ne!(status, 2);
+    assert!(latex.starts_with("= ") && latex.contains(r"\frac"), "{latex}");
 }

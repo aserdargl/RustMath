@@ -114,13 +114,21 @@ impl Default for SvgRenderCache {
 impl SvgRenderCache {
     pub fn new(capacity: usize) -> Self {
         Self {
-            ot_font: OpenTypeMathFont::load_system_math_font(),
+            ot_font: OpenTypeMathFont::from_embedded_or_system(),
             capacity: capacity.max(16),
             entries: HashMap::new(),
             order: VecDeque::new(),
             hits: 0,
             misses: 0,
         }
+    }
+
+    /// Replace the document font. Cached glyph IDs and advances belong to the old face.
+    pub fn set_math_font(&mut self, font: OpenTypeMathFont) -> Result<(), String> {
+        if !font.has_math_table() { return Err("Missing OpenType MATH table".into()); }
+        self.ot_font = Some(font);
+        self.clear();
+        Ok(())
     }
 
     pub fn clear(&mut self) {
@@ -248,7 +256,7 @@ impl SvgRenderCache {
                 Some(datenburg.clone())
             },
             font_family: key.font_family.clone(),
-            outline_glyphs: false,
+            outline_glyphs: key.font_family.is_none(),
         };
         let rendered = render_svg_with_font(&layout, self.ot_font.as_ref(), &opts);
 

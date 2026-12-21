@@ -1,0 +1,36 @@
+name: Lean proofs
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/rustmath-core/**"
+      - "crates/rustmath-lean/**"
+      - ".github/workflows/mathlib.yml"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+        with:
+          repository: leanprover-community/mathlib4
+          ref: v4.36.0
+          path: mathlib
+      - name: Prepare pinned Mathlib
+        working-directory: mathlib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y elan
+          elan toolchain install "$(cat lean-toolchain)"
+          lake exe cache get
+          echo "ELAN_TOOLCHAIN=$(cat lean-toolchain)" >> "$GITHUB_ENV"
+          echo "LEAN_PATH=$(lake env python3 -c 'import os; print(":".join(map(os.path.abspath,os.environ["LEAN_PATH"].split(":"))))')" >> "$GITHUB_ENV"
+          echo "RUSTMATH_LEAN_PROJECT=$PWD" >> "$GITHUB_ENV"
+      - name: Check generated proofs and negative cases
+        env:
+          RUSTMATH_LEAN_MODE: stdin
+        run: cargo test --locked -p rustmath-lean --test symbolic --test verify -- --include-ignored --test-threads=1

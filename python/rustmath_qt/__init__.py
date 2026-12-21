@@ -10,9 +10,11 @@ from .theme import (
     RustMathTheme,
     get_theme_profile,
 )
-from .widget import RustMathCanvas, RustMathFormulaEditor
+from .input_actions import KEY_ACTIONS, choose_formula_command, edit_formula
+from .widget import FORMULA_CANVAS_COLORS, RustMathCanvas, RustMathFormulaEditor
 
 __all__ = [
+    "KEY_ACTIONS", "choose_formula_command", "edit_formula", "FORMULA_CANVAS_COLORS",
     "CLASSIC_TOOL_THEME",
     "DatenburgRustMathFormulaEditor",
     "NativeRustPlot3DWidget",

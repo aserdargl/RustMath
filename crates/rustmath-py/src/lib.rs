@@ -18,13 +18,35 @@ use rustmath_plot::{
     sample_plot_curves_batch,
 };
 use rustmath_layout::{
-    layout_math_with_aliases, render_inline_svg, render_pdf, render_png, render_svg,
+    layout_math_with_aliases, render_pdf, render_png, render_svg,
     BatchSvgRequest, DefaultMetrics, LayoutResult, OpenTypeMathFont, SvgRenderCache,
 };
+
+use rustmath_core::worksheet::WorksheetValue;
+use rustmath_layout::qt::EditorMetrics;
+
+mod presets;
+
+#[pyfunction]
+fn formula_presets() -> Vec<(&'static str, &'static str, &'static str)> {
+    presets::formula_presets()
+        .iter()
+        .map(|preset| (preset.category, preset.title, preset.latex))
+        .collect()
+}
+
+#[pyfunction]
+fn export_targets() -> Vec<(&'static str, &'static str)> {
+    TargetLang::all_export_targets()
+        .iter()
+        .map(|target| (target.display_name(), target.cli_name()))
+        .collect()
+}
 
 #[pyclass(name = "MathEditor")]
 pub struct PyMathEditor {
     inner: MathEditor,
+    font: Option<OpenTypeMathFont>,
     last_layout: Option<LayoutResult>,
 }
 
@@ -39,6 +61,7 @@ impl PyMathEditor {
         };
         Self {
             inner,
+            font: None,
             last_layout: None,
         }
     }
@@ -46,6 +69,25 @@ impl PyMathEditor {
     /// Set content from either Datenburg FormulaEngine syntax or LaTeX automatically.
     fn set_value(&mut self, text: &str) {
         self.inner.set_value_auto(text);
+    }
+
+    #[staticmethod]
+    fn diagnose_latex(source: &str) -> PyResult<String> {
+        serde_json::to_string(&rustmath_core::diagnostics::diagnose_latex(source))
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
+    fn to_speech_tr(&self) -> String {
+        rustmath_core::speech::to_speech_tr(&self.inner.root)
+    }
+
+    fn to_speech_en(&self) -> String {
+        rustmath_core::speech::to_speech_en(&self.inner.root)
+    }
+
+    fn variables(&self) -> Vec<String> {
+        let normalized = coalesce_known_aliases(&self.inner.root, &self.inner.known_aliases);
+        analyze_mathlist(&normalized, &HashMap::new()).variables
     }
 
     fn clear_history(&mut self) {
@@ -88,7 +130,7 @@ impl PyMathEditor {
         bg: Option<&str>,
         dpi: f32,
     ) -> PyResult<Vec<u8>> {
-        let ot = OpenTypeMathFont::load_system_math_font();
+        let ot = self.font.clone().or_else(OpenTypeMathFont::from_embedded_or_system);
         let layout = if let Some(ref f) = ot {
             layout_math_with_aliases(&self.inner.root, f, font_size, None, false, &self.inner.known_aliases)
         } else {
@@ -99,7 +141,7 @@ impl PyMathEditor {
 
     #[pyo3(signature = (font_size = 40.0, fg = "#111827", bg = None))]
     fn to_pdf_bytes(&self, font_size: f32, fg: &str, bg: Option<&str>) -> PyResult<Vec<u8>> {
-        let ot = OpenTypeMathFont::load_system_math_font();
+        let ot = self.font.clone().or_else(OpenTypeMathFont::from_embedded_or_system);
         let layout = if let Some(ref f) = ot {
             layout_math_with_aliases(&self.inner.root, f, font_size, None, false, &self.inner.known_aliases)
         } else {
@@ -129,7 +171,7 @@ impl PyMathEditor {
 
     #[pyo3(signature = (font_size = 32.0, fg = "#111827", bg = None))]
     fn to_svg(&self, font_size: f32, fg: &str, bg: Option<&str>) -> String {
-        let ot = OpenTypeMathFont::load_system_math_font();
+        let ot = self.font.clone().or_else(OpenTypeMathFont::from_embedded_or_system);
         let layout = if let Some(ref f) = ot {
             layout_math_with_aliases(&self.inner.root, f, font_size, None, false, &self.inner.known_aliases)
         } else {
@@ -142,7 +184,9 @@ impl PyMathEditor {
                 &self.inner.known_aliases,
             )
         };
-        render_svg(&layout, fg, bg, 12.0)
+        rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &rustmath_layout::SvgRenderOptions {
+            fg_color: fg.into(), bg_color: bg.map(str::to_owned), ..rustmath_layout::SvgRenderOptions::vector_paths()
+        }).svg
     }
 
     /// Jupyter / IPython rich SVG representation.
@@ -157,7 +201,7 @@ impl PyMathEditor {
 
     #[pyo3(signature = (font_size = 18.0, fg = "currentColor", padding = 2.0))]
     fn to_inline_svg_json(&self, font_size: f32, fg: &str, padding: f32) -> PyResult<String> {
-        let ot = OpenTypeMathFont::load_system_math_font();
+        let ot = self.font.clone().or_else(OpenTypeMathFont::from_embedded_or_system);
         let layout = if let Some(ref f) = ot {
             layout_math_with_aliases(&self.inner.root, f, font_size, None, false, &self.inner.known_aliases)
         } else {
@@ -171,13 +215,33 @@ impl PyMathEditor {
             )
         };
         let label = self.inner.to_datenburg();
-        let rendered = render_inline_svg(
-            &layout,
-            fg,
-            padding,
-            if label.is_empty() { None } else { Some(label.as_str()) },
-        );
+        let rendered = rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &rustmath_layout::SvgRenderOptions {
+            fg_color: fg.into(), padding, aria_label: (!label.is_empty()).then_some(label),
+            inline_baseline: true, ..rustmath_layout::SvgRenderOptions::vector_paths()
+        });
         serde_json::to_string(&rendered).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    #[pyo3(signature = (path=None))]
+    fn set_math_font(&mut self, path: Option<&str>) -> PyResult<()> {
+        let font = path.map(OpenTypeMathFont::from_file).transpose().map_err(PyValueError::new_err)?;
+        if font.as_ref().is_some_and(|f| !f.has_math_table()) {
+            return Err(PyValueError::new_err("Missing OpenType MATH table"));
+        }
+        self.font = font;
+        self.last_layout = None;
+        Ok(())
+    }
+
+    fn select_math_family(&mut self, family: &str) -> bool {
+        self.font = OpenTypeMathFont::from_family(family);
+        self.last_layout = None;
+        self.font.is_some()
+    }
+
+    #[staticmethod]
+    fn bundled_math_font() -> Option<Vec<u8>> {
+        OpenTypeMathFont::from_family("STIX Two Math").map(|f|f.font_bytes().to_vec())
     }
 
     fn is_empty(&self) -> bool {
@@ -186,10 +250,11 @@ impl PyMathEditor {
 
     // --- Interactive Editing ---
 
-    fn insert_char(&mut self, ch: &str) {
+    #[pyo3(signature = (ch, smart_superscript = false))]
+    fn insert_char(&mut self, ch: &str, smart_superscript: bool) {
         for c in ch.chars() {
             if !c.is_control() {
-                self.inner.insert_char(c);
+                self.inner.insert_char_with_options(c, smart_superscript);
             }
         }
     }
@@ -461,22 +526,37 @@ impl PyMathEditor {
 
     // --- 2D Layout & Hit-Testing for PyQt6 QPainter ---
 
-    #[pyo3(signature = (font_size = 28.0, active = true))]
-    fn layout_json(&mut self, font_size: f32, active: bool) -> String {
+    #[pyo3(signature = (font_size = 28.0, active = true, italic_ink_bounds = None))]
+    fn layout_json(
+        &mut self,
+        font_size: f32,
+        active: bool,
+        italic_ink_bounds: Option<HashMap<char, (f32, f32)>>,
+    ) -> String {
         let sel = if active {
             Some(&self.inner.selection)
         } else {
             None
         };
-        let layout = layout_math_with_aliases(
+        let layout = if let Some(font) = &self.font {
+            layout_math_with_aliases(&self.inner.root, font, font_size, sel, true, &self.inner.known_aliases)
+        } else { layout_math_with_aliases(
             &self.inner.root,
-            &DefaultMetrics,
+            &EditorMetrics { italic: italic_ink_bounds.unwrap_or_default(), dark_references: false },
             font_size,
             sel,
             true,
             &self.inner.known_aliases,
-        );
-        let json = serde_json::to_string(&layout).unwrap_or_else(|_| "{}".into());
+        ) };
+        let mut output = serde_json::json!(layout);
+        for (index, item) in layout.items.iter().enumerate() {
+            if let Some(commands) = self.font.as_ref().map_or_else(|| rustmath_layout::qt::outline(item), |font| rustmath_layout::qt::outline_with_font(item, font)) {
+                let glyph = &mut output["items"][index];
+                glyph["kind"] = "Polyline".into();
+                glyph["outline"] = serde_json::json!(commands);
+            }
+        }
+        let json = output.to_string();
         self.last_layout = Some(layout);
         json
     }
@@ -693,6 +773,28 @@ impl PyMathWorksheet {
         self.inner.recalculate();
     }
 
+    fn replace_rows(&mut self, rows: Vec<(String, String, Option<String>)>) {
+        self.inner.replace_rows(rows);
+    }
+
+    fn results(&self) -> Vec<(&str, bool, Option<(&str, f64)>)> {
+        self.inner
+            .rows
+            .iter()
+            .map(|row| {
+                let binding = match (&row.defined_name, &row.value) {
+                    (Some(name), WorksheetValue::Quantity(quantity)) => {
+                        Some((name.as_str(), quantity.si_value))
+                    }
+                    _ => None,
+                };
+                let error = matches!(row.value, WorksheetValue::Error(_))
+                    || row.display_result.starts_with("Hata:");
+                (row.display_result.as_str(), error, binding)
+            })
+            .collect()
+    }
+
     fn to_json(&self) -> PyResult<String> {
         serde_json::to_string(&self.inner).map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -827,13 +929,15 @@ impl PySvgRenderer {
 #[pyo3(signature = (text, font_size = 32.0, fg = "#111827", bg = None))]
 fn formula_to_svg(text: &str, font_size: f32, fg: &str, bg: Option<&str>) -> String {
     let ast = parse_auto(text);
-    let ot = OpenTypeMathFont::load_system_math_font();
+    let ot = OpenTypeMathFont::from_embedded_or_system();
     let layout = if let Some(ref f) = ot {
         layout_math_with_aliases(&ast, f, font_size, None, false, &[])
     } else {
         layout_math_with_aliases(&ast, &DefaultMetrics, font_size, None, false, &[])
     };
-    render_svg(&layout, fg, bg, 12.0)
+    rustmath_layout::render_svg_with_font(&layout, ot.as_ref(), &rustmath_layout::SvgRenderOptions {
+            fg_color: fg.into(), bg_color: bg.map(str::to_owned), ..rustmath_layout::SvgRenderOptions::vector_paths()
+        }).svg
 }
 
 #[pyfunction]
@@ -862,17 +966,18 @@ fn evaluate_formula(text: &str, vars: Option<HashMap<String, f64>>) -> Option<f6
 
 /// Decimal inputs and output are strings to preserve all supplied digits.
 #[pyfunction]
-#[pyo3(signature = (source, digits=50, vars=None, rounding="half-away"))]
-fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>, rounding: &str) -> PyResult<String> {
+#[pyo3(signature = (source, digits=50, vars=None, rounding="half-away", certified=false))]
+fn evaluate_decimal(source: &str, digits: u32, vars: Option<HashMap<String,String>>, rounding: &str, certified: bool) -> PyResult<String> {
     let mode = rounding.parse().map_err(PyValueError::new_err)?;
-    rustmath_core::evaluate_decimal_with_rounding(source, &vars.unwrap_or_default(), digits, mode)
+    let evaluate=if certified {rustmath_core::evaluate_decimal_certified}else{rustmath_core::evaluate_decimal_with_rounding};
+    evaluate(source, &vars.unwrap_or_default(), digits, mode)
         .map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
-#[pyo3(signature = (source, names, initial, bounds=None, method="lbfgs", constraints=None))]
+#[pyo3(signature = (source, names, initial, bounds=None, method="lbfgs", constraints=None, starts=None, scale=false, workers=1))]
 fn minimize_json(source: &str, names: Vec<String>, initial: Vec<f64>,
-    bounds: Option<Vec<(f64,f64)>>, method: &str, constraints: Option<Vec<String>>) -> PyResult<String> {
+    bounds: Option<Vec<(f64,f64)>>, method: &str, constraints: Option<Vec<String>>, starts: Option<Vec<Vec<f64>>>, scale: bool, workers:usize) -> PyResult<String> {
     let options = rustmath_core::OptimizeOptions {
         bounds: bounds.unwrap_or_default(),
         method: match method {
@@ -882,6 +987,13 @@ fn minimize_json(source: &str, names: Vec<String>, initial: Vec<f64>,
         },
         ..Default::default()
     };
+    if scale || starts.is_some() {
+        let mut points = vec![initial];
+        points.extend(starts.unwrap_or_default());
+        let report=rustmath_core::search::multi_start(source,&names,&points,&constraints.unwrap_or_default(),&options,scale,workers)
+            .map_err(PyValueError::new_err)?;
+        return serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()));
+    }
     if let Some(items) = constraints.filter(|items| !items.is_empty()) {
         let result = rustmath_core::minimize_constrained(source, &names, &initial, &items, &options)
             .map_err(PyValueError::new_err)?;
@@ -1462,209 +1574,13 @@ fn render_doc_html(
     rustmath_layout::render_markdown_math_html(markdown, &opts)
 }
 
-#[pyfunction]
-fn formula_to_lean4(text: &str) -> String {
-    rustmath_core::to_lean4(&parse_auto(text))
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, theorem_name = "rustmath_thm"))]
-fn formula_to_lean4_theorem(text: &str, theorem_name: &str) -> String {
-    rustmath_core::generate_lean4_theorem(&parse_auto(text), theorem_name)
-}
-
-#[pyfunction]
-fn lean4_to_latex(lean_code: &str) -> String {
-    rustmath_core::to_latex(&rustmath_core::parse_lean4(lean_code))
-}
-
-#[pyfunction]
-fn verify_lean4_json(lean_code: &str) -> PyResult<String> {
-    let res = rustmath_lean::verify_lean4_code(lean_code);
-    serde_json::to_string(&res).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-fn formula_to_speech_tr(text: &str) -> String {
-    rustmath_core::to_speech_tr(&parse_auto(text))
-}
-
-#[pyfunction]
-fn formula_to_speech_en(text: &str) -> String {
-    rustmath_core::to_speech_en(&parse_auto(text))
-}
-
-#[pyfunction]
-fn diagnose_formula_json(text: &str) -> PyResult<String> {
-    let diags = rustmath_core::diagnose_latex(text);
-    serde_json::to_string(&diags).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, var_name = "x"))]
-fn solve_inequality_steps_json(text: &str, var_name: &str) -> PyResult<String> {
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
-        .map_err(PyValueError::new_err)?;
-    let sol = rustmath_core::solve_inequality_steps(&expr, var_name)
-        .map_err(PyValueError::new_err)?;
-    serde_json::to_string(&sol).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-fn vector_calculus_laplacian(text: &str, vars: Vec<String>) -> PyResult<String> {
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
-        .map_err(PyValueError::new_err)?;
-    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
-    let res = rustmath_core::laplacian(&expr, &vrefs).map_err(PyValueError::new_err)?;
-    Ok(expr_to_latex(&res))
-}
-
-#[pyfunction]
-fn vector_calculus_divergence(components: Vec<String>, vars: Vec<String>) -> PyResult<String> {
-    let exprs: Vec<_> = components
-        .iter()
-        .map(|c| rustmath_core::mathlist_to_expr(&parse_auto(c)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(PyValueError::new_err)?;
-    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
-    let res = rustmath_core::divergence(&exprs, &vrefs).map_err(PyValueError::new_err)?;
-    Ok(expr_to_latex(&res))
-}
-
-#[pyfunction]
-fn vector_calculus_curl(components: Vec<String>, vars: Vec<String>) -> PyResult<Vec<String>> {
-    let exprs: Vec<_> = components
-        .iter()
-        .map(|c| rustmath_core::mathlist_to_expr(&parse_auto(c)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(PyValueError::new_err)?;
-    let vrefs: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
-    let res = rustmath_core::curl(&exprs, &vrefs).map_err(PyValueError::new_err)?;
-    Ok(res.iter().map(expr_to_latex).collect())
-}
-
-#[pyfunction]
-fn matrix_svd_json(rows: Vec<Vec<f64>>) -> PyResult<String> {
-    let mat = Matrix::new(rows).map_err(PyValueError::new_err)?;
-    let (u, s, vt) = mat.svd().map_err(PyValueError::new_err)?;
-    let cond = mat.condition_number().unwrap_or(f64::INFINITY);
-    let payload = serde_json::json!({
-        "u": u.data,
-        "s": s,
-        "vt": vt.data,
-        "condition_number": cond,
-    });
-    serde_json::to_string(&payload).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-fn matrix_least_squares(rows: Vec<Vec<f64>>, b: Vec<f64>) -> PyResult<Vec<f64>> {
-    let mat = Matrix::new(rows).map_err(PyValueError::new_err)?;
-    mat.solve_least_squares(&b).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn number_theory_prime_factors(n: u64) -> Vec<(u64, u32)> {
-    rustmath_core::prime_factors(n)
-}
-
-#[pyfunction]
-fn number_theory_is_prime(n: u64) -> bool {
-    rustmath_core::is_prime(n)
-}
-
-#[pyfunction]
-fn number_theory_gcd(a: u128, b: u128) -> u128 {
-    rustmath_core::gcd(a, b)
-}
-
-#[pyfunction]
-fn stats_linear_regression_json(xs: Vec<f64>, ys: Vec<f64>) -> PyResult<String> {
-    let reg = rustmath_core::linear_regression(&xs, &ys)
-        .ok_or_else(|| PyValueError::new_err("Geçersiz regresyon verisi"))?;
-    serde_json::to_string(&reg).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (x, mu = 0.0, sigma = 1.0))]
-fn stats_normal_cdf(x: f64, mu: f64, sigma: f64) -> f64 {
-    rustmath_core::normal_cdf(x, mu, sigma)
-}
-
-#[pyfunction]
-#[pyo3(signature = (p, mu = 0.0, sigma = 1.0))]
-fn stats_normal_quantile(p: f64, mu: f64, sigma: f64) -> f64 {
-    rustmath_core::normal_quantile(p, mu, sigma)
-}
-
-#[pyfunction]
-#[pyo3(signature = (lhs, rhs, theorem_name = "rustmath_id"))]
-fn formula_to_lean4_identity(lhs: &str, rhs: &str, theorem_name: &str) -> PyResult<String> {
-    rustmath_core::lean4_identity_theorem(lhs, rhs, theorem_name)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, var_name = "x", deriv_text = None, theorem_name = "rustmath_deriv"))]
-fn formula_to_lean4_derivative(
-    text: &str,
-    var_name: &str,
-    deriv_text: Option<&str>,
-    theorem_name: &str,
-) -> PyResult<String> {
-    let deriv_str = match deriv_text {
-        Some(d) => d.to_string(),
-        None => {
-            let expr = rustmath_core::mathlist_to_expr(&parse_auto(text))
-                .map_err(PyValueError::new_err)?;
-            let d = differentiate(&expr, var_name).map_err(PyValueError::new_err)?;
-            expr_to_latex(&d)
-        }
-    };
-    rustmath_core::lean4_derivative_theorem(text, var_name, &deriv_str, theorem_name)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, var_name = "x", x_min = -10.0, x_max = 10.0, num_samples = 600, title = None))]
-fn sample_curve_carbonplot_json(
-    text: &str,
-    var_name: &str,
-    x_min: f64,
-    x_max: f64,
-    num_samples: usize,
-    title: Option<&str>,
-) -> PyResult<String> {
-    let curve = sample_plot_curve(text, var_name, x_min, x_max, num_samples, HashMap::new(), &[])
-        .map_err(PyValueError::new_err)?;
-    let req = rustmath_plot::to_carbonplot_2d_request(&[(&curve, text)], title);
-    serde_json::to_string(&req).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, x_var = "x", y_var = "y", x_min = -5.0, x_max = 5.0, y_min = -5.0, y_max = 5.0, nx = 40, ny = 40, name = "surface"))]
-#[allow(clippy::too_many_arguments)]
-fn sample_surface_carbonplot_json(
-    text: &str,
-    x_var: &str,
-    y_var: &str,
-    x_min: f64,
-    x_max: f64,
-    y_min: f64,
-    y_max: f64,
-    nx: usize,
-    ny: usize,
-    name: &str,
-) -> PyResult<String> {
-    let sampler = SurfaceSampler::compile(text, x_var, y_var, HashMap::new(), &[])
-        .map_err(PyValueError::new_err)?;
-    let mesh = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
-    let req = rustmath_plot::to_carbonplot_3d_surface_request(&mesh, name);
-    serde_json::to_string(&req).map_err(|e| PyValueError::new_err(e.to_string()))
-}
+mod bindings;
+use bindings::*;
 
 #[pymodule]
 fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(formula_presets, m)?)?;
+    m.add_function(wrap_pyfunction!(export_targets, m)?)?;
     m.add_class::<PyMathEditor>()?;
     m.add_class::<PyMathWorksheet>()?;
     m.add_class::<PySvgRenderer>()?;

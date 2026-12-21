@@ -268,6 +268,15 @@ pub fn minimize_formula(
     initial: &[f64],
     options: &OptimizeOptions,
 ) -> Result<Minimum, String> {
+    scaled_formula(source, names, initial, options, &vec![1.; initial.len()])
+}
+pub(crate) fn scaled_formula(
+    source: &str,
+    names: &[String],
+    initial: &[f64],
+    options: &OptimizeOptions,
+    s: &[f64],
+) -> Result<Minimum, String> {
     validate_formula(source)?;
     let e = mathlist_to_expr(&parse_auto(source))?;
     let mut env: HashMap<_, _> = names.iter().cloned().zip(initial.iter().copied()).collect();
@@ -285,17 +294,22 @@ pub fn minimize_formula(
         .collect::<Result<Vec<_>, _>>()?;
     minimize(
         |x| {
-            for (v, &a) in names.iter().zip(x) {
-                *env.get_mut(v).unwrap() = a;
+            for ((v, &a), scale) in names.iter().zip(x).zip(s) {
+                *env.get_mut(v).unwrap() = a * scale;
             }
             Ok((
                 eval(&e, &env)?,
                 grad.iter()
-                    .map(|d| eval(d, &env))
+                    .zip(s)
+                    .map(|(d, scale)| eval(d, &env).map(|v| v * scale))
                     .collect::<Result<Vec<_>, _>>()?,
             ))
         },
-        initial,
-        options,
+        &initial
+            .iter()
+            .zip(s)
+            .map(|(a, b)| a / b)
+            .collect::<Vec<_>>(),
+        &crate::search::normalize(options, s),
     )
 }

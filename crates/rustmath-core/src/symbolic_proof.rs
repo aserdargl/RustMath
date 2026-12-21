@@ -20,8 +20,36 @@ pub struct SymbolicProof {
     pub hypotheses: Vec<String>,
 }
 
-fn variable(name: &str) -> bool {
-    name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic() && name != "e"
+pub(crate) fn variable(name: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphabetic() || matches!(c,'α'..='ω'|'Α'..='Ω');
+    name.starts_with(letter)
+        && name
+            .chars()
+            .all(|c| letter(c) || c.is_ascii_digit() || c == '_')
+        && !matches!(
+            name,
+            "e" | "pi"
+                | "π"
+                | "if"
+                | "then"
+                | "else"
+                | "fun"
+                | "by"
+                | "let"
+                | "in"
+                | "match"
+                | "theorem"
+                | "def"
+                | "where"
+                | "Real"
+                | "end"
+                | "open"
+                | "import"
+                | "sorry"
+        )
+        && !name
+            .strip_prefix('h')
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[derive(Default)]
@@ -50,6 +78,34 @@ fn real(e: &Expr, domain: &mut Domain) -> Result<String, String> {
             v.clone()
         }
         Var(v) if v == "pi" || v == "π" => "Real.pi".into(),
+        Piecewise(branches) => {
+            let Some(((fallback, crate::cas::Condition::Always), rest)) = branches.split_last()
+            else {
+                return Err("Default branch required".into());
+            };
+            let mut out = real(fallback, domain)?;
+            for (value, cond) in rest.iter().rev() {
+                let crate::cas::Condition::Compare(a, op, b) = cond else {
+                    return Err("Expected comparison".into());
+                };
+                use crate::cas::CmpOp::*;
+                let sign = match op {
+                    Lt => "<",
+                    Le => "≤",
+                    Gt => ">",
+                    Ge => "≥",
+                    Eq => "=",
+                    Ne => "≠",
+                };
+                out = format!(
+                    "(if {} {sign} {} then {} else {out})",
+                    real(a, domain)?,
+                    real(b, domain)?,
+                    real(value, domain)?
+                );
+            }
+            out
+        }
         Neg(a) => format!("(-{})", real(a, domain)?),
         Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) => {
             let op = match e {
@@ -85,7 +141,12 @@ fn real(e: &Expr, domain: &mut Domain) -> Result<String, String> {
             let function = if f == "ln" { "log" } else { "sqrt" };
             format!("(Real.{function} {arg})")
         }
-        Call(f, a) if matches!(f.as_str(), "sin" | "cos" | "exp" | "arctan") => {
+        Call(f, a)
+            if matches!(
+                f.as_str(),
+                "sin" | "cos" | "exp" | "arctan" | "sinh" | "cosh" | "tanh"
+            ) =>
+        {
             format!("(Real.{f} {})", real(a, domain)?)
         }
         _ => {
@@ -122,7 +183,7 @@ fn build(
 ) -> Result<SymbolicProof, String> {
     use SymbolicOperation::*;
     if !variable(var) {
-        return Err("Tek harfli bir gerçel değişken gerekli".into());
+        return Err("Geçersiz gerçel değişken adı".into());
     }
     let input = crate::precision::exact_expression(source)?;
     let mut domain = Domain {
@@ -156,7 +217,7 @@ fn build(
     } else {
         (
             format!("{lhs} = {rhs}"),
-            "first | exact Real.sin_sq_add_cos_sq _ | exact Real.exp_log (by assumption) | exact Real.log_exp _ | ring1 | field_simp <;> ring".into(),
+            "first | rfl | exact Real.sin_sq_add_cos_sq _ | exact Real.exp_log (by assumption) | exact Real.log_exp _ | ring1 | field_simp <;> ring".into(),
         )
     };
     let hypotheses: Vec<_> = domain.conditions.into_iter().collect();
@@ -171,11 +232,78 @@ fn build(
         .map(|x| format!(" ({x} : ℝ)"))
         .collect::<String>();
     let theorem = format!(
-        "import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Log.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Sqrt\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv\nimport Mathlib.Tactic.Positivity\nimport Mathlib.Tactic.FieldSimp\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring\n\nopen Real\n\ntheorem rustmath_symbolic{binders}{assumptions} :\n    {claim} := by\n  {proof}\n"
+        "import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp\nimport Mathlib.Analysis.SpecialFunctions.Log.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Sqrt\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv\nimport Mathlib.Tactic.Positivity\nimport Mathlib.Tactic.FieldSimp\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring\n\nopen Real\n\ntheorem rustmath_symbolic{binders}{assumptions} :\n    {claim} := by\n  {proof}\n"
     );
     Ok(SymbolicProof {
         result_latex: expr_to_latex(&output),
         theorem,
         hypotheses,
+    })
+}
+
+pub(crate) fn constant_term(e: &Expr) -> Option<String> {
+    real(
+        e,
+        &mut Domain {
+            conditional: true,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+/// Limit by continuity at a finite integer point. Reject non-total functions.
+pub fn continuous_limit(source: &str, var: &str, at: i32) -> Result<SymbolicProof, String> {
+    calculus_claim(source, var, at, None)
+}
+/// Fundamental theorem on integer endpoints for a continuous integrand.
+pub fn definite_integral(source: &str, var: &str, a: i32, b: i32) -> Result<SymbolicProof, String> {
+    calculus_claim(source, var, a, Some(b))
+}
+fn calculus_claim(
+    source: &str,
+    var: &str,
+    a: i32,
+    b: Option<i32>,
+) -> Result<SymbolicProof, String> {
+    if !variable(var) {
+        return Err("Invalid variable".into());
+    }
+    let input = crate::precision::exact_expression(source)?;
+    let mut domain = Domain::default();
+    let f = real(&input, &mut domain)?;
+    if domain.names.iter().any(|x| x != var) || matches!(input, Expr::Piecewise(_)) {
+        return Err("Expected a continuous univariate formula".into());
+    }
+    let at = |e: &Expr, n: i32| crate::calculus::substitute(e, var, &Expr::Num(n as f64));
+    let (result, claim) = if let Some(b) = b {
+        let primitive = symbolic_integrate(&input, var)?;
+        let p = real(&primitive, &mut domain)?;
+        let deriv = crate::lean4::build_has_deriv_at_proof(&primitive, var)
+            .ok_or("Unsupported primitive")?;
+        let result = Expr::Sub(Box::new(at(&primitive, b)), Box::new(at(&primitive, a)));
+        let rhs = real(&result, &mut domain)?;
+        (
+            result,
+            format!(
+                "(∫ {var} in ({a}:ℝ)..({b}:ℝ), {f}) = {rhs} := by\n  apply intervalIntegral.integral_eq_sub_of_hasDerivAt (f := fun {var} : ℝ => {p}) (f' := fun {var} : ℝ => {f})\n  · intro {var} _\n    convert {deriv} using 1 <;> ring\n  · exact (show Continuous (fun {var} : ℝ => {f}) by fun_prop).intervalIntegrable _ _"
+            ),
+        )
+    } else {
+        let result = at(&input, a);
+        let rhs = real(&result, &mut domain)?;
+        (
+            result,
+            format!(
+                "Filter.Tendsto (fun {var} : ℝ => {f}) (nhds ({a}:ℝ)) (nhds {rhs}) := by\n  exact (show Continuous (fun {var} : ℝ => {f}) by fun_prop).continuousAt"
+            ),
+        )
+    };
+    Ok(SymbolicProof {
+        theorem: format!(
+            "import Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring\nopen Real\n\ntheorem rustmath_symbolic : {claim}\n"
+        ),
+        result_latex: expr_to_latex(&result),
+        hypotheses: vec![],
     })
 }

@@ -171,7 +171,7 @@ const RESERVED_FUNCTION_NAMES: &[&str] = &[
     "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "ln", "log", "log10", "log2",
     "exp", "sqrt", "cbrt", "abs", "floor", "ceil", "round", "sign", "min", "max", "integrate",
     "integral", "diff", "derivative", "det", "inv", "transpose", "trace", "rank", "rref",
-    "eigen", "solve",
+    "eigen", "solve", "lim", "limit",
 ];
 
 pub fn split_function_assignment(input: &str) -> Option<(&str, Vec<String>, &str)> {

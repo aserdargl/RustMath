@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,85 +22,104 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
-      - name: Cache Cargo registry & build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run RustMath library & CLI test suite
-        run: cargo test --workspace --exclude rustmath-qt
-
-      - name: Run Clippy lints
-        run: cargo clippy --workspace --exclude rustmath-qt --all-targets -- -D warnings
-
-      - name: Check PyO3 Python bindings
-        run: cargo check --manifest-path crates/rustmath-py/Cargo.toml
-
-      - name: Test WebAssembly binding logic on host
-        run: cargo test --manifest-path crates/rustmath-wasm/Cargo.toml --lib
-
-      - name: Generate Visual Regression Gallery HTML
-        run: cargo run -p rustmath-layout --example gallery
-
-      - name: Upload Visual Regression Gallery Artifact
-        if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run RustMath library and CLI tests
+        run: cargo test --locked --workspace --exclude rustmath-qt
+      - name: Check CarbonPlot scene creation and sampling
+        run: cargo test --locked -p rustmath-plot --features carbonplot
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --exclude rustmath-qt --all-targets -- -D warnings
+      - name: Check Python bindings
+        run: cargo check --locked --manifest-path crates/rustmath-py/Cargo.toml
+      - name: Test WebAssembly bindings on the host
+        run: cargo test --locked --manifest-path crates/rustmath-wasm/Cargo.toml --lib
+      - name: Generate visual regression gallery
+        run: cargo run --locked -p rustmath-layout --example gallery
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
         with:
           name: rustmath-visual-gallery
           path: target/rustmath_gallery.html
+      - name: Generate API reference
+        if: runner.os == 'Linux'
+        run: cargo doc --locked --workspace --exclude rustmath-qt --no-deps --features rustmath-plot/carbonplot
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: rustmath-api
+          path: target/doc/
+          if-no-files-found: error
 
   package-release:
-    name: Package CLI & WASM (${{ matrix.os }})
+    name: Package CLI and WASM (${{ matrix.os }})
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-
-      - name: Cache Cargo registry & build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release CLI
-        run: cargo build --release -p rustmath-cli
-
-      - name: Check WASM target build
-        run: cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
-
-      - name: Stage release bundle (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build CLI and check decimal rounding against SymPy
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path dist/playground | Out-Null
-          Copy-Item target/release/rustmath-cli.exe dist/
-          Copy-Item README.md dist/
-          Copy-Item crates/rustmath-wasm/playground/index.html dist/playground/
-
-      - name: Stage release bundle (Linux)
-        if: matrix.os == 'ubuntu-latest'
+          cargo build --locked --release -p rustmath-cli
+          python -m pip install sympy==1.14.0
+          cli=target/release/rustmath-cli
+          if [[ "$RUNNER_OS" == Windows ]]; then cli+=.exe; fi
+          python crates/rustmath-core/tests/check_rounding.py "$cli"
+      - name: Build the browser module
+        run: cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
+      - name: Install matching wasm-bindgen CLI
+        shell: bash
         run: |
-          mkdir -p dist/playground
-          cp target/release/rustmath-cli dist/
-          cp README.md dist/
-          cp crates/rustmath-wasm/playground/index.html dist/playground/
-
-      - name: Upload Release Bundle
-        uses: actions/upload-artifact@v4
+          version=$(python -c 'from tools.package_release import bindgen_version; print(bindgen_version())')
+          cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen
+      - name: Assemble and check the archive
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python tools/package_release.py
+      - uses: actions/upload-artifact@v4
         with:
           name: rustmath-bundle-${{ matrix.os }}
           path: dist/
+          if-no-files-found: error
+
+  attach-release:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: package-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rustmath-bundle-*
+          merge-multiple: true
+          path: dist
+      - name: Attach verified CLI and demo archives to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd dist
+          sha256sum --check --strict *.sha256
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" *.zip *.tar.gz *.sha256

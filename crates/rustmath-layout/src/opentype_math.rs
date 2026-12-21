@@ -66,11 +66,12 @@ impl OpenTypeMathFont {
 
         for idx in 0..count {
             if let Ok(face) = Face::parse(&bytes, idx)
-                && face.tables().math.is_some() {
-                    chosen_index = idx;
-                    has_math = true;
-                    break;
-                }
+                && face.tables().math.is_some()
+            {
+                chosen_index = idx;
+                has_math = true;
+                break;
+            }
         }
 
         let face = Face::parse(&bytes, chosen_index)
@@ -102,8 +103,8 @@ impl OpenTypeMathFont {
             static EMBEDDED: OnceLock<Option<OpenTypeMathFont>> = OnceLock::new();
             if let Some(font) = EMBEDDED
                 .get_or_init(|| {
-                    let bytes = include_bytes!("../assets/STIXTwoMath-Regular.otf").to_vec();
-                    Self::from_bytes(bytes, "STIXTwoMath-Regular.otf").ok()
+                    let bytes = include_bytes!("../assets/STIXTwoMath-Regular.ttf").to_vec();
+                    Self::from_bytes(bytes, "STIXTwoMath-Regular.ttf").ok()
                 })
                 .clone()
             {
@@ -113,42 +114,63 @@ impl OpenTypeMathFont {
         Self::load_system_math_font()
     }
 
+    fn system_candidates() -> &'static [&'static str] {
+        &[
+            // STIX Two Math & Latin Modern Math (OFL-1.1) — preferred if installed
+            r"C:\Windows\Fonts\STIXTwoMath-Regular.otf",
+            r"C:\Windows\Fonts\latinmodern-math.otf",
+            // Windows built-in OpenType MATH font (Cambria Math inside cambria.ttc)
+            r"C:\Windows\Fonts\cambria.ttc",
+            // Linux paths
+            "/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf",
+            "/usr/share/fonts/truetype/stix/STIXTwoMath-Regular.otf",
+            "/usr/share/fonts/opentype/lm-math/latinmodern-math.otf",
+            "/usr/share/fonts/texmf/fonts/opentype/public/lm-math/latinmodern-math.otf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            // macOS paths
+            "/System/Library/Fonts/Supplemental/STIXTwoMath-Regular.otf",
+            "/Library/Fonts/STIXTwoMath-Regular.otf",
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+        ]
+    }
+
+    /// Select a known installed math family or the bundled STIX face.
+    /// This does not mutate the default font or affect other documents.
+    pub fn from_family(name: &str) -> Option<Self> {
+        let matches = |f: &Self| {
+            f.has_math_table()
+                && f.font_name()
+                    .trim_end_matches(" Regular")
+                    .eq_ignore_ascii_case(name.trim())
+        };
+        if let Some(f) = Self::from_embedded_or_system().filter(matches) {
+            return Some(f);
+        }
+        Self::system_candidates()
+            .iter()
+            .filter_map(|p| Self::from_file(p).ok())
+            .find(matches)
+    }
+
     /// Auto-discover and cache the best installed OpenType Math font on the system
     /// (STIX Two Math, Latin Modern Math, Cambria Math, DejaVu Math TeX Gyre, etc.).
     pub fn load_system_math_font() -> Option<Self> {
         static CACHED: OnceLock<Option<OpenTypeMathFont>> = OnceLock::new();
         CACHED
             .get_or_init(|| {
-                let candidates: &[&str] = &[
-                    // STIX Two Math & Latin Modern Math (OFL-1.1) — preferred if installed
-                    r"C:\Windows\Fonts\STIXTwoMath-Regular.otf",
-                    r"C:\Windows\Fonts\latinmodern-math.otf",
-                    // Windows built-in OpenType MATH font (Cambria Math inside cambria.ttc)
-                    r"C:\Windows\Fonts\cambria.ttc",
-                    // Linux paths
-                    "/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf",
-                    "/usr/share/fonts/truetype/stix/STIXTwoMath-Regular.otf",
-                    "/usr/share/fonts/opentype/lm-math/latinmodern-math.otf",
-                    "/usr/share/fonts/texmf/fonts/opentype/public/lm-math/latinmodern-math.otf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-                    // macOS paths
-                    "/System/Library/Fonts/Supplemental/STIXTwoMath-Regular.otf",
-                    "/Library/Fonts/STIXTwoMath-Regular.otf",
-                    "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
-                ];
-
                 let mut fallback: Option<OpenTypeMathFont> = None;
-                for p in candidates {
+                for p in Self::system_candidates() {
                     if Path::new(p).exists()
-                        && let Ok(font) = Self::from_file(p) {
-                            if font.has_math_table {
-                                return Some(font);
-                            }
-                            if fallback.is_none() {
-                                fallback = Some(font);
-                            }
+                        && let Ok(font) = Self::from_file(p)
+                    {
+                        if font.has_math_table {
+                            return Some(font);
                         }
+                        if fallback.is_none() {
+                            fallback = Some(font);
+                        }
+                    }
                 }
                 fallback
             })
@@ -177,11 +199,14 @@ impl OpenTypeMathFont {
 
     /// Map a character to its Unicode Mathematical Alphanumeric Symbol according to `FontFace`,
     /// falling back to the original character if the font doesn't contain the styled glyph.
-    pub fn resolve_glyph(&self, face: &Face<'_>, c: char, style: FontFace) -> Option<(GlyphId, f32)> {
+    pub fn resolve_glyph(
+        &self,
+        face: &Face<'_>,
+        c: char,
+        style: FontFace,
+    ) -> Option<(GlyphId, f32)> {
         let mapped = map_math_alphanumeric(c, style);
-        let gid = face
-            .glyph_index(mapped)
-            .or_else(|| face.glyph_index(c))?;
+        let gid = face.glyph_index(mapped).or_else(|| face.glyph_index(c))?;
         let adv = face
             .glyph_hor_advance(gid)
             .map(|a| a as f32 / face.units_per_em() as f32)
@@ -192,7 +217,12 @@ impl OpenTypeMathFont {
     /// Query OpenType `MATH` vertical glyph variants for stretchy delimiters or large operators
     /// (`∫`, `∑`, `(`, `)`, `[`, `]`, `{`, `}`, `√`). Returns the smallest variant `GlyphId`
     /// whose advance height >= `min_height_px`, if available.
-    pub fn vertical_variant_glyph(&self, c: char, size: f32, min_height_px: f32) -> Option<GlyphId> {
+    pub fn vertical_variant_glyph(
+        &self,
+        c: char,
+        size: f32,
+        min_height_px: f32,
+    ) -> Option<GlyphId> {
         let face = self.face()?;
         let math = face.tables().math?;
         let variants = math.variants?;
@@ -275,7 +305,12 @@ impl OpenTypeMathFont {
     }
 
     /// Construct a vertical stretchy glyph (pre-designed variant OR multi-part `GlyphAssembly`).
-    fn build_vertical_stretchy(&self, c: char, size: f32, min_height_px: f32) -> Option<StretchyGlyph> {
+    fn build_vertical_stretchy(
+        &self,
+        c: char,
+        size: f32,
+        min_height_px: f32,
+    ) -> Option<StretchyGlyph> {
         let face = self.face()?;
         let math = face.tables().math?;
         let variants = math.variants?;
@@ -302,9 +337,10 @@ impl OpenTypeMathFont {
                 variants.min_connector_overlap,
                 target_du,
                 scale,
-            ) {
-                return Some(assembled);
-            }
+            )
+        {
+            return Some(assembled);
+        }
 
         // 3. Fallback to largest single variant if assembly is not defined
         if let Some((gid, _)) = largest_variant {
@@ -314,7 +350,12 @@ impl OpenTypeMathFont {
     }
 
     /// Construct a horizontal stretchy glyph (pre-designed variant OR multi-part `GlyphAssembly`).
-    fn build_horizontal_stretchy(&self, c: char, size: f32, min_width_px: f32) -> Option<StretchyGlyph> {
+    fn build_horizontal_stretchy(
+        &self,
+        c: char,
+        size: f32,
+        min_width_px: f32,
+    ) -> Option<StretchyGlyph> {
         let face = self.face()?;
         let math = face.tables().math?;
         let variants = math.variants?;
@@ -341,9 +382,10 @@ impl OpenTypeMathFont {
                 variants.min_connector_overlap,
                 target_du,
                 scale,
-            ) {
-                return Some(assembled);
-            }
+            )
+        {
+            return Some(assembled);
+        }
 
         if let Some((gid, _)) = largest_variant {
             return single_glyph_stretchy(&face, math, gid, scale);
@@ -571,7 +613,10 @@ fn assemble_horizontal_parts(
         }
     }
 
-    let last_adv = chosen_seq.last().map(|p| p.full_advance as f32).unwrap_or(0.0);
+    let last_adv = chosen_seq
+        .last()
+        .map(|p| p.full_advance as f32)
+        .unwrap_or(0.0);
     let total_w = (x_du + last_adv) * scale;
     if y_max_du <= y_min_du {
         y_min_du = 0.0;
@@ -628,9 +673,10 @@ fn eval_math_kern(kern: &ttf_parser::math::Kern<'_>, correction_height_du: f32) 
     let count = kern.count();
     for i in 0..count {
         if let Some(h) = kern.height(i)
-            && correction_height_du < h.value as f32 {
-                return kern.kern(i).map(|k| k.value as f32).unwrap_or(0.0);
-            }
+            && correction_height_du < h.value as f32
+        {
+            return kern.kern(i).map(|k| k.value as f32).unwrap_or(0.0);
+        }
     }
     kern.kern(count).map(|k| k.value as f32).unwrap_or(0.0)
 }
@@ -640,9 +686,10 @@ impl OpenTypeMathFont {
     /// `italic_correction`, `top_accent_attachment`), avoiding repeated `Face::parse` calls.
     fn cached_glyph_metrics(&self, ch: char, face_style: FontFace) -> Option<CachedGlyphMetrics> {
         if let Ok(guard) = self.glyph_cache.read()
-            && let Some(hit) = guard.get(&(ch, face_style)) {
-                return *hit;
-            }
+            && let Some(hit) = guard.get(&(ch, face_style))
+        {
+            return *hit;
+        }
         let computed = (|| {
             let face = self.face()?;
             let upem = face.units_per_em().max(1) as f32;
@@ -695,7 +742,11 @@ impl FontMetrics for OpenTypeMathFont {
             }
         }
 
-        (total_w.max(size * 0.22), max_asc.min(size * 1.35), max_desc.min(size * 0.6))
+        (
+            total_w.max(size * 0.22),
+            max_asc.min(size * 1.35),
+            max_desc.min(size * 0.6),
+        )
     }
 
     fn math_constants(&self) -> MathConstants {
@@ -998,11 +1049,13 @@ struct TransformOutline<'a, B: OutlineBuilder> {
 
 impl<'a, B: OutlineBuilder> OutlineBuilder for TransformOutline<'a, B> {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.inner.move_to(self.ox + x * self.scale, self.oy - y * self.scale);
+        self.inner
+            .move_to(self.ox + x * self.scale, self.oy - y * self.scale);
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.inner.line_to(self.ox + x * self.scale, self.oy - y * self.scale);
+        self.inner
+            .line_to(self.ox + x * self.scale, self.oy - y * self.scale);
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {

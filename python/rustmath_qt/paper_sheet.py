@@ -285,7 +285,8 @@ class _PaperBlockBase(QFrame):
         hdr = QHBoxLayout()
         hdr.setSpacing(4)
         self._kind_label = QLabel(title, self)
-        self._kind_label.setStyleSheet("color:#78716c; font-size:10.5px; font-weight:600;")
+        self._kind_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._kind_label.setStyleSheet("color:#57534e; font-size:10px; font-weight:400;")
         hdr.addWidget(self._kind_label)
         hdr.addStretch(1)
 
@@ -301,6 +302,7 @@ class _PaperBlockBase(QFrame):
             b.clicked.connect(lambda _c=False, s=sig: s.emit(self))
             hdr.addWidget(b)
         self._root.addLayout(hdr)
+        self._header = hdr
 
     def to_dict(self) -> dict[str, Any]:
         return {"kind": self.block_kind}
@@ -335,11 +337,24 @@ class _PaperMathBlock(_PaperBlockBase):
         title: str = "Denklem",
         target_unit: str | None = None,
         known_aliases: Iterable[str] | None = None,
+        input_factory=None,
         parent: QWidget | None = None,
     ):
         super().__init__("math", title or "Denklem", parent)
         self.title = title or "Denklem"
         self.target_unit = target_unit
+
+        if input_factory is not None:
+            self.title_input = input_factory(self, "Row title", self.title)
+            self.unit_input = input_factory(self, "Target unit", target_unit or "")
+            self.unit_input.setPlaceholderText("Target unit")
+            self.title_input.editingFinished.connect(self._commit_fields)
+            self.unit_input.editingFinished.connect(self._commit_fields)
+            self._header.replaceWidget(self._kind_label, self.title_input)
+            self._kind_label.hide()
+            self._header.setStretch(0, 1)
+            self._header.insertWidget(1, self.unit_input)
+            self._header.setStretch(2, 0)
 
         row = QHBoxLayout()
         row.setSpacing(10)
@@ -353,10 +368,11 @@ class _PaperMathBlock(_PaperBlockBase):
         row.addWidget(self.canvas, 1)
 
         self.result_badge = QLabel("", self)
+        self.result_badge.setTextFormat(Qt.TextFormat.PlainText)
         self.result_badge.setMinimumWidth(90)
         self.result_badge.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.result_badge.setStyleSheet(
-            "color:#166534; font-family:'Consolas', monospace; font-size:12.5px; font-weight:700;"
+            "color:#1d4ed8; font-family:'Cambria Math', 'Segoe UI', serif; font-size:13px; font-weight:400;"
         )
         row.addWidget(self.result_badge)
         self._root.addLayout(row)
@@ -366,19 +382,24 @@ class _PaperMathBlock(_PaperBlockBase):
         if is_error:
             self.result_badge.setStyleSheet(
                 "color:#b91c1c; background:#fee2e2; border:1px solid #fca5a5; "
-                "border-radius:4px; padding:2px 6px; font-size:11px; font-weight:600;"
+                "border-radius:2px; padding:0px 5px; font-size:11px; font-weight:400;"
             )
         elif text:
             self.result_badge.setStyleSheet(
-                "color:#166534; background:#f0fdf4; border:1px solid #bbf7d0; "
-                "border-radius:4px; padding:2px 8px; font-family:'Consolas', monospace; "
-                "font-size:12px; font-weight:700;"
+                "color:#1d4ed8; background:#f0f7ff; border:1px solid #bfdbfe; "
+                "border-radius:2px; padding:0px 5px; font-family:'Cambria Math', 'Segoe UI', serif; "
+                "font-size:13px; font-weight:400;"
             )
         else:
             self.result_badge.setStyleSheet("color:#78716c;")
 
     def expression(self) -> str:
         return self.canvas.engine.to_datenburg()
+
+    def _commit_fields(self) -> None:
+        self.title = self.title_input.text().strip()
+        self.target_unit = self.unit_input.text().strip() or None
+        self.changed.emit()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -402,6 +423,7 @@ class _PaperPlotBlock(_PaperBlockBase):
         *,
         plot_widget_factory: Callable[[dict[str, Any], str, QWidget], QWidget] | None = None,
         known_aliases: Iterable[str] | None = None,
+        stepper_factory=None,
         parent: QWidget | None = None,
     ):
         super().__init__("plot", "Grafik (Rust PlotSampler / CarbonPlot)", parent)
@@ -421,20 +443,13 @@ class _PaperPlotBlock(_PaperBlockBase):
         self.canvas.focused.connect(lambda: self.canvasFocused.emit(self.canvas))
         ctrl.addWidget(self.canvas, 1)
 
-        self.x_min_spin = QDoubleSpinBox(self)
-        self.x_min_spin.setRange(-1e6, 1e6)
-        self.x_min_spin.setValue(float(x_min))
-        self.x_min_spin.setPrefix("x∈[")
-        self.x_min_spin.setFixedWidth(88)
+        self.x_min_spin = self._domain_control(stepper_factory, "Minimum x", x_min)
+        ctrl.addWidget(QLabel("x min", self))
         self.x_min_spin.valueChanged.connect(self._on_changed)
         ctrl.addWidget(self.x_min_spin)
 
-        self.x_max_spin = QDoubleSpinBox(self)
-        self.x_max_spin.setRange(-1e6, 1e6)
-        self.x_max_spin.setValue(float(x_max))
-        self.x_max_spin.setPrefix(", ")
-        self.x_max_spin.setSuffix("]")
-        self.x_max_spin.setFixedWidth(86)
+        self.x_max_spin = self._domain_control(stepper_factory, "Maximum x", x_max)
+        ctrl.addWidget(QLabel("x max", self))
         self.x_max_spin.valueChanged.connect(self._on_changed)
         ctrl.addWidget(self.x_max_spin)
         self._root.addLayout(ctrl)
@@ -446,6 +461,15 @@ class _PaperPlotBlock(_PaperBlockBase):
         self._root.addLayout(self._plot_slot_layout)
 
         self.refresh_plot()
+
+    def _domain_control(self, factory, name, value):
+        if factory is not None:
+            return factory(self, name, value)
+        control = QDoubleSpinBox(self)
+        control.setRange(-1e6, 1e6)
+        control.setValue(float(value))
+        control.setAccessibleName(name)
+        return control
 
     def set_context_vars(self, vars_map: dict[str, float], aliases: Iterable[str]) -> None:
         self._vars = dict(vars_map)
@@ -692,6 +716,9 @@ class RustMathPaperSheet(QWidget):
         plot3d_widget_factory: Callable[[dict[str, Any], str, QWidget], QWidget] | None = None,
         external_evaluator: Callable[[list[dict[str, Any]]], list[tuple[str, bool]]] | None = None,
         known_aliases: Iterable[str] | None = None,
+        input_factory=None,
+        stepper_factory=None,
+        compact_toolbar=False,
     ):
         super().__init__(parent)
         self.setObjectName("rustmathSheetRoot")
@@ -700,6 +727,9 @@ class RustMathPaperSheet(QWidget):
         self._plot3d_widget_factory = plot3d_widget_factory
         self._external_evaluator = external_evaluator
         self._known_aliases: list[str] = [str(a).strip() for a in (known_aliases or ()) if str(a).strip()]
+        self._input_factory = input_factory
+        self._stepper_factory = stepper_factory
+        self._loading = False
         self._blocks: list[_PaperBlockBase] = []
         self._active_canvas: RustMathCanvas | None = None
 
@@ -714,37 +744,54 @@ class RustMathPaperSheet(QWidget):
         tb_l.setContentsMargins(10, 6, 10, 6)
         tb_l.setSpacing(5)
 
-        for lbl, handler in (
+        add_actions = (
             ("+ Metin", lambda: self.add_text_block("")),
             ("+ Denklem", lambda: self.add_math_block("")),
             ("+ 2B Grafik", lambda: self.add_plot_block("sin(x)")),
             ("+ 3B Grafik", lambda: self.add_plot3d_block("sin(x) * cos(y)")),
             ("+ Tablo", lambda: self.add_table_block(2, 3)),
-        ):
-            btn = QPushButton(lbl, tb)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(handler)
-            tb_l.addWidget(btn)
+        )
+        if compact_toolbar:
+            add_button = QToolButton(tb)
+            add_button.setText("Add block")
+            add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            add_menu = QMenu(add_button)
+            for label, (_, handler) in zip(("Text", "Formula", "Graph", "3D Graph", "Table"), add_actions):
+                add_menu.addAction(label, handler)
+            add_button.setMenu(add_menu)
+            tb_l.addWidget(add_button)
+        else:
+            for lbl, handler in add_actions:
+                btn = QPushButton(lbl, tb)
+                btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                btn.clicked.connect(handler)
+                tb_l.addWidget(btn)
 
         tb_l.addSpacing(8)
-        for lbl, tip, fn in (
+        script_actions = (
             ("x₂", "Alt indis (_)", lambda: self._active_script(False)),
             ("x²", "Üs (^)", lambda: self._active_script(True)),
             ("a/b", "Kesir (/)", lambda: self._active_template(r"\frac{\square}{\square}")),
             ("√", "Karekök", lambda: self._active_template(r"\sqrt{\square}")),
-        ):
-            b = QPushButton(lbl, tb)
-            b.setToolTip(tip)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(fn)
-            tb_l.addWidget(b)
+        )
+        if not compact_toolbar:
+            for lbl, tip, fn in script_actions:
+                b = QPushButton(lbl, tb)
+                b.setToolTip(tip)
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.clicked.connect(fn)
+                tb_l.addWidget(b)
 
         # Shared Structures Menu (Matrix 5x5 + Piecewise / Heaviside)
         struct_btn = QToolButton(tb)
-        struct_btn.setText("☰ Yapılar ▾")
+        struct_btn.setText("Structures" if compact_toolbar else "☰ Yapılar ▾")
         struct_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         struct_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         menu = QMenu(struct_btn)
+        if compact_toolbar:
+            for label, (_, _, handler) in zip(("Subscript", "Superscript", "Fraction", "Square root"), script_actions):
+                menu.addAction(label, handler)
+            menu.addSeparator()
         mat_sub = menu.addMenu("⊞ Matris (5×5)")
         mat_grid = _MatrixGridMenu(mat_sub)
         mat_grid.matrixChosen.connect(
@@ -764,7 +811,7 @@ class RustMathPaperSheet(QWidget):
         tb_l.addWidget(struct_btn)
 
         tb_l.addStretch(1)
-        recalc_btn = QPushButton("🔄 Hesapla", tb)
+        recalc_btn = QPushButton("Calculate" if compact_toolbar else "🔄 Hesapla", tb)
         recalc_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         recalc_btn.clicked.connect(self.recalculate)
         tb_l.addWidget(recalc_btn)
@@ -844,7 +891,8 @@ class RustMathPaperSheet(QWidget):
         self, expr: str = "", title: str = "Denklem", target_unit: str | None = None
     ) -> _PaperMathBlock:
         blk = _PaperMathBlock(
-            expr, title=title, target_unit=target_unit, known_aliases=self._known_aliases, parent=self._page
+            expr, title=title, target_unit=target_unit, known_aliases=self._known_aliases,
+            input_factory=self._input_factory, parent=self._page
         )
         blk.changed.connect(self._on_math_changed)
         blk.canvasFocused.connect(self._set_active_canvas)
@@ -862,6 +910,7 @@ class RustMathPaperSheet(QWidget):
             x_max,
             plot_widget_factory=self._plot_widget_factory,
             known_aliases=self._known_aliases,
+            stepper_factory=self._stepper_factory,
             parent=self._page,
         )
         blk.changed.connect(self.documentChanged.emit)
@@ -907,6 +956,8 @@ class RustMathPaperSheet(QWidget):
     def _remove_block(self, blk: _PaperBlockBase) -> None:
         if blk in self._blocks:
             self._blocks.remove(blk)
+            if self._active_canvas is getattr(blk, "canvas", None):
+                self._active_canvas = None
             self._page_layout.removeWidget(blk)
             blk.hide()
             blk.setParent(None)
@@ -952,6 +1003,8 @@ class RustMathPaperSheet(QWidget):
 
     def recalculate(self) -> dict[str, float]:
         """Cascade variable definitions through all math blocks (unit-aware) and refresh plot blocks."""
+        if self._loading:
+            return {}
         math_blocks = [b for b in self._blocks if isinstance(b, _PaperMathBlock)]
         numeric_vars: dict[str, float] = {}
 
@@ -961,28 +1014,17 @@ class RustMathPaperSheet(QWidget):
                 blk.set_result(label, is_error=is_err)
         elif math_blocks:
             ws = rustmath_py.MathWorksheet("PaperSheet")
-            for blk in math_blocks:
-                ws.add_row(blk.title, blk.expression(), blk.target_unit)
-            ws.recalculate()
-            ws_data = json.loads(ws.to_json())
-            rows = ws_data.get("rows") or []
-            for blk, row in zip(math_blocks, rows):
-                val = row.get("value")
-                kind = val.get("kind") if isinstance(val, dict) else ""
-                display_res = str(row.get("display_result") or "").strip()
-                if kind == "Error" or display_res.startswith("Hata:"):
+            ws.replace_rows([(blk.title, blk.expression(), blk.target_unit) for blk in math_blocks])
+            for blk, (display_res, is_error, binding) in zip(math_blocks, ws.results()):
+                if is_error:
                     blk.set_result(f"⚠ {display_res}", is_error=True)
                 elif display_res:
                     blk.set_result(f"= {display_res}", is_error=False)
                 else:
                     blk.set_result("", is_error=False)
-                defined = row.get("defined_name")
-                if defined and isinstance(val, dict) and kind == "Quantity":
-                    v = val.get("si_value")
-                    if v is None:
-                        v = val.get("value")
-                    if isinstance(v, (int, float)):
-                        numeric_vars[str(defined)] = float(v)
+                if binding is not None:
+                    name, value = binding
+                    numeric_vars[name] = value
 
         merged_aliases = list(dict.fromkeys([*self._known_aliases, *numeric_vars.keys()]))
         for blk in self._blocks:
@@ -995,6 +1037,17 @@ class RustMathPaperSheet(QWidget):
         return {"blocks": [b.to_dict() for b in self._blocks]}
 
     def load_dict(self, data: dict[str, Any]) -> None:
+        was_blocked = self.blockSignals(True)
+        self._loading = True
+        try:
+            self._replace_blocks(data)
+        finally:
+            self._loading = False
+            self.blockSignals(was_blocked)
+        self.recalculate()
+        self.documentChanged.emit()
+
+    def _replace_blocks(self, data: dict[str, Any]) -> None:
         for blk in list(self._blocks):
             self._remove_block(blk)
         for entry in data.get("blocks") or []:
@@ -1027,4 +1080,3 @@ class RustMathPaperSheet(QWidget):
                     int(entry.get("cols", 3)),
                     cells=entry.get("cells"),
                 )
-        self.recalculate()

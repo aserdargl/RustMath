@@ -210,9 +210,14 @@ pub fn generate_lean4_theorem_with_assumptions(
     };
 
     let tactic = suggest_lean4_tactic(&lean_expr);
+    let (imports, namespaces) = if tactic == "ring" && elementary(&lean_expr) {
+        (RING_IMPORTS, "Real")
+    } else {
+        ("import Mathlib", "Real BigOperators")
+    };
 
     format!(
-        "import Mathlib\n\nopen Real BigOperators\n\ntheorem {}{} :\n    {} := by\n  {}\n",
+        "{imports}\n\nopen {namespaces}\n\ntheorem {}{} :\n    {} := by\n  {}\n",
         thm_name, binders, lean_expr, tactic
     )
 }
@@ -541,8 +546,7 @@ fn collect_free_vars(list: &MathList, vars: &mut BTreeSet<String>) {
     for node in &list.nodes {
         match node {
             Node::Symbol { display, class: SymbolClass::Ordinary, .. } => {
-                if display.len() == 1
-                    && display.chars().all(|c| c.is_ascii_alphabetic())
+                if crate::symbolic_proof::variable(display)
                     && !matches!(display.as_str(), "d" | "e" | "i")
                 {
                     vars.insert(display.clone());
@@ -884,6 +888,11 @@ pub fn lean4_symbolic_value_theorem(
     }
 }
 
+const RING_IMPORTS:&str="import Mathlib.Basic.Real.Basic\nimport Mathlib.Tactic.Ring";
+fn elementary(term:&str)->bool{
+    term.chars().all(|c|c.is_alphanumeric() || "+-*/^= ():ℝ".contains(c))
+}
+
 fn format_value_theorem(
     source: &str,
     lean_value: &str,
@@ -914,8 +923,11 @@ fn format_value_theorem(
     } else {
         safe_name
     };
+    let imports=if elementary(&lean_expr) && elementary(lean_value) {
+        "import Mathlib.Basic.Real.Basic\nimport Mathlib.Tactic.NormNum"
+    }else{"import Mathlib"};
     Ok(format!(
-        "import Mathlib\n\nopen Real\n\ntheorem {} :\n    ({} : ℝ) = {} := by\n  norm_num\n",
+        "{imports}\n\nopen Real\n\ntheorem {} :\n    ({} : ℝ) = {} := by\n  norm_num\n",
         thm_name, lean_expr, lean_value
     ))
 }
@@ -950,8 +962,9 @@ pub fn lean4_identity_theorem(
         "ring"
     };
     let safe_name = sanitize_theorem_name(theorem_name, "rustmath_identity");
+    let imports=if tactic=="ring" && elementary(&lhs_lean) && elementary(&rhs_lean) {RING_IMPORTS}else{"import Mathlib"};
     Ok(format!(
-        "import Mathlib\n\nopen Real\n\ntheorem {safe_name}{binders} :\n    ({lhs_lean} : ℝ) = ({rhs_lean} : ℝ) := by\n  {tactic}\n"
+        "{imports}\n\nopen Real\n\ntheorem {safe_name}{binders} :\n    ({lhs_lean} : ℝ) = ({rhs_lean} : ℝ) := by\n  {tactic}\n"
     ))
 }
 
@@ -987,8 +1000,11 @@ pub fn lean4_derivative_theorem(
         "  fun_prop".to_string()
     };
 
+    let imports=if [&f_lean,&df_lean].iter().all(|term| elementary(&term.replace("Real.sin","sin").replace("Real.cos","cos"))) {
+        "import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring"
+    } else {"import Mathlib"};
     Ok(format!(
-        "import Mathlib\n\nopen Real\n\ntheorem {safe_name} {} :\n    HasDerivAt (fun {var} : ℝ => {f_lean}) ({df_lean}) {var} := by\n{proof_body}\n",
+        "{imports}\n\nopen Real\n\ntheorem {safe_name} {} :\n    HasDerivAt (fun {var} : ℝ => {f_lean}) ({df_lean}) {var} := by\n{proof_body}\n",
         binders.join(" ")
     ))
 }
@@ -1020,7 +1036,7 @@ fn expr_to_lean_inline(expr: &crate::cas::Expr) -> String {
 pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String> {
     use crate::cas::Expr;
     if !expr_contains_var(expr, var) {
-        let c = expr_to_lean_inline(expr);
+        let c = crate::symbolic_proof::constant_term(expr).unwrap_or_else(||expr_to_lean_inline(expr));
         return Some(format!("(hasDerivAt_const {var} ({c} : ℝ))"));
     }
     match expr {
@@ -1064,6 +1080,7 @@ pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Op
                 "sin" => Some(format!("({pu}).sin")),
                 "cos" => Some(format!("({pu}).cos")),
                 "exp" => Some(format!("({pu}).exp")),
+                "sinh" | "cosh" => Some(format!("({pu}).{name}")),
                 "arctan" => Some(format!("({pu}).arctan")),
                 "sqrt" => Some(format!("({pu}).sqrt (by positivity)")),
                 "ln" => Some(format!("({pu}).log (by positivity)")),

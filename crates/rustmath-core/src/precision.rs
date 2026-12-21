@@ -171,6 +171,27 @@ pub fn evaluate_decimal_with_rounding(
     digits: u32,
     mode: Rounding,
 ) -> Result<String, String> {
+    evaluate(source, vars, digits, mode, false)
+}
+
+mod certified;
+mod functions;
+/// Return only when exact arithmetic or both endpoints establish the rounding.
+pub fn evaluate_decimal_certified(
+    source: &str,
+    vars: &HashMap<String, String>,
+    digits: u32,
+    mode: Rounding,
+) -> Result<String, String> {
+    evaluate(source, vars, digits, mode, true)
+}
+fn evaluate(
+    source: &str,
+    vars: &HashMap<String, String>,
+    digits: u32,
+    mode: Rounding,
+    certify: bool,
+) -> Result<String, String> {
     if digits > 10000 {
         return Err("En fazla 10000 ondalık basamak".into());
     }
@@ -190,21 +211,17 @@ pub fn evaluate_decimal_with_rounding(
         Expr::Neg(e) => (e.as_ref(), true),
         _ => (&expr, false),
     };
-    if let Expr::Call(name, arg) = body {
-        if name == "sqrt"
-            && let Some(r) = crate::eval_exact_big_rational(arg, &exact)
-        {
-            return round_root(r, negative, digits, mode);
-        }
-        if !exact.contains_key("pi")
-            && let Some(special) = crate::assumptions::exact_trig_pi_multiple(name, arg)
-            && let Some(r) = crate::eval_exact_big_rational(&special, &exact)
-        {
-            return Ok(round_ratio(if negative { -r } else { r }, digits, mode));
-        }
+    if let Expr::Call(name, arg) = body
+        && name == "sqrt"
+        && let Some(r) = crate::eval_exact_big_rational(arg, &exact)
+    {
+        return round_root(r, negative, digits, mode);
     }
     if let Some(r) = crate::eval_exact_big_rational(&expr, &exact) {
         return Ok(round_ratio(r, digits, mode));
+    }
+    if certify {
+        return certified::rounded(&expr, &exact, digits, mode);
     }
     // Require agreement at two precisions away from a rounding boundary.
     // This is a stability check, not a certified enclosure for transcendental functions.
@@ -274,7 +291,89 @@ fn decimal_inner(
     Ok(match e {
         Expr::Var(v) if v == "pi" || v == "π" => BigFloat::pi(p),
         Expr::Var(v) if v == "e" => one.exp(),
+        Expr::Var(v) if v == "γ" || v == "euler_gamma" => functions::euler_gamma(p),
         Expr::Var(v) => return Err(format!("Tanımsız değişken: {v}")),
+        Expr::Factorial(a) => {
+            // Integer factorials are exact above; other arguments use Γ(x+1).
+            let x = run(a)?;
+            functions::gamma(&x.add(&one)).ok_or(domain)?
+        }
+        Expr::Sum { var, start, end, body } | Expr::Prod { var, start, end, body } => {
+            let is_sum = matches!(e, Expr::Sum { .. });
+            let bound = |b: &Expr| -> Result<i64, String> {
+                let r = crate::eval_exact_big_rational(b, vars)
+                    .filter(BigRational::is_integer)
+                    .ok_or("Toplam/çarpım sınırları tam sayı olmalı")?;
+                r.num.to_i128().and_then(|v| i64::try_from(v).ok()).ok_or_else(|| "Sınır çok büyük".to_string())
+            };
+            let (lo, hi) = (bound(start)?, bound(end)?);
+            if hi.saturating_sub(lo) > 100_000 {
+                return Err("En fazla 100000 terim".into());
+            }
+            let mut inner = vars.clone();
+            let mut acc = if is_sum { BigFloat::zero(p) } else { one.clone() };
+            for k in lo..=hi {
+                inner.insert(var.clone(), BigRational::from_int(BigInt::from_i64(k)));
+                let term = decimal_eval(body, &inner, p, peak)?;
+                acc = if is_sum { acc.add(&term) } else { acc.mul(&term) };
+            }
+            acc
+        }
+        Expr::CallMulti(name, args) => {
+            let vals = args.iter().map(&run).collect::<Result<Vec<_>, _>>()?;
+            match (name.as_str(), vals.as_slice()) {
+                ("log", [x, b]) => x
+                    .ln()
+                    .ok_or(domain)?
+                    .div(&b.ln().ok_or(domain)?)
+                    .ok_or(domain)?,
+                ("root" | "nthroot", [n, x]) => {
+                    let n = functions::to_rational(n);
+                    let k = n
+                        .is_integer()
+                        .then(|| n.num.to_i128())
+                        .flatten()
+                        .and_then(|v| i64::try_from(v).ok())
+                        .ok_or("Kök derecesi tam sayı olmalı")?;
+                    functions::nth_root(x, k).ok_or(domain)?
+                }
+                ("atan2", [y, x]) => {
+                    let pi = BigFloat::pi(p);
+                    if x.mantissa.is_positive() {
+                        functions::atan(&y.div(x).ok_or(domain)?)
+                    } else if x.mantissa.is_negative() {
+                        let base = functions::atan(&y.div(x).ok_or(domain)?);
+                        if y.mantissa.is_negative() { base.sub(&pi) } else { base.add(&pi) }
+                    } else if y.mantissa.is_zero() {
+                        return Err(domain.into());
+                    } else {
+                        let half = pi.div(&BigFloat::from_i64(2, p)).unwrap();
+                        if y.mantissa.is_negative() { half.neg() } else { half }
+                    }
+                }
+                ("hypot", [a, b]) => a.mul(a).add(&b.mul(b)).sqrt().ok_or(domain)?,
+                ("beta", [a, b]) => functions::gamma(a)
+                    .ok_or(domain)?
+                    .mul(&functions::gamma(b).ok_or(domain)?)
+                    .div(&functions::gamma(&a.add(b)).ok_or(domain)?)
+                    .ok_or(domain)?,
+                ("min", _) if !vals.is_empty() => vals
+                    .iter()
+                    .cloned()
+                    .reduce(|m, v| if v.sub(&m).mantissa.is_negative() { v } else { m })
+                    .unwrap(),
+                ("max", _) if !vals.is_empty() => vals
+                    .iter()
+                    .cloned()
+                    .reduce(|m, v| if v.sub(&m).mantissa.is_positive() { v } else { m })
+                    .unwrap(),
+                _ => {
+                    return Err(format!(
+                        "Desteklenmeyen yüksek hassasiyetli fonksiyon: {name}"
+                    ));
+                }
+            }
+        }
         Expr::Neg(a) => run(a)?.neg(),
         Expr::Abs(a) => run(a)?.abs(),
         Expr::Add(a, b) => run(a)?.add(&run(b)?),
@@ -282,6 +381,19 @@ fn decimal_inner(
         Expr::Mul(a, b) => run(a)?.mul(&run(b)?),
         Expr::Div(a, b) => run(a)?.div(&run(b)?).ok_or(domain)?,
         Expr::Pow(a, b) => {
+            let exact_power = crate::eval_exact_big_rational(b, vars);
+            // An exact base and integer power would already have returned above unless
+            // the operation exceeded the size budget or divided by zero. Do not retry it.
+            if exact_power.as_ref().is_some_and(BigRational::is_integer)
+                && let Some(r) = crate::eval_exact_big_rational(a, vars)
+            {
+                return Err(if r.is_zero() {
+                    domain
+                } else {
+                    "Üs sonucu çok büyük"
+                }
+                .into());
+            }
             let base = run(a)?;
             let power = run(b)?;
             if power.mantissa.is_zero() {
@@ -290,12 +402,15 @@ fn decimal_inner(
             if base.mantissa.is_zero() && power.mantissa.is_positive() {
                 return Ok(BigFloat::zero(p));
             }
-            if let Some(k) = crate::eval_exact_big_rational(b, vars)
-                .filter(|v| v.is_integer())
-                .and_then(|v| v.num.to_i128())
-            {
+            if let Some(integer) = exact_power.as_ref().filter(|v| v.is_integer()) {
+                let k = integer.num.to_i128().ok_or("Üs çok büyük")?;
                 if k.unsigned_abs() > 10000 {
                     return Err("Üs çok büyük".into());
+                }
+                // The fallback also squares unscaled integer digits, even for reciprocal powers.
+                let width = base.mantissa.decimal_digits().abs_diff(base.scale as usize);
+                if width.saturating_mul(k.unsigned_abs() as usize) > crate::bigint::POWER_DIGITS {
+                    return Err("Üs sonucu çok büyük".into());
                 }
                 let mut n = k.unsigned_abs();
                 let mut factor = base;
@@ -313,6 +428,18 @@ fn decimal_inner(
                     one.div(&result).ok_or(domain)?
                 } else {
                     result
+                }
+            } else if base.mantissa.is_negative() {
+                let ratio = exact_power.ok_or(domain)?;
+                let odd = |n: &BigInt| !(n.clone() % BigInt::from_i64(2)).is_zero();
+                if !odd(&ratio.den) {
+                    return Err(domain.into());
+                }
+                let magnitude = checked_exp(&base.abs().ln().ok_or(domain)?.mul(&power))?;
+                if odd(&ratio.num) {
+                    magnitude.neg()
+                } else {
+                    magnitude
                 }
             } else {
                 checked_exp(&base.ln().ok_or(domain)?.mul(&power))?
@@ -332,6 +459,43 @@ fn decimal_inner(
                 "sin" => x.sin(),
                 "cos" => x.cos(),
                 "tan" => x.sin().div(&x.cos()).ok_or(domain)?,
+                "cot" => x.cos().div(&x.sin()).ok_or(domain)?,
+                "sec" => one.div(&x.cos()).ok_or(domain)?,
+                "csc" => one.div(&x.sin()).ok_or(domain)?,
+                "arcsin" | "asin" => functions::asin(&x).ok_or(domain)?,
+                "arccos" | "acos" => functions::acos(&x).ok_or(domain)?,
+                "arctan" | "atan" => functions::atan(&x),
+                "arccot" | "acot" => functions::acot(&x),
+                "sinh" => functions::sinh(&x),
+                "cosh" => functions::cosh(&x),
+                "tanh" => functions::tanh(&x),
+                "coth" => one.div(&functions::tanh(&x)).ok_or(domain)?,
+                "sech" => one.div(&functions::cosh(&x)).ok_or(domain)?,
+                "csch" => one.div(&functions::sinh(&x)).ok_or(domain)?,
+                "arsinh" | "asinh" | "arcsinh" => functions::asinh(&x),
+                "arcosh" | "acosh" | "arccosh" => functions::acosh(&x).ok_or(domain)?,
+                "artanh" | "atanh" | "arctanh" => functions::atanh(&x).ok_or(domain)?,
+                "log10" => x
+                    .ln()
+                    .ok_or(domain)?
+                    .div(&BigFloat::from_i64(10, p).ln().unwrap())
+                    .ok_or(domain)?,
+                "log2" | "lg" => x
+                    .ln()
+                    .ok_or(domain)?
+                    .div(&BigFloat::from_i64(2, p).ln().unwrap())
+                    .ok_or(domain)?,
+                "cbrt" => functions::nth_root(&x, 3).ok_or(domain)?,
+                "floor" => functions::floor(&x),
+                "ceil" => functions::ceil(&x),
+                "round" => functions::round(&x),
+                "sign" | "sgn" => BigFloat::from_i64(
+                    if x.mantissa.is_positive() { 1 } else if x.mantissa.is_negative() { -1 } else { 0 },
+                    p,
+                ),
+                "gamma" | "Gamma" => functions::gamma(&x).ok_or(domain)?,
+                "erf" => functions::erf(&x),
+                "erfc" => functions::erfc(&x),
                 "abs" => x.abs(),
                 _ => {
                     return Err(format!(

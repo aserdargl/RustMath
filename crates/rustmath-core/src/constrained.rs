@@ -94,6 +94,29 @@ pub fn minimize_constrained(
     constraints: &[String],
     options: &OptimizeOptions,
 ) -> Result<ConstrainedMinimum, String> {
+    solve(source, names, initial, constraints, options, false)
+}
+
+/// Normalize variables and constraint rows. Residuals and multipliers are
+/// returned in original units, stopping norms in scaled units.
+pub fn minimize_scaled(
+    source: &str,
+    names: &[String],
+    initial: &[f64],
+    constraints: &[String],
+    options: &OptimizeOptions,
+) -> Result<ConstrainedMinimum, String> {
+    solve(source, names, initial, constraints, options, true)
+}
+
+fn solve(
+    source: &str,
+    names: &[String],
+    initial: &[f64],
+    constraints: &[String],
+    options: &OptimizeOptions,
+    scaled: bool,
+) -> Result<ConstrainedMinimum, String> {
     let mut env: HashMap<_, _> = names.iter().cloned().zip(initial.iter().copied()).collect();
     if names.len() != initial.len()
         || env.len() != names.len()
@@ -109,7 +132,39 @@ pub fn minimize_constrained(
         .iter()
         .map(|s| constraint(s, names))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut x = initial.to_vec();
+    let scales = crate::search::scales(initial, options, scaled)?;
+    let opts = crate::search::normalize(options, &scales);
+    let mut x: Vec<_> = initial.iter().zip(&scales).map(|(x, s)| x / s).collect();
+    for ((v, b), s) in x.iter_mut().zip(&opts.bounds).zip(&scales) {
+        if b.0.is_nan() || b.1.is_nan() || b.0 > b.1 || !s.is_finite() {
+            return Err("Invalid bounds".into());
+        }
+        *v = v.clamp(b.0, b.1);
+    }
+    for ((k, v), s) in names.iter().zip(&x).zip(&scales) {
+        env.insert(k.clone(), v * s);
+    }
+    let mut rows = vec![1.; funcs.len()];
+    if scaled {
+        for ((f, _), r) in funcs.iter().zip(&mut rows) {
+            let (c, g) = f.at(&env)?;
+            let norm = g
+                .iter()
+                .zip(&scales)
+                .map(|(a, b)| (a * b).abs())
+                .fold(0., f64::max);
+            *r = if norm > 0. {
+                norm
+            } else if c != 0. {
+                c.abs()
+            } else {
+                1.
+            };
+            if !r.is_finite() {
+                return Err("Invalid constraint scale".into());
+            }
+        }
+    }
     let mut lambda = vec![0.; funcs.len()];
     let mut penalty = 10.;
     let mut previous = f64::INFINITY;
@@ -117,8 +172,8 @@ pub fn minimize_constrained(
     let mut inner_iterations = 0;
     let tol = options.gradient_tolerance;
     let set = |env: &mut HashMap<String, f64>, x: &[f64]| {
-        for (k, &v) in names.iter().zip(x) {
-            *env.get_mut(k).unwrap() = v;
+        for ((k, &v), s) in names.iter().zip(x).zip(&scales) {
+            *env.get_mut(k).unwrap() = v * s;
         }
     };
     const LIMIT: usize = 60;
@@ -127,22 +182,26 @@ pub fn minimize_constrained(
             |point| {
                 set(&mut env, point);
                 let (mut value, mut grad) = objective.at(&env)?;
-                for ((f, equality), &l) in funcs.iter().zip(&lambda) {
+                for (((f, equality), &l), r) in funcs.iter().zip(&lambda).zip(&rows) {
                     let (c, dc) = f.at(&env)?;
+                    let c = c / r;
                     let w = l + penalty * c;
                     if *equality || w > 0. {
                         value += c * (l + 0.5 * penalty * c);
                         for (g, d) in grad.iter_mut().zip(dc) {
-                            *g += w * d;
+                            *g += w * (d / r);
                         }
                     } else {
                         value -= 0.5 * l * l / penalty;
                     }
                 }
+                for (g, s) in grad.iter_mut().zip(&scales) {
+                    *g *= s;
+                }
                 Ok((value, grad))
             },
             &x,
-            options,
+            &opts,
         )?;
         x = inner.x;
         inner_iterations += inner.iterations;
@@ -152,9 +211,10 @@ pub fn minimize_constrained(
         let mut violation = 0_f64;
         let mut complementarity = 0_f64;
         let mut residuals = Vec::with_capacity(funcs.len());
-        for ((f, equality), l) in funcs.iter().zip(&mut lambda) {
+        for (((f, equality), l), r) in funcs.iter().zip(&mut lambda).zip(&rows) {
             let c = eval(&f.expr, &env)?;
             residuals.push(c);
+            let c = c / r;
             *l += penalty * c;
             if *equality {
                 violation = violation.max(c.abs());
@@ -186,6 +246,12 @@ pub fn minimize_constrained(
                 }
                 ConstraintStatus::PenaltyLimit
             };
+        for (v, s) in x.iter_mut().zip(&scales) {
+            *v *= s;
+        }
+        for (v, r) in lambda.iter_mut().zip(&rows) {
+            *v /= r;
+        }
         return Ok(ConstrainedMinimum {
             x,
             value,

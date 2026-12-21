@@ -99,3 +99,40 @@ fn verify_conditional_operations() {
     let r = verify_lean4_code(&out);
     assert!(r.available && r.verified, "{out}\n{}", r.raw_output);
 }
+
+fn extended() -> Vec<rustmath_core::SymbolicProof> {
+    use rustmath_core::symbolic_proof::*;
+    vec![
+        symbolic_proof("speed^2", "speed", Derivative).unwrap(),
+        symbolic_proof("α^2", "α", Derivative).unwrap(),
+        symbolic_proof("sinh(x)", "x", Integral).unwrap(),
+        symbolic_proof(r"\begin{cases}x & x>0 \\ -x \end{cases}", "x", Simplify).unwrap(),
+        continuous_limit("x^2+1", "x", 2).unwrap(),
+        definite_integral("x^2", "x", 0, 2).unwrap(),
+    ]
+}
+#[test]
+fn extended_translation() {
+    assert!(extended()[0].theorem.contains("speed ^ 2"));
+}
+#[test]
+#[ignore = "requires Lean and Mathlib"]
+fn extended_mathlib() {
+    let mut imports = std::collections::BTreeSet::new();
+    let mut body = String::new();
+    for (i, p) in extended().iter().enumerate() {
+        let (head, tail) = p.theorem.split_once("open Real").unwrap();
+        imports.extend(
+            head.lines()
+                .filter(|s| s.starts_with("import"))
+                .map(str::to_owned),
+        );
+        body.push_str(&tail.replace("rustmath_symbolic", &format!("extra_{i}")));
+    }
+    let code = format!(
+        "{}\nopen Real\n{body}",
+        imports.into_iter().collect::<Vec<_>>().join("\n")
+    );
+    let r = verify_lean4_code(&code);
+    assert!(r.verified, "{code}\n{}", r.raw_output)
+}

@@ -137,6 +137,28 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 ```
 
+### CarbonPlot and downloadable bundles
+
+In this source tree, the optional `carbonplot` feature of `rustmath-plot` uses [CarbonPlot v0.1.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) to prepare 2D charts and 3D scenes. Run `cargo test --locked -p rustmath-plot --features carbonplot` to exercise both paths.
+
+For releases packaged with this workflow, extract the Windows ZIP or Linux tar.gz archive. The extracted directory contains the CLI and a browser demo. Start a local HTTP server from that directory and open the address below. Python only serves the files.
+
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory playground
+```
+
+[http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+
+To assemble a bundle from source, use Python 3.11+, Node.js 24 and the wasm-bindgen CLI matching the WASM lockfile.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version "=0.2.130" --locked --bin wasm-bindgen
+cargo build --locked --release -p rustmath-cli
+cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
+python tools/package_release.py
+```
+
 ### Qt Studio, Python & WebAssembly
 
 ```powershell
@@ -151,7 +173,7 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 ```
 
 **Notes on optional features:**
-* `rustmath-layout` supports `--features embedded-font` if you place an OFL-licensed `STIXTwoMath-Regular.otf` in `crates/rustmath-layout/assets/`. By default, `OpenTypeMathFont::from_embedded_or_system()` auto-discovers installed system math fonts (STIX Two Math, Latin Modern Math, Cambria Math, DejaVu Math).
+* `rustmath-layout` embeds [STIX Two Math](crates/rustmath-layout/assets/OFL.txt) by default. Set `default-features = false` to use system discovery instead.
 * `rustmath-lean` does not bundle Lean 4; install `elan`/`lean` and point `RUSTMATH_LEAN_PROJECT` to a Lake/Mathlib project directory for live verification.
 
 ---
@@ -180,11 +202,29 @@ cargo bench --locked -p rustmath-core --bench performance
 ```
 
 - `evaluate_decimal` reads strings and returns a string with 0–10,000 fractional places (default 50 in the CLI). It combines rational arithmetic with extra working digits for transcendental functions. Use `--rounding half-even` for ties to even or the default `half-away`. Exact rational results and direct square roots of rationals use integer midpoint comparisons. Other expressions require stable rounding at increasing precision. This is a heuristic for transcendental functions. Python accepts `rounding="half-even"` and WASM provides `evaluate_decimal_rounded(input, digits, vars_json, rounding)`. Python accepts a dictionary of string values and WASM accepts the equivalent JSON text.
-- `lean4-simplify`, `lean4-expand`, `lean4-factor`, `lean4-diff` and `lean4-integrate` check equalities or derivatives in Mathlib. Integration checks the derivative of the computed primitive. Inspect `result.verified`. The translator accepts a subset of total real expressions with single-letter variables, natural powers, nonzero constant denominators, sin, cos, arctan and exp. With `--conditional`, division, ln and sqrt can introduce explicit hypotheses. Check the returned `hypotheses` against your domain before using the result. Run `cargo test -p rustmath-lean --test symbolic -- --include-ignored` with Mathlib installed.
+- `lean4-simplify`, `lean4-expand`, `lean4-factor`, `lean4-diff` and `lean4-integrate` check equalities or derivatives in Mathlib. Integration checks the derivative of the computed primitive. Inspect `result.verified`. The translator accepts a subset of total real expressions with multi-letter and Greek variables, natural powers, nonzero constant denominators, sin, cos, arctan and exp. With `--conditional`, division, ln and sqrt can introduce explicit hypotheses. Check the returned `hypotheses` against your domain before using the result. Run `cargo test -p rustmath-lean --test symbolic -- --include-ignored` with Mathlib installed.
 - `minimize` takes a cost and gradient callback. `minimize_formula` differentiates once per variable. Both methods use projected Armijo search with optional box bounds. Check `minimum.reason` for `ProjectedGradient`. Stationarity does not establish global optimality. Python exposes `minimize_json(source, names, initial, bounds=None, method="lbfgs", constraints=None)`.
 - Repeat `--constraint` to combine smooth equalities and inequalities using `=`, `<=` and `>=`. The augmented Lagrangian solver reports `Stationary` only when the maximum violation, complementarity and projected Lagrangian gradient meet tolerance. Multipliers and residuals follow input order with inequalities normalized to nonpositive residuals. Nonconvergence does not prove infeasibility.
 - [Benchmarks](crates/rustmath-core/benches/performance.rs) report per-operation nanoseconds over 21 warmed batches. Lean measures theorem construction only. Rosenbrock uses an analytic gradient callback.
 
+## Fonts, optimization and verification
+
+```sh
+rustmath-cli --to svg --math-font "STIX Two Math" "x^2+1"
+rustmath-cli --to lbfgs --var x=0 --bounds x=-5,5 --starts 12 --scale "(x^2-4)^2"
+rustmath-cli --to de --bounds x=-5,5 --starts 48 "(x^2-4)^2"
+rustmath-cli --to decimal --certified --digits 2 --rounding half-even "1.005+sin(1)/10^70"
+rustmath-cli --to lean4-limit --wrt speed --point 2 "speed^2+1"
+rustmath-cli --to lean4-definite --wrt x --point 0,2 "x^2"
+```
+
+- `--math-font` accepts known family names or an OpenType MATH file for SVG, PNG and PDF. Use `OpenTypeMathFont::from_family` or `from_file` with a per-document `SvgRenderCache::set_math_font`. Python editors expose `set_math_font(path)` and `select_math_family(name)`. Qt preserves the existing Cambria preference.
+- BFGS and L-BFGS keep the initial point and require finite bounds for extra starts. `--scale` uses bound widths or initial magnitudes and initial constraint gradients. Python accepts extra starts via `minimize_json(..., starts=[[1.0], [2.0]], scale=True, workers=2)`. Residuals and multipliers retain original units. Stopping norms use scaled units. Inspect `report.trials` and `converged_range` for sensitivity to initialization. Differential evolution (`de`) uses finite box bounds only, at least four candidates (default 48), 150 generations and seed 42. Neither method guarantees global optimality.
+- Standard mode remains the default. Use `evaluate_decimal_certified` in Rust or WASM and `evaluate_decimal(..., certified=True)` in Python. Beyond exact cases, closed intervals use outward rounding and bounded series remainders for exponential, logarithmic and trigonometric functions. Both endpoints must round identically. Unsupported inputs, resource limits and unresolved ties after 256 guard digits return errors.
+- Lean also translates sinh, cosh and simple piecewise comparisons with an unconditional final branch. Limit and definite integral proofs require a single variable and integer points, using continuity and a primitive respectively. Check `result.verified`. The [Mathlib workflow](.github/workflows/mathlib.yml) runs manually or on relevant pull requests.
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+[STIX Two Math](https://github.com/google/fonts/tree/main/ofl/stixtwomath) · [SIL Open Font License 1.1](crates/rustmath-layout/assets/OFL.txt)

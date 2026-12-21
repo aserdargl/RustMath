@@ -8,13 +8,18 @@ MathSheet, Equations, and GraphCalc workflows.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
+from string import ascii_letters
 from typing import Iterable
 
+from .input_actions import choose_formula_command, edit_formula
+
 try:
-    from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import (
         QColor,
         QFont,
+        QFontDatabase,
         QFontMetricsF,
         QGuiApplication,
         QKeyEvent,
@@ -43,6 +48,7 @@ try:
     )
 except ImportError:
     from PySide6.QtCore import (
+        QEvent,
         QPoint,
         QPointF,
         QRect,
@@ -55,6 +61,7 @@ except ImportError:
     from PySide6.QtGui import (
         QColor,
         QFont,
+        QFontDatabase,
         QFontMetricsF,
         QGuiApplication,
         QKeyEvent,
@@ -115,6 +122,13 @@ _COLOR_MAP: dict[str, QColor] = {
     "gray": QColor(120, 130, 145),
 }
 
+@lru_cache(maxsize=1)
+def _register_stix() -> bool:
+    load = getattr(rustmath_py.MathEditor, "bundled_math_font", None)
+    data = load() if load else None
+    return bool(data) and QFontDatabase.addApplicationFontFromData(bytes(data)) >= 0
+
+
 _FONT_PROFILES: dict[str, str] = {
     "default": "Cambria Math",
     "cambria": "Cambria Math",
@@ -124,8 +138,35 @@ _FONT_PROFILES: dict[str, str] = {
     "sans": "Segoe UI",
 }
 
+FORMULA_CANVAS_COLORS = {
+    "foreground": "#292524",
+    "focusBorder": "#b45309",
+    "selection": "#bfdbfe",
+    "caret": "#2563eb",
+    "placeholder": "#64748b",
+}
+
 
 _MINI_LAYOUT_CACHE: dict[tuple[str, int], dict] = {}
+
+
+def _italic_letter_family(family: str) -> str:
+    return "Cambria" if family == "Cambria Math" else family
+
+
+@lru_cache(maxsize=16)
+def _italic_letter_ink_bounds(family: str) -> dict[str, tuple[float, float]]:
+    font = QFont(_italic_letter_family(family))
+    sample_size = 128
+    font.setPixelSize(sample_size)
+    font.setItalic(True)
+    metrics = QFontMetricsF(font)
+    bounds = {}
+    for letter in ascii_letters:
+        rect = metrics.tightBoundingRect(letter)
+        if rect.width() > 0:
+            bounds[letter] = (rect.left() / sample_size, rect.right() / sample_size)
+    return bounds
 
 
 def _get_mini_layout(latex: str, font_px: float) -> dict:
@@ -139,6 +180,26 @@ def _get_mini_layout(latex: str, font_px: float) -> dict:
         _MINI_LAYOUT_CACHE.clear()
     _MINI_LAYOUT_CACHE[key] = data
     return data
+
+
+def _paint_math_outline(painter, commands, ox, oy, color):
+    if not commands:
+        return False
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.WindingFill)
+    for operation, x1, y1, x2, y2, x3, y3 in commands:
+        if operation == 0:
+            path.moveTo(ox + x1, oy + y1)
+        elif operation == 1:
+            path.lineTo(ox + x1, oy + y1)
+        elif operation == 2:
+            path.quadTo(ox + x1, oy + y1, ox + x2, oy + y2)
+        elif operation == 3:
+            path.cubicTo(ox + x1, oy + y1, ox + x2, oy + y2, ox + x3, oy + y3)
+        elif operation == 4:
+            path.closeSubpath()
+    painter.fillPath(path, color)
+    return True
 
 
 def _paint_mini_latex(
@@ -181,6 +242,9 @@ def _paint_mini_latex(
                 QRectF(ox + item["x"], oy + item["y"], item["w"], max(1.0, item["h"])), fg
             )
         elif kind == "Polyline":
+            if item.get("outline"):
+                _paint_math_outline(painter, item["outline"], ox, oy, fg)
+                continue
             pts = item.get("points", [])
             if len(pts) >= 2:
                 pen = QPen(fg, max(1.1, float(item.get("stroke_width", 1.2))))
@@ -774,6 +838,16 @@ class _MatrixGridMenu(QWidget):
                 )
 
 
+_CANVAS_MOVEMENT = {
+    Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right", Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+    Qt.Key.Key_Home: "home", Qt.Key.Key_End: "end", Qt.Key.Key_Tab: "tab", Qt.Key.Key_Backtab: "tab",
+}
+_CANVAS_EDITS = {
+    Qt.Key.Key_Backspace: "backspace", Qt.Key.Key_Delete: "delete", Qt.Key.Key_Escape: "escape",
+    Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter",
+}
+
+
 class RustMathCanvas(QWidget):
     """High-DPI native QPainter mathematical editing canvas backed by `rustmath_py.MathEditor`."""
 
@@ -800,16 +874,25 @@ class RustMathCanvas(QWidget):
         self._lang = str(lang or "en")
         self._font_size = 24.0
         self._math_font_family = "Cambria Math"
+        if hasattr(self.engine, "select_math_family"):
+            if not self.engine.select_math_family("Cambria Math") and _register_stix():
+                self.engine.select_math_family("STIX Two Math")
+                self._math_font_family = "STIX Two Math"
+        self.smart_superscript = False
+        self._manual_script = False
         self._placeholder = tr_text("enter_equation", self._lang)
         self._inline_label = ""
         self._read_only = False
         self._dark_mode = False
+        self._frame_visible = True
         self._doc_undo_available = False
         self._local_undo_depth = 0
         self._min_canvas_height = 45
         self._caret_on = True
         self._origin = QPointF(10.0, 10.0)
         self._layout_cache: dict = {}
+        self._native_surface = None
+        self._native_frame = None
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.IBeamCursor)
@@ -832,6 +915,48 @@ class RustMathCanvas(QWidget):
 
         self._rebuild_layout()
 
+    def use_native_renderer(self, create_surface) -> None:
+        """Give the host the viewport while retaining focus and RustMath edit state."""
+        if self._native_surface is not None:
+            return
+        surface = self._native_surface = create_surface(self)
+        surface.setObjectName("RustMathNativeCanvasSurface")
+        surface.setProperty("rustmathCanvasTheme", FORMULA_CANVAS_COLORS)
+        surface.setProperty("rustmathCanvasNamedColors", {key: ink.name() for key, ink in _COLOR_MAP.items()})
+        surface.setProperty("rustmathCanvasLayout", self._layout_cache)
+        surface.setGeometry(self.rect())
+        self._publish_native_frame()
+        surface.show()
+
+    def _publish_native_frame(self) -> None:
+        left = 14.0
+        if self._inline_label:
+            font = QFont("Segoe UI")
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.Normal)
+            left += QFontMetricsF(font).horizontalAdvance(self._inline_label) + 10.0
+        total = float(self._layout_cache.get("ascent", 22.0)) + float(self._layout_cache.get("descent", 8.0))
+        self._origin = QPointF(left, max(8.0, (self.height() - total) * 0.5))
+        focused = self.hasFocus()
+        in_command = self.engine.is_in_command_mode()
+        frame = {
+            "origin": self._origin, "dark": self._dark_mode, "focused": focused, "frame": self._frame_visible,
+            "family": self._math_font_family, "italicFamily": _italic_letter_family(self._math_font_family),
+            "label": self._inline_label,
+            "placeholder": self._placeholder if self.engine.is_empty() and not in_command else "",
+            "caret": focused and not self._read_only and self._caret_on and not in_command,
+        }
+        if focused and in_command:
+            frame["command"] = self.engine.command_buffer() or ""
+        if frame != self._native_frame:
+            self._native_frame = frame
+            self._native_surface.setProperty("rustmathCanvasState", frame)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._native_surface is not None:
+            self._native_surface.setGeometry(self.rect())
+
     def set_theme(self, theme: RustMathTheme) -> None:
         self._theme = theme
         self.update()
@@ -849,8 +974,15 @@ class RustMathCanvas(QWidget):
         self.update()
 
     def set_math_font_family(self, family: str) -> None:
-        self._math_font_family = family or "Cambria Math"
-        self.update()
+        family = family or "Cambria Math"
+        if family != self._math_font_family:
+            if family == "STIX Two Math":
+                _register_stix()
+            if hasattr(self.engine, "select_math_family"):
+                self.engine.select_math_family(family)
+            self._math_font_family = family
+            self._rebuild_layout()
+            self.update()
 
     def set_placeholder(self, text: str) -> None:
         self._placeholder = str(text or "")
@@ -871,6 +1003,11 @@ class RustMathCanvas(QWidget):
         self._dark_mode = bool(dark)
         self.update()
 
+    def set_frame_visible(self, visible: bool) -> None:
+        """Let an embedded worksheet row supply the canvas background."""
+        self._frame_visible = bool(visible)
+        self.update()
+
     def set_document_undo_available(self, available: bool) -> None:
         self._doc_undo_available = bool(available)
 
@@ -887,7 +1024,7 @@ class RustMathCanvas(QWidget):
         """Undo inside the active formula first; fall back to document-level `undoRequested`."""
         if self._read_only:
             return False
-        if self.engine.undo():
+        if edit_formula(self.engine, "undo"):
             self._local_undo_depth = max(0, self._local_undo_depth - 1)
             self._after_edit(count_undo=False)
             return True
@@ -912,8 +1049,14 @@ class RustMathCanvas(QWidget):
         self.update()
 
     def _rebuild_layout(self) -> None:
-        raw = self.engine.layout_json(self._font_size, self.hasFocus() and not self._read_only)
+        raw = self.engine.layout_json(
+            self._font_size,
+            self.hasFocus() and not self._read_only,
+            _italic_letter_ink_bounds(self._math_font_family),
+        )
         self._layout_cache = json.loads(raw)
+        if self._native_surface is not None:
+            self._native_surface.setProperty("rustmathCanvasLayout", self._layout_cache)
         h = float(self._layout_cache.get("ascent", 22.0)) + float(
             self._layout_cache.get("descent", 8.0)
         )
@@ -964,12 +1107,7 @@ class RustMathCanvas(QWidget):
         data = item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(data, dict):
             return
-        self.engine.cancel_command_mode()
-        ins = data.get("insert_value")
-        if ins:
-            self.engine.paste_text(str(ins))
-        else:
-            self.engine.insert_command(str(data.get("name", "")))
+        choose_formula_command(self.engine, data)
         self._after_edit()
 
     def _after_edit(self, emit_change: bool = True, count_undo: bool = True) -> None:
@@ -980,6 +1118,10 @@ class RustMathCanvas(QWidget):
         self.update()
         if emit_change:
             self.changed.emit()
+
+    def setLatex(self, source: str, *, notify: bool = False) -> None:  # noqa: N802
+        self.engine.set_latex(source)
+        self._after_edit(emit_change=notify)
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         super().focusInEvent(event)
@@ -1019,6 +1161,18 @@ class RustMathCanvas(QWidget):
             self._after_edit(emit_change=False)
         super().mouseMoveEvent(event)
 
+    def event(self, event):
+        if (event.type() == QEvent.Type.KeyPress and self.isEnabled() and not self._read_only
+                and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and not event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            self.keyPressEvent(event)
+            return True
+        return super().event(event)
+
+    def insertPlainText(self, text: str) -> None:  # noqa: N802
+        if not self._read_only and text:
+            self._after_edit(emit_change=edit_formula(self.engine, "paste", text=text))
+
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
         mods = event.modifiers()
@@ -1030,7 +1184,7 @@ class RustMathCanvas(QWidget):
                 QGuiApplication.clipboard().setText(self.engine.copy_latex())
                 return
             if key == Qt.Key.Key_A:
-                self.engine.select_all()
+                edit_formula(self.engine, "select_all")
                 self._after_edit(emit_change=False)
                 return
             if self._read_only:
@@ -1040,87 +1194,44 @@ class RustMathCanvas(QWidget):
                 self._after_edit()
                 return
             if key == Qt.Key.Key_V:
-                self.engine.paste_text(QGuiApplication.clipboard().text() or "")
-                self._after_edit()
+                self.insertPlainText(QGuiApplication.clipboard().text() or "")
                 return
             if key == Qt.Key.Key_Z and shift:
-                if self.engine.redo():
+                if edit_formula(self.engine, "redo"):
                     self._after_edit()
                 return
             if key == Qt.Key.Key_Z:
                 self.trigger_undo()
                 return
             if key == Qt.Key.Key_Y:
-                if self.engine.redo():
+                if edit_formula(self.engine, "redo"):
                     self._after_edit()
                 return
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self.applyRequested.emit()
                 return
 
-        if key == Qt.Key.Key_Left:
-            self.engine.move_left(shift)
-            self._after_edit(emit_change=False)
-            return
-        if key == Qt.Key.Key_Right:
-            self.engine.move_right(shift)
-            self._after_edit(emit_change=False)
-            return
-        if key == Qt.Key.Key_Up:
-            self.engine.move_up()
-            self._after_edit(emit_change=False)
-            return
-        if key == Qt.Key.Key_Down:
-            self.engine.move_down()
-            self._after_edit(emit_change=False)
-            return
-        if key == Qt.Key.Key_Home:
-            self.engine.move_home(shift)
-            self._after_edit(emit_change=False)
-            return
-        if key == Qt.Key.Key_End:
-            self.engine.move_end(shift)
-            self._after_edit(emit_change=False)
-            return
-        if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
-            self.engine.tab_next(key == Qt.Key.Key_Backtab or shift)
+        if key in _CANVAS_MOVEMENT:
+            edit_formula(self.engine, _CANVAS_MOVEMENT[key], extend=shift or key == Qt.Key.Key_Backtab)
             self._after_edit(emit_change=False)
             return
 
         if self._read_only:
             return
 
-        if key == Qt.Key.Key_Backspace:
-            self.engine.backspace()
-            self._after_edit()
-            return
-        if key == Qt.Key.Key_Delete:
-            self.engine.delete_forward()
-            self._after_edit()
-            return
-        if key == Qt.Key.Key_Escape:
-            if self.engine.is_in_command_mode():
-                self.engine.cancel_command_mode()
-                self._after_edit(emit_change=False)
-            return
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self.engine.is_in_command_mode():
-                self.engine.commit_command_mode()
-                self._after_edit()
-            elif self.engine.is_inside_matrix():
-                self.engine.matrix_add_row()
-                self._after_edit()
-            else:
-                self.committed.emit()
-                self.applyRequested.emit()
+        if key in _CANVAS_EDITS:
+            changed = edit_formula(self.engine, _CANVAS_EDITS[key])
+            self._after_edit(emit_change=changed)
             return
 
         text = event.text()
-        if text and not text[0].isspace() or text == " ":
-            if text.isprintable():
-                self.engine.insert_char(text)
-                self._after_edit()
-                return
+        if text and text.isprintable():
+            if text == "^":
+                self._manual_script = False
+            changed = edit_formula(self.engine, "type", text=text,
+                                   smart_superscript=self.smart_superscript and not self._manual_script)
+            self._after_edit(emit_change=changed)
+            return
 
         super().keyPressEvent(event)
 
@@ -1185,6 +1296,9 @@ class RustMathCanvas(QWidget):
             QGuiApplication.clipboard().setText(self.engine.to_datenburg())
 
     def paintEvent(self, _event) -> None:  # noqa: N802
+        if self._native_surface is not None:
+            self._publish_native_frame()
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
@@ -1201,13 +1315,14 @@ class RustMathCanvas(QWidget):
         placeholder_col = qcolor(self._theme.canvas_secondary)
         caret_col = qcolor(self._theme.canvas_caret)
 
-        frame_rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        p.setBrush(bg)
-        p.setPen(QPen(border, 1.0))
-        if self._border_radius > 0.0:
-            p.drawRoundedRect(frame_rect, self._border_radius, self._border_radius)
-        else:
-            p.drawRect(frame_rect)
+        if self._frame_visible:
+            frame_rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            p.setBrush(bg)
+            p.setPen(QPen(border, 1.0))
+            if self._border_radius > 0.0:
+                p.drawRoundedRect(frame_rect, self._border_radius, self._border_radius)
+            else:
+                p.drawRect(frame_rect)
 
         left_x = 10.0
         if self._inline_label:
@@ -1258,6 +1373,9 @@ class RustMathCanvas(QWidget):
                 col = _COLOR_MAP.get(str(item.get("color") or "").lower(), fg)
                 p.fillRect(QRectF(ox + item["x"], oy + item["y"], item["w"], item["h"]), col)
             elif kind == "Polyline":
+                if item.get("outline"):
+                    _paint_math_outline(p, item["outline"], ox, oy, _COLOR_MAP.get(str(item.get("color") or "").lower(), fg))
+                    continue
                 pts = item.get("points", [])
                 if len(pts) >= 2:
                     col = _COLOR_MAP.get(str(item.get("color") or "").lower(), fg)
@@ -1272,9 +1390,12 @@ class RustMathCanvas(QWidget):
             elif kind == "Glyph":
                 col = _COLOR_MAP.get(str(item.get("color") or "").lower(), fg)
                 face = item.get("face", "MathRoman")
-                font = QFont(
-                    "Segoe UI" if face == "Text" else self._math_font_family
-                )
+                family = self._math_font_family
+                if face == "Text":
+                    family = "Segoe UI"
+                elif face == "MathItalic" and item["text"].isascii():
+                    family = _italic_letter_family(family)
+                font = QFont(family)
                 font.setPixelSize(max(9, int(round(float(item["size"])))))
                 font.setItalic(face in ("MathItalic", "Calligraphic"))
                 font.setBold(face in ("MathBold", "Blackboard"))
@@ -1330,6 +1451,7 @@ class RustMathFormulaEditor(QWidget):
     focused = pyqtSignal()
     fontScaleChanged = pyqtSignal(int)
     ready = pyqtSignal()
+    supports_canvas_factory = True
 
     def __init__(
         self,
@@ -1346,6 +1468,7 @@ class RustMathFormulaEditor(QWidget):
         inline_label: str = "",
         theme_profile: str | RustMathTheme | None = None,
         lang: str = "en",
+        canvas_factory=None,
     ):
         super().__init__(parent)
         self._title = str(title or "Equation")
@@ -1430,7 +1553,7 @@ class RustMathFormulaEditor(QWidget):
         row = QHBoxLayout()
         row.setSpacing(ROW_GAP)
         self._canvas_row = row
-        self.canvas = RustMathCanvas(
+        self.canvas = canvas_factory(self._value, self._shell) if canvas_factory else RustMathCanvas(
             self._value, self._shell, theme=self._theme, border_radius=0.0, lang=self._lang
         )
         self.canvas.set_inline_label(inline_label)
@@ -1510,7 +1633,9 @@ class RustMathFormulaEditor(QWidget):
         self._struct_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self._struct_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._struct_btn.setFixedSize(CONTROL_HEIGHT, CONTROL_HEIGHT)
-        self._struct_menu = self._build_structures_menu(self._struct_btn)
+        self._struct_menu = QMenu(self._struct_btn)
+        self._struct_menu.setObjectName("RustMathPopupMenu")
+        self._struct_menu.aboutToShow.connect(self._populate_structures_menu)
         self._struct_btn.setMenu(self._struct_menu)
         ctrl_layout.addWidget(self._struct_btn)
 
@@ -1627,9 +1752,9 @@ class RustMathFormulaEditor(QWidget):
         if self._math_tools_visible:
             self._rebuild_catalog_bar()
 
-    def _build_structures_menu(self, parent) -> QMenu:
-        menu = QMenu(parent)
-        menu.setObjectName("RustMathPopupMenu")
+    def _populate_structures_menu(self) -> None:
+        menu = self._struct_menu
+        menu.aboutToShow.disconnect(self._populate_structures_menu)
 
         # Submenu 1: Interactive 5x5 Matrix picker
         mat_sub = menu.addMenu(tr_text("insert_matrix", self._lang))
@@ -1695,7 +1820,6 @@ class RustMathFormulaEditor(QWidget):
         rem_row.triggered.connect(
             lambda: (self.canvas.engine.matrix_remove_row(), self.canvas._after_edit())
         )
-        return menu
 
     def _sync_header_visibility(self) -> None:
         show_hdr = (
@@ -1706,6 +1830,7 @@ class RustMathFormulaEditor(QWidget):
         self._header_bar.setVisible(show_hdr)
 
     def _run_script(self, is_sup: bool) -> None:
+        self.canvas._manual_script = True
         self.canvas.engine.insert_script(is_sup)
         self.canvas._after_edit()
 
@@ -1719,7 +1844,7 @@ class RustMathFormulaEditor(QWidget):
 
     def _on_clear_clicked(self) -> None:
         if not self._read_only:
-            self.setText("")
+            self.canvas._after_edit(emit_change=edit_formula(self.canvas.engine, "clear"))
 
     def _sync_undo_button(self) -> None:
         can_undo = self._undo_available or self.canvas.has_local_undo
@@ -2006,6 +2131,8 @@ class RustMathFormulaEditor(QWidget):
             self.worksheetTemplateRequested.emit(raw)
             return
         prepared = _prepare_insert_latex(raw)
+        if "^" in prepared:
+            self.canvas._manual_script = True
         self.canvas.engine.insert_template(prepared)
         self.canvas._after_edit()
 

@@ -304,6 +304,7 @@ pub fn lookup_symbol_node(name: &str) -> Option<Node> {
         "omega" => ("ω", "\\omega", SymbolClass::Ordinary),
         // Greek uppercase
         "Gamma" => ("Γ", "\\Gamma", SymbolClass::Ordinary),
+        "Beta" => ("Β", "\\Beta", SymbolClass::Ordinary),
         "Delta" => ("Δ", "\\Delta", SymbolClass::Ordinary),
         "Theta" => ("Θ", "\\Theta", SymbolClass::Ordinary),
         "Lambda" => ("Λ", "\\Lambda", SymbolClass::Ordinary),
@@ -341,6 +342,7 @@ pub fn lookup_symbol_node(name: &str) -> Option<Node> {
         "times" => ("×", "\\times", SymbolClass::Binary),
         "cdot" => ("·", "\\cdot", SymbolClass::Binary),
         "div" => ("÷", "\\div", SymbolClass::Binary),
+        "bmod" => ("mod", "\\bmod", SymbolClass::Binary),
         "circ" => ("∘", "\\circ", SymbolClass::Binary),
         "bullet" => ("•", "\\bullet", SymbolClass::Binary),
         "oplus" => ("⊕", "\\oplus", SymbolClass::Binary),

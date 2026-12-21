@@ -137,6 +137,28 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 ```
 
+### CarbonPlot ve indirilebilir paketler
+
+Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.1.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.
+
+Yeni paketleme akışında Windows ZIP veya Linux tar.gz arşivini açın. Klasördeki `rustmath-cli` ile hesap yapabilir, tarayıcı demosunu aşağıdaki komutla başlatabilirsiniz. Adresi tarayıcıda açın. Python yalnızca yerel dosyaları HTTP üzerinden sunar.
+
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory playground
+```
+
+[http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+
+Kaynak koddan paket hazırlarken Python 3.11+, Node.js 24 ve WASM kilit dosyasıyla eşleşen wasm-bindgen CLI gerekir.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version "=0.2.130" --locked --bin wasm-bindgen
+cargo build --locked --release -p rustmath-cli
+cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown
+python tools/package_release.py
+```
+
 ### Qt Studio, Python ve WebAssembly
 
 ```powershell
@@ -151,7 +173,7 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 ```
 
 **Opsiyonel özellik notları:**
-* `rustmath-layout` içinde `--features embedded-font` kullanmak isterseniz `crates/rustmath-layout/assets/STIXTwoMath-Regular.otf` (OFL) dosyasını eklemeniz gerekir; varsayılan olarak `OpenTypeMathFont::from_embedded_or_system()` sistemdeki matematik fontlarını otomatik bulur.
+* `rustmath-layout` varsayılan olarak [STIX Two Math](crates/rustmath-layout/assets/OFL.txt) içerir. Gömülü fontu kapatmak için `default-features = false` kullanın. Bu durumda sistem fontu aranır.
 * `rustmath-lean` Lean 4'ü gömülü olarak içermez; canlı doğrulama için `elan`/`lean` kurulu olmalı ve Mathlib için `RUSTMATH_LEAN_PROJECT` ayarlanmalıdır.
 
 ---
@@ -182,7 +204,7 @@ rustmath-cli --to bfgs --var x=0 --bounds x=-2,2 "(x-4)^2"
 
 **Hassasiyet.** `evaluate_decimal` sayıları metinden alır ve metin döndürür. `--digits` virgülden sonraki basamak sayısını 0 ile 10.000 arasında seçer. Varsayılan 50 basamaktır. Kesirler ve tam sayılar için büyük tam sayı aritmetiği kullanılır. Karekök, üs, doğal ve onluk logaritma ile sinüs, kosinüs ve tanjant ek çalışma basamakları kullanır. Tam ortada kalan değerlerde varsayılan `half-away` sıfırdan uzağa, `half-even` son basamağı çift olan komşuya yuvarlar. Rasyonel sonuçlar ve doğrudan rasyonel karekökleri için karar tam sayılarla verilir. Diğer sayısal ifadelerde en az iki çalışma hassasiyetinde sonuç ve yuvarlama sınırına uzaklık kontrol edilir. Bu kontrol genel bir doğruluk ispatı değildir. Python'da `rounding="half-even"`, WebAssembly'de `evaluate_decimal_rounded("1.005", 2, "{}", "half-even")` kullanılabilir. Python'da `rustmath_py.evaluate_decimal("x-1", 20, {"x":"1.00000000000000000001"})`, WebAssembly'de `evaluate_decimal("sqrt(2)", 100, "{}")` kullanılabilir.
 
-**Lean 4.** `lean4-simplify`, `lean4-expand` ve `lean4-factor` eşitlik üretir. `lean4-diff` türevi, `lean4-integrate` ise verilen ilkel fonksiyonun türevini kontrol eder. JSON çıktısında `result.verified` alanını kontrol edin. Çıkış kodu 0 doğrulandı, 2 girdi veya işlem desteklenmiyor, 3 ispat doğrulanamadı anlamına gelir. Çeviri tek harfli değişkenler, polinomlar, sıfırdan farklı sabit kesir paydaları ve belirli sinüs, kosinüs, üstel fonksiyon ifadelerini kapsar. `--conditional` ile değişken paydalar, doğal logaritma ve karekök için gereken varsayımlar teoreme ve JSON içindeki `hypotheses` listesine eklenir. Karekök türevinde kök içi pozitif olmalıdır. Örneğin `x/x` sadeleştirmesi yalnızca `x ≠ 0` altında doğrulanır. Varsayımların kullanıcının probleminde geçerli olduğunu ayrıca kontrol edin. Arktanjant türevi de desteklenir. Mathlib kurulu ortamda `cargo test -p rustmath-lean --test symbolic -- --include-ignored` komutuyla canlı denetimi çalıştırabilirsiniz.
+**Lean 4.** `lean4-simplify`, `lean4-expand` ve `lean4-factor` eşitlik üretir. `lean4-diff` türevi, `lean4-integrate` ise verilen ilkel fonksiyonun türevini kontrol eder. JSON çıktısında `result.verified` alanını kontrol edin. Çıkış kodu 0 doğrulandı, 2 girdi veya işlem desteklenmiyor, 3 ispat doğrulanamadı anlamına gelir. Çeviri çok harfli ve Yunanca değişkenler, polinomlar, sıfırdan farklı sabit kesir paydaları ve belirli sinüs, kosinüs, üstel fonksiyon ifadelerini kapsar. `--conditional` ile değişken paydalar, doğal logaritma ve karekök için gereken varsayımlar teoreme ve JSON içindeki `hypotheses` listesine eklenir. Karekök türevinde kök içi pozitif olmalıdır. Örneğin `x/x` sadeleştirmesi yalnızca `x ≠ 0` altında doğrulanır. Varsayımların kullanıcının probleminde geçerli olduğunu ayrıca kontrol edin. Arktanjant türevi de desteklenir. Mathlib kurulu ortamda `cargo test -p rustmath-lean --test symbolic -- --include-ignored` komutuyla canlı denetimi çalıştırabilirsiniz.
 
 **Optimizasyon.** Her `--var` bir başlangıç değeridir. CLI sonuç vektörü `variables` dizisindeki sırayı izler. Başlangıç noktası gerekirse sınırlara izdüşürülür. BFGS tam matris, L-BFGS varsayılan olarak son 10 güncelleme çiftini saklar. Her ikisi de yerel minimum arar. Alt ve üst sınırlar için izdüşümlü Armijo adım seçimi kullanılır. Yalnızca değişken sınırları kullanılırken `minimum.reason` değeri `ProjectedGradient` ise yakınsama sağlanmıştır.
 
@@ -190,6 +212,24 @@ rustmath-cli --to bfgs --var x=0 --bounds x=-2,2 "(x-4)^2"
 
 **Ölçüm.** `cargo bench --locked -p rustmath-core --bench performance` ısınmanın ardından 21 örnekten minimum, medyan ve 95. yüzdelik süreleri CSV biçiminde nanosaniye olarak verir. Her örnek tekrarlı bir grubun işlem başına ortalamasıdır. Lean ölçümü teorem üretimini kapsar. Derleyici süresi ölçüme dahil değildir. Rosenbrock ölçümü analitik gradyanlı geri çağırım kullanır. [Ölçüm kodu](crates/rustmath-core/benches/performance.rs)
 
+## Font, optimizasyon ve doğrulama
+
+```sh
+rustmath-cli --to svg --math-font "STIX Two Math" "x^2+1"
+rustmath-cli --to lbfgs --var x=0 --bounds x=-5,5 --starts 12 --scale "(x^2-4)^2"
+rustmath-cli --to de --bounds x=-5,5 --starts 48 "(x^2-4)^2"
+rustmath-cli --to decimal --certified --digits 2 --rounding half-even "1.005+sin(1)/10^70"
+rustmath-cli --to lean4-limit --wrt speed --point 2 "speed^2+1"
+rustmath-cli --to lean4-definite --wrt x --point 0,2 "x^2"
+```
+
+- `--math-font` SVG, PNG ve PDF için desteklenen aile adını veya OpenType MATH dosyasını alır. Rust tarafında `OpenTypeMathFont::from_family` veya `from_file` ve belge başına `SvgRenderCache::set_math_font` kullanın. Python editöründe `set_math_font(path)` ve `select_math_family(name)` bulunur. Qt mevcut Cambria tercihini korur.
+- BFGS ve L-BFGS ilk noktayı korur. Ek noktalar için tüm değişkenlere sonlu sınırlar verin. `--scale` değişkenleri sınır genişliğine veya başlangıç büyüklüğüne, kısıtları başlangıç gradyanına göre ölçekler. Python için `minimize_json(..., starts=[[1.0], [2.0]], scale=True, workers=2)` ek başlangıç noktaları alır. Kalıntı ve çarpanlar özgün birimlerde, durma ölçütleri ölçekli birimlerdedir. `report.trials` her denemeyi, `converged_range` yakınsayan amaç değerlerinin aralığını verir. `de` yalnızca kutu sınırlarıyla çalışır. Popülasyon en az 4, varsayılan 48, nesil sayısı 150, tohum 42. Bu yöntemler küresel optimum garantisi vermez.
+- Standart hesaplama varsayılandır. Rust ve WASM için `evaluate_decimal_certified`, Python için `evaluate_decimal(..., certified=True)` kullanılabilir. Tam sonuçlar dışında kapalı aralıklar dışa yuvarlanır. Üstel, logaritmik ve trigonometrik işlevlerde seri kalanları sınırlandırılır. İki uç aynı değere yuvarlanmazsa en fazla 256 ek basamak denenir. Desteklenmeyen ifadeler, çözülemeyen eşitlikler ve kaynak sınırları hata döndürür.
+- Lean ayrıca sinh, cosh ve son dalı koşulsuz olan basit parçalı karşılaştırmaları çevirebilir. Limitler süreklilikle, belirli integraller ilkel fonksiyonla ispatlanır. Bu iki komut tek değişken ve tam sayı noktaları kullanır. Her zaman `result.verified` alanına bakın. [Mathlib iş akışı](.github/workflows/mathlib.yml) elle veya ilgili PR değişikliklerinde çalışır.
+
 ## Lisans
 
 [MIT Lisansı](LICENSE) ile lisanslanmıştır.
+
+[STIX Two Math](https://github.com/google/fonts/tree/main/ofl/stixtwomath) · [SIL Open Font License 1.1](crates/rustmath-layout/assets/OFL.txt)

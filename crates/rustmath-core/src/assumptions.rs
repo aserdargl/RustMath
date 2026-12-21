@@ -284,6 +284,14 @@ fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {
                     return Expr::Num(-1.0);
                 }
             }
+            // sqrt(a)^2 -> a ONLY when a >= 0 in the current assumption context
+            if let Expr::Call(name, inner) = &sb
+                && name == "sqrt"
+                && matches!(se, Expr::Num(v) if (v - 2.0).abs() < 1e-12)
+                && ctx.is_non_negative(inner)
+            {
+                return inner.as_ref().clone();
+            }
             // x^0 = 1 when x != 0
             if matches!(se, Expr::Num(v) if v == 0.0) && ctx.is_nonzero(&sb) {
                 return Expr::Num(1.0);

@@ -83,7 +83,8 @@
     import init, {
       WasmMathEditor,
       simplify_formula_latex,
-      to_lean4_theorem,
+      lean4_identity_theorem_wasm,
+      to_lean4_expr,
       sample_plot_2d_json,
       speech_tr
     } from "./pkg/rustmath_wasm.js";
@@ -126,11 +127,15 @@
 
     window.runCasAndLean = () => {
       const ltx = editor.to_latex();
-      let simp = "";
-      try { simp = simplify_formula_latex(ltx); } catch (e) { simp = String(e); }
-      const lean = to_lean4_theorem(ltx, "playground_thm");
-      document.getElementById("leanOut").textContent =
-        "Sadeleştirilmiş LaTeX: " + simp + "\n\n" + lean;
+      const output = document.getElementById("leanOut");
+      try {
+        const simp = simplify_formula_latex(ltx);
+        const lean = lean4_identity_theorem_wasm(ltx, simp, "playground_thm");
+        output.textContent =
+          "Sadeleştirilmiş LaTeX: " + simp + "\n\nLean 4 taslağı (doğrulanmadı)\n" + lean;
+      } catch (e) {
+        output.textContent = "Sadeleştirme yapılamadı: " + e + "\nLean 4: " + to_lean4_expr(ltx);
+      }
     };
 
     window.drawPlot = () => {
@@ -164,13 +169,14 @@
           `<line x1="${W/2}" y1="0" x2="${W/2}" y2="${H}" stroke="#334155" stroke-width="1"/>` +
           `<path d="${d}" fill="none" stroke="#38bdf8" stroke-width="2.2"/>`;
       } catch (e) {
-        svg.innerHTML = `<text x="16" y="30" fill="#f87171" font-size="13">${String(e)}</text>`;
+        svg.innerHTML = '<text x="16" y="30" fill="#f87171" font-size="13"></text>';
+        svg.firstChild.textContent = String(e);
       }
     };
 
     boot().catch((e) => {
       document.getElementById("leanOut").textContent =
-        "WASM modülü yüklenemedi (önce wasm-pack build çalıştırın): " + e;
+        "WASM modülü yüklenemedi. Sayfayı HTTP üzerinden açın ve pkg klasörünü kontrol edin. " + e;
     });
   </script>
 </body>

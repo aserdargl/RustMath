@@ -112,19 +112,33 @@ impl MathWorksheet {
         input: impl Into<String>,
         target_unit: Option<String>,
     ) -> usize {
+        let id = self.push_row(title.into(), input.into(), target_unit);
+        self.recalculate();
+        id
+    }
+
+    pub fn replace_rows(&mut self, rows: Vec<(String, String, Option<String>)>) {
+        self.rows.clear();
+        self.next_id = 1;
+        for (title, input, unit) in rows {
+            self.push_row(title, input, unit);
+        }
+        self.recalculate();
+    }
+
+    fn push_row(&mut self, title: String, input: String, target_unit: Option<String>) -> usize {
         let id = self.next_id;
         self.next_id += 1;
         self.rows.push(WorksheetRow {
             id,
-            title: title.into(),
-            input: input.into(),
+            title,
+            input,
             target_unit,
             defined_name: None,
             value: WorksheetValue::Empty,
             display_result: String::new(),
             latex_preview: String::new(),
         });
-        self.recalculate();
         id
     }
 

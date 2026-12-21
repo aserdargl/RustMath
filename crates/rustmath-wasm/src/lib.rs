@@ -3,46 +3,90 @@ use rustmath_core::{
     to_speech_tr,
 };
 use rustmath_layout::{
-    layout_math_styled, layout_math_wrapped, render_svg_with_font, DefaultMetrics, MathStyle,
-    OpenTypeMathFont, SvgRenderOptions,
+    DefaultMetrics, MathStyle, OpenTypeMathFont, SvgRenderOptions, layout_math_styled,
+    layout_math_wrapped, render_svg_with_font,
 };
 use wasm_bindgen::prelude::*;
 
 /// Values in vars_json are strings so JavaScript cannot round the literals.
 #[wasm_bindgen]
 pub fn evaluate_decimal(input: &str, digits: u32, vars_json: &str) -> Result<String, JsValue> {
-    evaluate_decimal_rounded(input,digits,vars_json,"half-away")
+    evaluate_decimal_rounded(input, digits, vars_json, "half-away")
 }
 
 #[wasm_bindgen]
-pub fn evaluate_decimal_rounded(input: &str, digits: u32, vars_json: &str, rounding: &str) -> Result<String, JsValue> {
+pub fn evaluate_decimal_rounded(
+    input: &str,
+    digits: u32,
+    vars_json: &str,
+    rounding: &str,
+) -> Result<String, JsValue> {
     let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let mode = rounding.parse().map_err(|e:String| JsValue::from_str(&e))?;
-    rustmath_core::evaluate_decimal_with_rounding(input, &vars, digits, mode).map_err(|e| JsValue::from_str(&e))
+    let mode = rounding
+        .parse()
+        .map_err(|e: String| JsValue::from_str(&e))?;
+    rustmath_core::evaluate_decimal_with_rounding(input, &vars, digits, mode)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn evaluate_decimal_certified(
+    input: &str,
+    digits: u32,
+    vars_json: &str,
+    rounding: &str,
+) -> Result<String, JsValue> {
+    let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mode = rounding
+        .parse()
+        .map_err(|e: String| JsValue::from_str(&e))?;
+    rustmath_core::evaluate_decimal_certified(input, &vars, digits, mode)
+        .map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(test)]
 #[test]
 fn decimal_keeps_source_digits() {
-    assert_eq!(evaluate_decimal_rounded("1.005",2,"{}","half-even").unwrap(),"1.00");
-    assert_eq!(evaluate_decimal("x-1",20,r#"{"x":"1.00000000000000000001"}"#).unwrap(),
-        "0.00000000000000000001");
+    assert_eq!(
+        evaluate_decimal_rounded("sin(pi/6)+1", 0, "{}", "half-even").unwrap(),
+        "2"
+    );
+    assert_eq!(evaluate_decimal("sqrt(2)^2/4", 0, "{}").unwrap(), "1");
+    assert_eq!(
+        evaluate_decimal_rounded("1.005", 2, "{}", "half-even").unwrap(),
+        "1.00"
+    );
+    assert_eq!(
+        evaluate_decimal("x-1", 20, r#"{"x":"1.00000000000000000001"}"#).unwrap(),
+        "0.00000000000000000001"
+    );
 }
 
 /// Parse once. The returned JSON array uses null for undefined samples.
 #[wasm_bindgen]
-pub fn evaluate_batch_json(input: &str, variable: &str, samples: &[f64], vars_json: &str) -> Result<String, JsValue> {
+pub fn evaluate_batch_json(
+    input: &str,
+    variable: &str,
+    samples: &[f64],
+    vars_json: &str,
+) -> Result<String, JsValue> {
     let vars = serde_json::from_str(vars_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input)).map_err(|e| JsValue::from_str(&e))?;
-    let values: Vec<_> = rustmath_core::eval_batch(&expr,variable,samples,&vars)
-        .into_iter().map(Result::ok).collect();
+    let expr =
+        rustmath_core::mathlist_to_expr(&parse_auto(input)).map_err(|e| JsValue::from_str(&e))?;
+    let values: Vec<_> = rustmath_core::eval_batch(&expr, variable, samples, &vars)
+        .into_iter()
+        .map(Result::ok)
+        .collect();
     serde_json::to_string(&values).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[cfg(test)]
 #[test]
 fn batch_keeps_domain_gaps() {
-    assert_eq!(evaluate_batch_json("a/x","x",&[-1.,0.,1.],r#"{"a":2}"#).unwrap(),"[-2.0,null,2.0]");
+    assert_eq!(
+        evaluate_batch_json("a/x", "x", &[-1., 0., 1.], r#"{"a":2}"#).unwrap(),
+        "[-2.0,null,2.0]"
+    );
 }
 
 /// Render a LaTeX or Datenburg math formula to baseline-aligned inline SVG.
@@ -54,10 +98,15 @@ pub fn render_svg(input: &str, font_size: f32, display: bool) -> String {
     } else {
         MathStyle::Text
     };
-    let layout = layout_math_styled(&ast, &DefaultMetrics, font_size, style, None, false, &[]);
+    let font = OpenTypeMathFont::from_embedded_or_system();
+    let layout = match &font {
+        Some(face) => layout_math_styled(&ast, face, font_size, style, None, false, &[]),
+        None => layout_math_styled(&ast, &DefaultMetrics, font_size, style, None, false, &[]),
+    };
     let mut opts = SvgRenderOptions::inline();
     opts.aria_label = Some(to_speech_en(&ast));
-    render_svg_with_font(&layout, None, &opts).svg
+    opts.outline_glyphs = font.is_some();
+    render_svg_with_font(&layout, font.as_ref(), &opts).svg
 }
 
 /// Render a formula using caller-supplied OpenType MATH font bytes (`.otf`/`.ttf`)
@@ -90,19 +139,33 @@ pub fn render_vector_svg_with_font(
 #[wasm_bindgen]
 pub fn render_wrapped_svg(input: &str, font_size: f32, max_width: f32) -> String {
     let ast = parse_auto(input);
-    let layout = layout_math_wrapped(
-        &ast,
-        &DefaultMetrics,
-        font_size,
-        MathStyle::Display,
-        max_width,
-        None,
-        false,
-        &[],
-    );
+    let font = OpenTypeMathFont::from_embedded_or_system();
+    let layout = match &font {
+        Some(face) => layout_math_wrapped(
+            &ast,
+            face,
+            font_size,
+            MathStyle::Display,
+            max_width,
+            None,
+            false,
+            &[],
+        ),
+        None => layout_math_wrapped(
+            &ast,
+            &DefaultMetrics,
+            font_size,
+            MathStyle::Display,
+            max_width,
+            None,
+            false,
+            &[],
+        ),
+    };
     let mut opts = SvgRenderOptions::inline();
     opts.aria_label = Some(to_speech_en(&ast));
-    render_svg_with_font(&layout, None, &opts).svg
+    opts.outline_glyphs = font.is_some();
+    render_svg_with_font(&layout, font.as_ref(), &opts).svg
 }
 
 /// Generate accessible natural-language Turkish speech (`aria-label`) for a formula.
@@ -133,23 +196,29 @@ pub fn hit_boxes_json(input: &str, font_size: f32, display: bool) -> String {
     } else {
         MathStyle::Text
     };
-    let layout = layout_math_styled(&ast, &DefaultMetrics, font_size, style, None, false, &[]);
+    let font = OpenTypeMathFont::from_embedded_or_system();
+    let layout = match &font {
+        Some(face) => layout_math_styled(&ast, face, font_size, style, None, false, &[]),
+        None => layout_math_styled(&ast, &DefaultMetrics, font_size, style, None, false, &[]),
+    };
     serde_json::to_string(&layout.hit_boxes).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// Simplify a formula symbolically (polynomial/rational/trig/radical) and return LaTeX.
 #[wasm_bindgen]
 pub fn simplify_formula_latex(input: &str) -> Result<String, JsValue> {
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input))
-        .map_err(|e| JsValue::from_str(&e))?;
-    Ok(rustmath_core::expr_to_latex(&rustmath_core::simplify(&expr)))
+    let expr =
+        rustmath_core::mathlist_to_expr(&parse_auto(input)).map_err(|e| JsValue::from_str(&e))?;
+    Ok(rustmath_core::expr_to_latex(&rustmath_core::simplify(
+        &expr,
+    )))
 }
 
 /// Solve an equation or inequality step-by-step and return JSON `StepSolution`.
 #[wasm_bindgen]
 pub fn solve_steps_json(input: &str, var: &str) -> Result<String, JsValue> {
-    let expr = rustmath_core::mathlist_to_expr(&parse_auto(input))
-        .map_err(|e| JsValue::from_str(&e))?;
+    let expr =
+        rustmath_core::mathlist_to_expr(&parse_auto(input)).map_err(|e| JsValue::from_str(&e))?;
     let sol = match expr {
         rustmath_core::Expr::Compare(_, _, _) => rustmath_core::solve_inequality_steps(&expr, var),
         _ => rustmath_core::solve_equation_steps(&expr, var),
@@ -181,10 +250,25 @@ pub fn to_lean4_theorem(input: &str, theorem_name: &str) -> String {
 #[wasm_bindgen]
 pub fn render_lean4_svg(lean_input: &str, font_size: f32) -> String {
     let ast = parse_lean4(lean_input);
-    let layout = layout_math_styled(&ast, &DefaultMetrics, font_size, MathStyle::Display, None, false, &[]);
+    let font = OpenTypeMathFont::from_embedded_or_system();
+    let layout = match &font {
+        Some(face) => {
+            layout_math_styled(&ast, face, font_size, MathStyle::Display, None, false, &[])
+        }
+        None => layout_math_styled(
+            &ast,
+            &DefaultMetrics,
+            font_size,
+            MathStyle::Display,
+            None,
+            false,
+            &[],
+        ),
+    };
     let mut opts = SvgRenderOptions::inline();
     opts.aria_label = Some(to_speech_en(&ast));
-    render_svg_with_font(&layout, None, &opts).svg
+    opts.outline_glyphs = font.is_some();
+    render_svg_with_font(&layout, font.as_ref(), &opts).svg
 }
 
 /// Interactive WYSIWYG formula editor for browser / WASM playgrounds.
@@ -260,18 +344,31 @@ impl WasmMathEditor {
 
     pub fn render_svg(&self, font_size: f32) -> String {
         let sel = rustmath_core::Selection::collapsed(self.inner.cursor().clone());
-        let layout = layout_math_styled(
-            &self.inner.root,
-            &DefaultMetrics,
-            font_size,
-            MathStyle::Display,
-            Some(&sel),
-            false,
-            &self.inner.known_aliases,
-        );
+        let font = OpenTypeMathFont::from_embedded_or_system();
+        let layout = match &font {
+            Some(face) => layout_math_styled(
+                &self.inner.root,
+                face,
+                font_size,
+                MathStyle::Display,
+                Some(&sel),
+                false,
+                &self.inner.known_aliases,
+            ),
+            None => layout_math_styled(
+                &self.inner.root,
+                &DefaultMetrics,
+                font_size,
+                MathStyle::Display,
+                Some(&sel),
+                false,
+                &self.inner.known_aliases,
+            ),
+        };
         let mut opts = SvgRenderOptions::inline();
         opts.aria_label = Some(to_speech_en(&self.inner.root));
-        render_svg_with_font(&layout, None, &opts).svg
+        opts.outline_glyphs = font.is_some();
+        render_svg_with_font(&layout, font.as_ref(), &opts).svg
     }
 
     pub fn evaluate(&self) -> String {

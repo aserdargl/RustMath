@@ -45,6 +45,29 @@ public:
         refreshImage();
     }
 
+    void setPaperGrid(int pitch,int gap) {
+        setProperty("gridPitch",pitch);
+        setProperty("gridGap",qBound(0,gap,qMax(0,pitch-1)));
+        updateRowHeight();
+        update();
+    }
+
+    void updateRowHeight() {
+        setMinimumHeight(std::max(46,int(std::ceil(logicalH_))+12+property("gridPitch").toInt()));
+    }
+
+    int formulaTop() const {
+        int top=std::max(4,(height()-int(std::ceil(logicalH_)))/2);
+        const int pitch=property("gridPitch").toInt();
+        if (!pitch) return top;
+        auto* paper=parentWidget();
+        while (paper && paper->objectName()!="PaperSurface" && paper->objectName()!="NativeWorksheetPaper")
+            paper=paper->parentWidget();
+        if (!paper) return top;
+        const int line=mapTo(paper,QPoint()).y()+top+qRound(logicalH_-pad_)+property("gridGap").toInt();
+        return top+qRound(double(line)/pitch)*pitch-line;
+    }
+
     void refreshImage() {
         qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
         float renderScale = static_cast<float>(std::clamp(dpr * 2.0, 2.0, 4.0));
@@ -59,8 +82,7 @@ public:
         hasCaret_ = img.has_caret != 0;
         rm_free_image(img);
 
-        int targetH = std::max(46, static_cast<int>(std::ceil(logicalH_)) + 12);
-        setMinimumHeight(targetH);
+        updateRowHeight();
         updateGeometry();
         update();
     }
@@ -79,7 +101,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
 
         int ox = 6;
-        int oy = std::max(4, (height() - static_cast<int>(std::ceil(logicalH_))) / 2);
+        int oy = formulaTop();
 
         if (!pixmap_.isNull()) {
             p.drawPixmap(QRectF(ox, oy, logicalW_, logicalH_), pixmap_, pixmap_.rect());
@@ -102,7 +124,7 @@ protected:
         if (onActivate) onActivate(rowIndex);
         setFocus(Qt::MouseFocusReason);
         int ox = 6;
-        int oy = std::max(4, (height() - static_cast<int>(std::ceil(logicalH_))) / 2);
+        int oy = formulaTop();
         float lx = static_cast<float>(ev->position().x() - ox - pad_);
         float ly = static_cast<float>(ev->position().y() - oy - pad_);
         bool shift = (ev->modifiers() & Qt::ShiftModifier) != 0;

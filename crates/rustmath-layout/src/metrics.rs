@@ -300,6 +300,16 @@ pub struct StretchyGlyph {
 
 /// Abstract font metrics so the layout engine works identically for OpenType MATH, egui, SVG, PNG, PDF, or WASM.
 pub trait FontMetrics {
+    /// Color for semantic references without an explicit text color.
+    fn alias_highlight(&self) -> &str {
+        "teal"
+    }
+
+    /// Optional glyph ink bounds in em units for a single italic letter.
+    fn italic_letter_ink_bounds(&self, _letter: char) -> Option<(f32, f32)> {
+        None
+    }
+
     fn measure_text(&self, text: &str, size: f32, face: FontFace) -> (f32, f32, f32);
 
     /// OpenType MATH table typographic constants for fractions, radicals, scripts, and limits.

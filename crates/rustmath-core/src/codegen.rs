@@ -168,6 +168,11 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
     }
 
     // 3. Standard algebraic / calculus expression translation
+    if lang == TargetLang::Datenburg && contains_unsupported_datenburg_op(list) {
+        // Datenburg host formula language has no `//` or `%` operators; preserve raw text
+        // so downstream validators reject it cleanly instead of mutating its meaning.
+        return to_unicode_plain(list);
+    }
     match mathlist_to_expr(list) {
         Ok(expr) => {
             let code = expr_to_code(&expr, lang, 0);
@@ -208,6 +213,9 @@ pub fn try_generate_code(list: &MathList, lang: TargetLang) -> Result<String, St
     if list.nodes.len() == 1 && matches!(list.nodes[0], Node::Matrix { .. }) {
         return Ok(generate_code(list, lang));
     }
+    if lang == TargetLang::Datenburg && contains_unsupported_datenburg_op(list) {
+        return Err("Datenburg formüllerinde '//' ve '%' operatörleri desteklenmiyor".into());
+    }
     let expr = mathlist_to_expr(list)?;
     let code = expr_to_code(&expr, lang, 0);
     if lang == TargetLang::Excel && !code.starts_with('=') {
@@ -215,6 +223,37 @@ pub fn try_generate_code(list: &MathList, lang: TargetLang) -> Result<String, St
     } else {
         Ok(code)
     }
+}
+
+fn contains_unsupported_datenburg_op(list: &MathList) -> bool {
+    list.nodes.iter().any(|node| match node {
+        Node::Symbol { display, latex, .. } => {
+            matches!(latex.as_str(), "//" | "%") || matches!(display.trim(), "//" | "%")
+        }
+        Node::Fraction { num, den, .. } => {
+            contains_unsupported_datenburg_op(num) || contains_unsupported_datenburg_op(den)
+        }
+        Node::Radical { radicand, index } => {
+            contains_unsupported_datenburg_op(radicand)
+                || index.as_ref().is_some_and(contains_unsupported_datenburg_op)
+        }
+        Node::Script { base, sup, sub } => {
+            contains_unsupported_datenburg_op(base)
+                || sup.as_ref().is_some_and(contains_unsupported_datenburg_op)
+                || sub.as_ref().is_some_and(contains_unsupported_datenburg_op)
+        }
+        Node::Delimiter { body, .. }
+        | Node::Accent { body, .. }
+        | Node::Styled { body, .. } => contains_unsupported_datenburg_op(body),
+        Node::BigOp { lower, upper, .. } => {
+            lower.as_ref().is_some_and(contains_unsupported_datenburg_op)
+                || upper.as_ref().is_some_and(contains_unsupported_datenburg_op)
+        }
+        Node::Matrix { rows, .. } => rows
+            .iter()
+            .any(|row| row.iter().any(contains_unsupported_datenburg_op)),
+        Node::Function { .. } | Node::Placeholder => false,
+    })
 }
 
 fn sanitize_lhs(list: &MathList, lang: TargetLang) -> String {
@@ -723,15 +762,7 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             }
         }
         Expr::Call(name, arg) => call_to_code(name, arg, lang),
-        Expr::CallMulti(name, args) => {
-            let rendered: Vec<String> = args.iter().map(|a| expr_to_code(a, lang, 0)).collect();
-            let joined = rendered.join(", ");
-            match lang {
-                TargetLang::Wolfram => format!("{}[{}]", name, joined),
-                TargetLang::Excel => format!("{}({})", name.to_uppercase(), joined),
-                _ => format!("{}({})", name, joined),
-            }
-        }
+        Expr::CallMulti(name, args) => call_multi_to_code(name, args, lang, parent_prec),
         Expr::Index(base, indices) => {
             let b = expr_to_code(base, lang, 4);
             let idxs: Vec<String> = indices.iter().map(|e| expr_to_code(e, lang, 0)).collect();
@@ -996,86 +1027,242 @@ fn piecewise_expr_to_code(branches: &[(Expr, crate::cas::Condition)], lang: Targ
     }
 }
 
+fn call_multi_to_code(name: &str, args: &[Expr], lang: TargetLang, parent_prec: u8) -> String {
+    let rendered: Vec<String> = args.iter().map(|a| expr_to_code(a, lang, 0)).collect();
+    let joined = rendered.join(", ");
+    match (name, args) {
+        ("mod" | "bmod", [a, b]) => {
+            let la = expr_to_code(a, lang, 2);
+            let lb = expr_to_code(b, lang, 3);
+            let s = match lang {
+                TargetLang::PythonNumpy | TargetLang::PythonSympy => {
+                    format!("{la} % {lb}")
+                }
+                TargetLang::Rust => format!("({la}).rem_euclid({lb})"),
+                TargetLang::Matlab => format!("mod({}, {})", rendered[0], rendered[1]),
+                TargetLang::Excel => format!("MOD({}, {})", rendered[0], rendered[1]),
+                TargetLang::Wolfram => format!("Mod[{}, {}]", rendered[0], rendered[1]),
+                _ => format!("mod({}, {})", rendered[0], rendered[1]),
+            };
+            if parent_prec > 2 && matches!(lang, TargetLang::PythonNumpy | TargetLang::PythonSympy) {
+                format!("({s})")
+            } else {
+                s
+            }
+        }
+        ("div" | "floordiv", [a, b]) => {
+            let la = expr_to_code(a, lang, 2);
+            let lb = expr_to_code(b, lang, 3);
+            let s = match lang {
+                TargetLang::PythonNumpy | TargetLang::PythonSympy => {
+                    format!("{la} // {lb}")
+                }
+                TargetLang::Rust => format!("(({la}) / ({lb})).floor()"),
+                TargetLang::Cpp => format!("std::floor(({la}) / ({lb}))"),
+                TargetLang::JavaScript => format!("Math.floor(({la}) / ({lb}))"),
+                TargetLang::Matlab => format!("floor(({la}) / ({lb}))"),
+                TargetLang::Excel => format!("INT(({la})/({lb}))"),
+                TargetLang::Wolfram => format!("Quotient[{}, {}]", rendered[0], rendered[1]),
+                _ => format!("div({}, {})", rendered[0], rendered[1]),
+            };
+            if parent_prec > 2 && matches!(lang, TargetLang::PythonNumpy | TargetLang::PythonSympy) {
+                format!("({s})")
+            } else {
+                s
+            }
+        }
+        ("log", [x, base]) => {
+            let lx = expr_to_code(x, lang, 0);
+            let lb = expr_to_code(base, lang, 0);
+            match lang {
+                TargetLang::Rust => format!("({}).log({})", lx, lb),
+                TargetLang::PythonNumpy => format!("(np.log({}) / np.log({}))", lx, lb),
+                TargetLang::PythonSympy => format!("sp.log({}, {})", lx, lb),
+                TargetLang::Cpp => format!("(std::log({}) / std::log({}))", lx, lb),
+                TargetLang::JavaScript => format!("(Math.log({}) / Math.log({}))", lx, lb),
+                TargetLang::Matlab => format!("(log({}) / log({}))", lx, lb),
+                TargetLang::Excel => format!("LOG({}, {})", lx, lb),
+                TargetLang::Wolfram => format!("Log[{}, {}]", lb, lx),
+                _ => format!("log({}, {})", lx, lb),
+            }
+        }
+        ("binomial" | "nCr" | "ncr" | "choose" | "binom", [_, _]) => match lang {
+            TargetLang::PythonSympy => format!("sp.binomial({})", joined),
+            TargetLang::Excel => format!("COMBIN({})", joined),
+            TargetLang::Wolfram => format!("Binomial[{}]", joined),
+            _ => format!("binomial({})", joined),
+        },
+        ("bessel_j" | "besselj" | "J", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("BesselJ[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.besselj({})", joined),
+            _ => format!("bessel_j({})", joined),
+        },
+        ("bessel_y" | "bessely" | "Y", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("BesselY[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.bessely({})", joined),
+            _ => format!("bessel_y({})", joined),
+        },
+        ("bessel_i" | "besseli" | "I", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("BesselI[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.besseli({})", joined),
+            _ => format!("bessel_i({})", joined),
+        },
+        ("bessel_k" | "besselk" | "K", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("BesselK[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.besselk({})", joined),
+            _ => format!("bessel_k({})", joined),
+        },
+        ("beta" | "Beta", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("Beta[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.beta({})", joined),
+            _ => format!("beta({})", joined),
+        },
+        ("polylog" | "Li", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("PolyLog[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.polylog({})", joined),
+            _ => format!("polylog({})", joined),
+        },
+        ("lambertw" | "W", [_, _]) => match lang {
+            TargetLang::Wolfram => format!("ProductLog[{}]", joined),
+            TargetLang::PythonSympy => format!("sp.LambertW({}, {})", rendered[1], rendered[0]),
+            _ => format!("lambertw({})", joined),
+        },
+        _ => match lang {
+            TargetLang::Wolfram => format!("{}[{}]", name, joined),
+            TargetLang::Excel => format!("{}({})", name.to_uppercase(), joined),
+            _ => format!("{}({})", name, joined),
+        },
+    }
+}
+
 fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
     let a = expr_to_code(arg, lang, 0);
     let a_atom = expr_to_code(arg, lang, 4);
     match lang {
         TargetLang::Datenburg => match name {
             "ln" => format!("ln({})", a),
-            "log" => format!("log10({})", a),
-            "arcsin" => format!("asin({})", a),
-            "arccos" => format!("acos({})", a),
-            "arctan" => format!("atan({})", a),
+            "log" | "log10" => format!("log10({})", a),
+            "arcsin" | "asin" => format!("asin({})", a),
+            "arccos" | "acos" => format!("acos({})", a),
+            "arctan" | "atan" => format!("atan({})", a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Rust => match name {
-            "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "sqrt" | "ln" | "exp" | "floor"
-            | "ceil" | "abs" => format!("{}.{}()", a_atom, name),
+            "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+            | "sqrt" | "cbrt" | "ln" | "log2" | "log10" | "exp" | "floor" | "ceil" | "round"
+            | "abs" => format!("{}.{}()", a_atom, name),
             "log" => format!("{}.log10()", a_atom),
-            "arcsin" => format!("{}.asin()", a_atom),
-            "arccos" => format!("{}.acos()", a_atom),
-            "arctan" => format!("{}.atan()", a_atom),
+            "arcsin" | "asin" => format!("{}.asin()", a_atom),
+            "arccos" | "acos" => format!("{}.acos()", a_atom),
+            "arctan" | "atan" => format!("{}.atan()", a_atom),
+            "arsinh" | "arcsinh" => format!("{}.asinh()", a_atom),
+            "arcosh" | "arccosh" => format!("{}.acosh()", a_atom),
+            "artanh" | "arctanh" => format!("{}.atanh()", a_atom),
             "cot" => format!("(1.0_f64 / {}.tan())", a_atom),
             "sec" => format!("(1.0_f64 / {}.cos())", a_atom),
             "csc" => format!("(1.0_f64 / {}.sin())", a_atom),
+            "coth" => format!("(1.0_f64 / {}.tanh())", a_atom),
+            "sech" => format!("(1.0_f64 / {}.cosh())", a_atom),
+            "csch" => format!("(1.0_f64 / {}.sinh())", a_atom),
             _ => format!("{}({})", name, a),
         },
         TargetLang::PythonNumpy => match name {
             "ln" => format!("np.log({})", a),
-            "log" => format!("np.log10({})", a),
+            "log" | "log10" => format!("np.log10({})", a),
+            "log2" => format!("np.log2({})", a),
+            "cbrt" => format!("np.cbrt({})", a),
+            "asinh" | "arsinh" | "arcsinh" => format!("np.arcsinh({})", a),
+            "acosh" | "arcosh" | "arccosh" => format!("np.arccosh({})", a),
+            "atanh" | "artanh" | "arctanh" => format!("np.arctanh({})", a),
             "cot" => format!("(1.0 / np.tan({}))", a),
             "sec" => format!("(1.0 / np.cos({}))", a),
             "csc" => format!("(1.0 / np.sin({}))", a),
+            "coth" => format!("(1.0 / np.tanh({}))", a),
+            "sech" => format!("(1.0 / np.cosh({}))", a),
+            "csch" => format!("(1.0 / np.sinh({}))", a),
             _ if crate::symbols::is_known_function(name) => format!("np.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::PythonSympy => match name {
             "ln" => format!("sp.log({})", a),
-            "log" => format!("sp.log({}, 10)", a),
-            "arcsin" => format!("sp.asin({})", a),
-            "arccos" => format!("sp.acos({})", a),
-            "arctan" => format!("sp.atan({})", a),
+            "log" | "log10" => format!("sp.log({}, 10)", a),
+            "log2" => format!("sp.log({}, 2)", a),
+            "cbrt" => format!("sp.cbrt({})", a),
+            "arcsin" | "asin" => format!("sp.asin({})", a),
+            "arccos" | "acos" => format!("sp.acos({})", a),
+            "arctan" | "atan" => format!("sp.atan({})", a),
+            "asinh" | "arsinh" | "arcsinh" => format!("sp.asinh({})", a),
+            "acosh" | "arcosh" | "arccosh" => format!("sp.acosh({})", a),
+            "atanh" | "artanh" | "arctanh" => format!("sp.atanh({})", a),
+            "double_factorial" | "factorial2" => format!("sp.factorial2({})", a),
+            "gamma" | "Gamma" => format!("sp.gamma({})", a),
+            "zeta" => format!("sp.zeta({})", a),
             _ if crate::symbols::is_known_function(name) => format!("sp.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Cpp => match name {
             "ln" => format!("std::log({})", a),
-            "log" => format!("std::log10({})", a),
-            "arcsin" => format!("std::asin({})", a),
-            "arccos" => format!("std::acos({})", a),
-            "arctan" => format!("std::atan({})", a),
+            "log" | "log10" => format!("std::log10({})", a),
+            "log2" => format!("std::log2({})", a),
+            "cbrt" => format!("std::cbrt({})", a),
+            "arcsin" | "asin" => format!("std::asin({})", a),
+            "arccos" | "acos" => format!("std::acos({})", a),
+            "arctan" | "atan" => format!("std::atan({})", a),
+            "asinh" | "arsinh" | "arcsinh" => format!("std::asinh({})", a),
+            "acosh" | "arcosh" | "arccosh" => format!("std::acosh({})", a),
+            "atanh" | "artanh" | "arctanh" => format!("std::atanh({})", a),
+            "erf" => format!("std::erf({})", a),
+            "erfc" => format!("std::erfc({})", a),
+            "gamma" | "Gamma" => format!("std::tgamma({})", a),
+            "lgamma" | "gamma_ln" => format!("std::lgamma({})", a),
             "cot" => format!("(1.0 / std::tan({}))", a),
             "sec" => format!("(1.0 / std::cos({}))", a),
             "csc" => format!("(1.0 / std::sin({}))", a),
+            "coth" => format!("(1.0 / std::tanh({}))", a),
+            "sech" => format!("(1.0 / std::cosh({}))", a),
+            "csch" => format!("(1.0 / std::sinh({}))", a),
             _ if crate::symbols::is_known_function(name) => format!("std::{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Matlab => match name {
             "ln" => format!("log({})", a),
-            "log" => format!("log10({})", a),
-            "arcsin" => format!("asin({})", a),
-            "arccos" => format!("acos({})", a),
-            "arctan" => format!("atan({})", a),
+            "log" | "log10" => format!("log10({})", a),
+            "log2" => format!("log2({})", a),
+            "cbrt" => format!("nthroot({}, 3)", a),
+            "arcsin" | "asin" => format!("asin({})", a),
+            "arccos" | "acos" => format!("acos({})", a),
+            "arctan" | "atan" => format!("atan({})", a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::JavaScript => match name {
             "ln" => format!("Math.log({})", a),
-            "log" => format!("Math.log10({})", a),
-            "arcsin" => format!("Math.asin({})", a),
-            "arccos" => format!("Math.acos({})", a),
-            "arctan" => format!("Math.atan({})", a),
+            "log" | "log10" => format!("Math.log10({})", a),
+            "log2" => format!("Math.log2({})", a),
+            "cbrt" => format!("Math.cbrt({})", a),
+            "arcsin" | "asin" => format!("Math.asin({})", a),
+            "arccos" | "acos" => format!("Math.acos({})", a),
+            "arctan" | "atan" => format!("Math.atan({})", a),
+            "asinh" | "arsinh" | "arcsinh" => format!("Math.asinh({})", a),
+            "acosh" | "arcosh" | "arccosh" => format!("Math.acosh({})", a),
+            "atanh" | "artanh" | "arctanh" => format!("Math.atanh({})", a),
             "cot" => format!("(1 / Math.tan({}))", a),
             "sec" => format!("(1 / Math.cos({}))", a),
             "csc" => format!("(1 / Math.sin({}))", a),
+            "coth" => format!("(1 / Math.tanh({}))", a),
+            "sech" => format!("(1 / Math.cosh({}))", a),
+            "csch" => format!("(1 / Math.sinh({}))", a),
             _ if crate::symbols::is_known_function(name) => format!("Math.{}({})", name, a),
             _ => format!("{}({})", name, a),
         },
         TargetLang::Excel => match name {
             "ln" => format!("LN({})", a),
-            "log" => format!("LOG10({})", a),
-            "arcsin" => format!("ASIN({})", a),
-            "arccos" => format!("ACOS({})", a),
-            "arctan" => format!("ATAN({})", a),
+            "log" | "log10" => format!("LOG10({})", a),
+            "log2" => format!("LOG({}, 2)", a),
+            "arcsin" | "asin" => format!("ASIN({})", a),
+            "arccos" | "acos" => format!("ACOS({})", a),
+            "arctan" | "atan" => format!("ATAN({})", a),
+            "double_factorial" | "factorial2" => format!("FACTDOUBLE({})", a),
+            "gamma" | "Gamma" => format!("GAMMA({})", a),
             "floor" => format!("FLOOR({}, 1)", a),
             "ceil" => format!("CEILING({}, 1)", a),
             _ => format!("{}({})", name.to_uppercase(), a),
@@ -1088,22 +1275,61 @@ fn call_to_code(name: &str, arg: &Expr, lang: TargetLang) -> String {
                 "cot" => "Cot",
                 "sec" => "Sec",
                 "csc" => "Csc",
-                "arcsin" => "ArcSin",
-                "arccos" => "ArcCos",
-                "arctan" => "ArcTan",
+                "arcsin" | "asin" => "ArcSin",
+                "arccos" | "acos" => "ArcCos",
+                "arctan" | "atan" => "ArcTan",
+                "arccot" | "acot" => "ArcCot",
+                "arcsec" | "asec" => "ArcSec",
+                "arccsc" | "acsc" => "ArcCsc",
                 "sinh" => "Sinh",
                 "cosh" => "Cosh",
                 "tanh" => "Tanh",
+                "coth" => "Coth",
+                "sech" => "Sech",
+                "csch" => "Csch",
+                "asinh" | "arsinh" | "arcsinh" => "ArcSinh",
+                "acosh" | "arcosh" | "arccosh" => "ArcCosh",
+                "atanh" | "artanh" | "arctanh" => "ArcTanh",
+                "acoth" | "arcoth" | "arccoth" => "ArcCoth",
+                "asech" | "arsech" | "arcsech" => "ArcSech",
+                "acsch" | "arcsch" | "arccsch" => "ArcCsch",
                 "sqrt" => "Sqrt",
+                "cbrt" => "CubeRoot",
                 "ln" => "Log",
-                "log" => "Log10",
+                "log" | "log10" => "Log10",
+                "log2" => "Log2",
                 "exp" => "Exp",
                 "floor" => "Floor",
                 "ceil" => "Ceiling",
                 "abs" => "Abs",
+                "gamma" | "Gamma" => "Gamma",
+                "lgamma" | "gamma_ln" => "LogGamma",
+                "digamma" | "psi" => "PolyGamma",
+                "zeta" => "Zeta",
+                "erf" => "Erf",
+                "erfc" => "Erfc",
+                "erfinv" => "InverseErf",
+                "Si" => "SinIntegral",
+                "Ci" => "CosIntegral",
+                "Ei" => "ExpIntegralEi",
+                "li" => "LogIntegral",
+                "E1" | "E_1" => "ExpIntegralE[1, ",
+                "fresnel_s" | "fresnels" | "fresnelS" | "S" => "FresnelS",
+                "fresnel_c" | "fresnelc" | "fresnelC" | "C" => "FresnelC",
+                "lambertw" | "W" | "W_0" => "ProductLog",
+                "airy_ai" | "Ai" => "AiryAi",
+                "airy_bi" | "Bi" => "AiryBi",
+                "elliptic_k" | "ellipk" | "K" => "EllipticK",
+                "elliptic_e" | "ellipe" | "E" => "EllipticE",
+                "double_factorial" | "factorial2" => "Factorial2",
+                "euler_totient" | "totient" | "phi" => "EulerPhi",
                 _ => name,
             };
-            format!("{}[{}]", wf, a)
+            if wf.ends_with(", ") {
+                format!("{}{}]", wf, a)
+            } else {
+                format!("{}[{}]", wf, a)
+            }
         }
         _ => format!("{}({})", name, a),
     }

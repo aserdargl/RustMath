@@ -170,7 +170,7 @@ pub fn prepare_carbonplot_2d(
 pub fn create_carbonplot_scene3d(
     request: &Value,
 ) -> Result<carbonplot_core::scene3d::Scene3D, String> {
-    carbonplot_core::scene3d::Scene3D::new(&request.to_string())
+    carbonplot_core::scene3d::Scene3D::new(&request.to_string()).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

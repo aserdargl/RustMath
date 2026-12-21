@@ -32,9 +32,7 @@ fn exact_value_theorem_is_accepted_when_lean_is_installed() {
 #[ignore = "requires local Lean 4 + Mathlib project; run with `cargo test -p rustmath-lean -- --ignored`"]
 fn verify_theorem_builds_and_checks_in_one_step() {
     let res = verify_theorem(&parse_latex("x + x = 2 x"), "double");
-    if !res.available {
-        assert!(!res.verified);
-    }
+    assert!(res.available && res.verified, "{}",res.raw_output);
 }
 
 #[test]

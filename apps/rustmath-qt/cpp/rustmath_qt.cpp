@@ -1,8 +1,10 @@
 #include "rustmath_ffi.h"
 #include "math_canvas.h"
+#include "worksheet_controls.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -39,6 +41,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
+#include <QToolButton>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -262,11 +266,22 @@ public:
     RustMathEngine* engine;
     bool darkMode = false;
 
-    explicit GraphWidget(RustMathEngine* eng, QWidget* parent = nullptr)
+    explicit GraphWidget(RustMathEngine* eng, QSettings* prefs, QWidget* parent = nullptr)
         : QWidget(parent), engine(eng) {
+        setObjectName("RustMathPlot");
         setMinimumHeight(240);
+        grid_.pitch=60;
+        grid_.load(prefs,"rustMath/plotGrid");
+        setContextMenuPolicy(Qt::ActionsContextMenu);
+        auto* previous=addAction("Önceki eğrileri göster");
+        previous->setCheckable(true);
+        previous->setChecked(true);
+        connect(previous,&QAction::toggled,this,[this](bool on){includePrev_=on; update();});
+        auto* options=new QWidgetAction(this);
+        options->setDefaultWidget(worksheet_controls::gridControls(&grid_,prefs,"rustMath/plotGrid",[this]{update();},true,false));
+        addAction(options);
         setMouseTracking(true);
-        setCursor(Qt::OpenHandCursor);
+        setCursor(Qt::CrossCursor);
         setToolTip("Sürükle: kaydır | Tekerlek: yakınlaştır | Çift tık: sıfırla");
     }
 
@@ -293,8 +308,8 @@ protected:
             return {sx, sy};
         };
 
-        auto niceStep = [](double span) {
-            double raw = span / 8.0;
+        auto niceStep = [this](double span,int pixels) {
+            double raw = span * grid_.pitch / qMax(1,pixels);
             double mag = std::pow(10.0, std::floor(std::log10(std::max(1e-9, raw))));
             double norm = raw / mag;
             if (norm < 1.5) return mag;
@@ -303,11 +318,11 @@ protected:
             return 10.0 * mag;
         };
 
-        const double stepX = niceStep(xMax_ - xMin_);
-        const double stepY = niceStep(yMax_ - yMin_);
+        const double stepX = niceStep(xMax_ - xMin_,r.width());
+        const double stepY = niceStep(yMax_ - yMin_,r.height());
 
         // Grid
-        p.setPen(QPen(darkMode ? QColor(42, 48, 60) : QColor(232, 238, 246), 1.0));
+        p.setPen(QPen(grid_.ink(), 1.0));
         for (double gx = std::ceil(xMin_ / stepX) * stepX; gx <= xMax_; gx += stepX) {
             auto pt = toScreen(gx, 0);
             p.drawLine(QPointF(pt.x(), r.top()), QPointF(pt.x(), r.bottom()));
@@ -364,34 +379,42 @@ protected:
         }
         p.restore();
 
-        // Top-left interactive multi-curve toggle pill & compact legend
-        QFont lf = p.font();
-        lf.setPointSizeF(8.0);
-        p.setFont(lf);
-        QFontMetrics lfm(lf);
-        const QString modeTxt = includePrev_ ? "Çoklu: Açık" : "Çoklu: Tek";
-        modePill_ = QRect(r.left() + 6, r.top() + 6, lfm.horizontalAdvance(modeTxt) + 12, lfm.height() + 6);
-        p.setPen(QPen(QColor(203, 213, 225), 1.0));
-        p.setBrush(includePrev_ ? QColor(239, 246, 255, 235) : QColor(255, 255, 255, 225));
-        p.drawRoundedRect(modePill_, 4, 4);
-        p.setPen(includePrev_ ? QColor(29, 78, 216) : QColor(71, 85, 105));
-        p.drawText(modePill_, Qt::AlignCenter, modeTxt);
-
-        int lx = modePill_.right() + 6;
-        for (int li = 0; li < legendLabels.size() && lx + 70 < r.right() - 120; ++li) {
-            QString shortLbl = legendLabels[li];
-            if (shortLbl.size() > 16) shortLbl = shortLbl.left(15) + "…";
-            const int w = lfm.horizontalAdvance(shortLbl) + 16;
-            QRect box(lx, r.top() + 6, w, lfm.height() + 6);
-            p.setPen(QPen(QColor(226, 232, 240), 1.0));
-            p.setBrush(QColor(255, 255, 255, 225));
-            p.drawRoundedRect(box, 4, 4);
-            p.setBrush(legendColors[li]);
+        // Cache typeset formulas across hover and pan events.
+        if (legendKeys_!=legendLabels) {
+            legendKeys_=legendLabels;
+            legendImages_.clear();
+            for (const auto& source : legendLabels) {
+                auto* formula=rm_create_formula_engine(source.toUtf8().constData());
+                const auto latex=takeRustStr(rm_row_latex(formula,0)).toUtf8();
+                rm_drop_studio_engine(formula);
+                auto image=rm_render_latex_tile(latex.constData(),17.f,280.f,62.f,2.f,0);
+                legendImages_.append(imageToPixmap(image,2.f));
+                rm_free_image(image);
+            }
+        }
+        int lx=r.left()+6, ly=r.top()+6, lineHeight=0;
+        for (int i=0;i<legendImages_.size();++i) {
+            const auto& pix=legendImages_[i];
+            const int w=qMin(r.width()-12,qCeil(pix.deviceIndependentSize().width())+24);
+            const int h=qMax(26,qCeil(pix.deviceIndependentSize().height())+8);
+            if (lx+w>r.right()-5 && lineHeight) {
+                lx=r.left()+6;
+                ly+=lineHeight+4;
+                lineHeight=0;
+            }
+            if (ly+h>r.bottom()) break;
+            QRect box(lx,ly,w,h);
+            p.setPen(QColor("#dce5ef"));
+            p.setBrush(QColor(255,255,255,232));
+            p.drawRoundedRect(box,4,4);
             p.setPen(Qt::NoPen);
-            p.drawEllipse(QPointF(box.left() + 7, box.center().y()), 3.2, 3.2);
-            p.setPen(QColor(30, 41, 59));
-            p.drawText(box.adjusted(12, 0, -2, 0), Qt::AlignVCenter | Qt::AlignLeft, shortLbl);
-            lx = box.right() + 4;
+            p.setBrush(legendColors[i]);
+            p.drawEllipse(QPointF(lx+8,ly+h/2.),3.2,3.2);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            const auto size=pix.deviceIndependentSize().scaled(box.adjusted(16,4,-6,-4).size(),Qt::KeepAspectRatio);
+            p.drawPixmap(QRectF(lx+16,ly+(h-size.height())/2,size.width(),size.height()),pix,pix.rect());
+            lineHeight=qMax(lineHeight,h);
+            lx+=w+4;
         }
 
         // Live coordinate readout
@@ -429,21 +452,17 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* ev) override {
-        if (ev->button() == Qt::LeftButton && modePill_.contains(ev->pos())) {
-            includePrev_ = !includePrev_;
-            update();
-            return;
-        }
         if (ev->button() == Qt::LeftButton) {
             panning_ = true;
             lastPos_ = ev->position();
-            setCursor(Qt::ClosedHandCursor);
+
         }
     }
 
     void mouseMoveEvent(QMouseEvent* ev) override {
         QRect r = rect().adjusted(1, 1, -1, -1);
         if (panning_) {
+            setCursor(Qt::ClosedHandCursor);
             QPointF d = ev->position() - lastPos_;
             lastPos_ = ev->position();
             double dx = d.x() / std::max(1, r.width()) * (xMax_ - xMin_);
@@ -467,7 +486,7 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent*) override {
         panning_ = false;
-        setCursor(Qt::OpenHandCursor);
+        setCursor(Qt::CrossCursor);
     }
 
     void mouseDoubleClickEvent(QMouseEvent*) override {
@@ -486,7 +505,9 @@ private:
     bool hasHover_ = false;
     bool hoverOk_ = false;
     bool includePrev_ = true;
-    QRect modePill_;
+    QStringList legendKeys_;
+    QList<QPixmap> legendImages_;
+    worksheet_controls::Grid grid_;
     double hoverX_ = 0.0, hoverY_ = 0.0;
 };
 
@@ -496,10 +517,17 @@ private:
 class PaperSurface : public QFrame {
 public:
     bool gridMode = false;
+    worksheet_controls::Grid* grid=nullptr;
     bool darkMode = false;
 
     explicit PaperSurface(QWidget* parent = nullptr) : QFrame(parent) {
         setObjectName("PaperSurface");
+    }
+
+    QSize sizeHint() const override {
+        auto size=QFrame::sizeHint();
+        if (grid) size.setWidth(920);
+        return size;
     }
 
 protected:
@@ -507,8 +535,8 @@ protected:
         QFrame::paintEvent(ev);
         if (!gridMode) return;
         QPainter p(this);
-        p.setPen(QPen(darkMode ? QColor(52, 60, 76, 80) : QColor(235, 240, 248), 1.0));
-        const int step = 18;
+        p.setPen(QPen(grid ? grid->ink() : (darkMode ? QColor(52,60,76,80) : QColor(235,240,248)),1.0));
+        const int step=grid ? grid->pitch : 18;
         for (int x = step; x < width(); x += step) {
             p.drawLine(x, 1, x, height() - 1);
         }
@@ -806,11 +834,124 @@ private:
 // ============================================================================
 // Main Datenburg-Style Qt 6 Widgets Window
 // ============================================================================
+class GraphWindow final : public QWidget {
+    GraphWidget* plot_;
+    QSettings* settings_;
+    QToolButton* maximize_;
+    bool restoring_ = true;
+
+    void remember() {
+        if (!restoring_ && !isMinimized())
+            settings_->setValue("rustMath/graphGeometry", saveGeometry());
+    }
+    void toggleSize() { isMaximized() ? showNormal() : showMaximized(); }
+    Qt::Edges edges(QPoint pos) const {
+        Qt::Edges e;
+        if (isMaximized()) return e;
+        if (pos.x() < 4) e |= Qt::LeftEdge;
+        if (pos.x() >= width()-4) e |= Qt::RightEdge;
+        if (pos.y() < 3) e |= Qt::TopEdge;
+        if (pos.y() >= height()-4) e |= Qt::BottomEdge;
+        return e;
+    }
+public:
+    GraphWindow(RustMathEngine* engine, QWidget* owner, QSettings* settings)
+        : QWidget(owner, Qt::Window | Qt::FramelessWindowHint),
+          settings_(settings ? settings : new QSettings("RustMath", "Studio", this)) {
+        setWindowTitle("RustMath — Graph");
+        setObjectName("RustMathGraphWindow");
+        setMouseTracking(true);
+        setMinimumSize(360,280);
+        auto* box = new QVBoxLayout(this);
+        box->setContentsMargins(0,0,0,4);
+        box->setSpacing(0);
+        auto* bar = new QHBoxLayout;
+        bar->setContentsMargins(6,0,0,0);
+        bar->setSpacing(0);
+        box->addLayout(bar);
+        auto* icon = new QLabel;
+        if (windowIcon().isNull()) setWindowIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
+        icon->setPixmap(windowIcon().pixmap(16,16));
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+        bar->addWidget(icon);
+        bar->addSpacing(5);
+        auto* title = new QLabel(windowTitle());
+        title->setStyleSheet("font: 9pt 'Segoe UI';");
+        title->setAttribute(Qt::WA_TransparentForMouseEvents);
+        bar->addWidget(title,1);
+        auto control = [bar](QString glyph, QString tip) {
+            auto* b = new QToolButton;
+            b->setFixedSize(25,25);
+            b->setText(glyph);
+            b->setToolTip(tip);
+            b->setAccessibleName(tip);
+            b->setStyleSheet("QToolButton{border:0;background:transparent;font:10pt 'Segoe MDL2 Assets';}"
+                             "QToolButton:hover,QToolButton:checked{background:#cbdff8;color:#17365d;}");
+            bar->addWidget(b);
+            return b;
+        };
+        auto* pin = control("\uE718","Üstte tut");
+        pin->setCheckable(true);
+        connect(pin,&QToolButton::toggled,this,[this](bool on) {
+            const auto geometry = saveGeometry();
+            restoring_ = true;
+            setWindowFlag(Qt::WindowStaysOnTopHint,on);
+            restoreGeometry(geometry);
+            show();
+            restoring_ = false;
+        });
+        connect(control("\uE921","Küçült"),&QToolButton::clicked,this,&QWidget::showMinimized);
+        maximize_ = control("\uE922","Büyüt");
+        connect(maximize_,&QToolButton::clicked,this,&GraphWindow::toggleSize);
+        connect(control("\uE8BB","Kapat"),&QToolButton::clicked,this,&QWidget::close);
+        plot_ = new GraphWidget(engine,settings_,this);
+        auto* body = new QHBoxLayout;
+        body->setContentsMargins(4,0,4,0);
+        body->addWidget(plot_);
+        box->addLayout(body,1);
+        resize(800,520);
+        restoreGeometry(settings_->value("rustMath/graphGeometry").toByteArray());
+        restoring_ = false;
+    }
+    void refresh(bool dark) { plot_->darkMode = dark; plot_->update(); }
+protected:
+    void moveEvent(QMoveEvent*) override { remember(); }
+    void resizeEvent(QResizeEvent*) override { remember(); }
+    void changeEvent(QEvent* event) override {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::WindowStateChange) {
+            maximize_->setText(isMaximized() ? "\uE923" : "\uE922");
+            maximize_->setToolTip(isMaximized() ? "Geri yükle" : "Büyüt");
+            maximize_->setAccessibleName(maximize_->toolTip());
+            remember();
+        }
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        auto e = edges(event->pos());
+        bool horizontal = e & (Qt::LeftEdge | Qt::RightEdge);
+        bool vertical = e & (Qt::TopEdge | Qt::BottomEdge);
+        if (horizontal && vertical)
+            setCursor(e == (Qt::LeftEdge | Qt::TopEdge) || e == (Qt::RightEdge | Qt::BottomEdge)
+                      ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
+        else setCursor(horizontal ? Qt::SizeHorCursor : vertical ? Qt::SizeVerCursor : Qt::ArrowCursor);
+    }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) return;
+        auto e = edges(event->pos());
+        if (e) windowHandle()->startSystemResize(e);
+        else if (event->pos().y() < 25) windowHandle()->startSystemMove();
+    }
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && event->pos().y() < 25) toggleSize();
+    }
+};
+
 class RustMathMainWindow : public QMainWindow {
 public:
     explicit RustMathMainWindow(RustMathEngine* eng, QWidget* parent = nullptr, QSettings* settings = nullptr)
         : QMainWindow(parent, parent ? Qt::Widget : Qt::Window), engine_(eng), settings_(settings) {
         if (parent) setWindowFlags(Qt::Widget);
+        equationsOnly_=parent && parent->property("mathSheetEquationsOnly").toBool();
         setObjectName("RustMathStudio");
         setWindowTitle("RustMath — Calculus Sheet (Qt 6 Native)");
         if (!parent) {
@@ -887,6 +1028,11 @@ public:
         return true;
     }
 
+    void closeEvent(QCloseEvent* event) override {
+        QMainWindow::closeEvent(event);
+        if (event->isAccepted() && graphWindow_) graphWindow_->close();
+    }
+
     void saveSession() {
         if (!settings_) return;
         const QString session = takeRustStr(rm_studio_session(engine_));
@@ -899,6 +1045,7 @@ public:
 private:
     RustMathEngine* engine_;
     QSettings* settings_;
+    bool equationsOnly_ = false;
     bool workbookOwned_ = false;
 
     void restoreSession() {
@@ -914,9 +1061,11 @@ private:
     bool darkMode_ = false;
     bool dockLeft_ = true;
     bool gridMode_ = false;
-    bool showGraph_ = false;
+    worksheet_controls::Grid paperGrid_;
+    GraphWindow* graphWindow_ = nullptr;
     int paperGap_ = 5;
     float zoom_ = 1.0f;
+    float formulaPoints_ = 18.f;
     int currentCategory_ = 0;
     bool newVarSym_ = false;
     bool caretOn_ = true;
@@ -1347,6 +1496,8 @@ private:
                 background: #EAF2FC;
             }
         )";
+        if (equationsOnly_)
+            qss+=" QToolTip {color:#102A43;background:#FFFFFF;border:1px solid #94A3B8;padding:4px;}";
         setStyleSheet(qss);
     }
 
@@ -1365,6 +1516,27 @@ private:
         b->setGraphicsEffect(sh);
     }
 
+    void signIcon(QPushButton* button, bool cross, QColor color = QColor("#334155")) {
+        if (!equationsOnly_) return;
+        QPixmap glyph(48,48);
+        glyph.fill(Qt::transparent);
+        QPainter painter(&glyph);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(24,24);
+        painter.scale(3,3);
+        if (cross) painter.rotate(45);
+        painter.setPen(QPen(color,1.7,Qt::SolidLine,Qt::RoundCap));
+        painter.drawLine(QPointF(-5,0),QPointF(5,0));
+        painter.drawLine(QPointF(0,-5),QPointF(0,5));
+        painter.end();
+        glyph.setDevicePixelRatio(3);
+        button->setText({});
+        button->setIcon(QIcon(glyph));
+        button->setIconSize(QSize(16,16));
+        button->setAccessibleName(button->toolTip());
+        button->setCursor(Qt::ArrowCursor);
+    }
+
     QPushButton* makeBtn(const QString& text, int w, int h, const QString& tip = {}) {
         auto* b = new QPushButton(text);
         b->setProperty("skipCustomButtonStyle", true);
@@ -1378,6 +1550,7 @@ private:
         return b;
     }
 
+    worksheet_controls::SectionBody* precedingSection_=nullptr;
     QWidget* makeCollapsibleSection(const QString& title, bool startOpen, QWidget* content) {
         auto* wrap = new QWidget();
         wrap->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -1387,11 +1560,27 @@ private:
         lay->setSpacing(4);
 
         auto* toggle = new SectionToggle(title);
+        worksheet_controls::SectionBody* slot=nullptr;
+        if (equationsOnly_) {
+            const QString key="rustMath/sections/"+title;
+            startOpen=settings_->value(key+"/open",startOpen).toBool();
+            const int initial=title=="Available inputs" ? 88 : title=="Paper" ? 250 : 112;
+            slot=new worksheet_controls::SectionBody(content,settings_,key+"/height",1200,initial);
+            if (precedingSection_) precedingSection_->resizeAt(toggle);
+            precedingSection_=slot;
+            content=slot;
+            connect(toggle,&QPushButton::toggled,this,[this,key](bool open){settings_->setValue(key+"/open",open);});
+        }
         lay->addWidget(toggle);
         lay->addWidget(content);
-        content->setVisible(startOpen);
         toggle->setChecked(startOpen);
-        connect(toggle, &QPushButton::toggled, content, &QWidget::setVisible);
+        if (slot) {
+            slot->setExpanded(startOpen);
+            connect(toggle,&QPushButton::toggled,slot,&worksheet_controls::SectionBody::setExpanded);
+        } else {
+            content->setVisible(startOpen);
+            connect(toggle,&QPushButton::toggled,content,&QWidget::setVisible);
+        }
         return wrap;
     }
 
@@ -1477,6 +1666,7 @@ private:
         dockCombo_ = new DatenburgCombo();
         dockCombo_->setObjectName("StudioDock");
         dockCombo_->setFixedSize(DROPDOWN_W, CTRL_H);
+        if (equationsOnly_) dockCombo_->setMinimumWidth(65);
         dockCombo_->addItems({"Left", "Right"});
         dockCombo_->setCurrentIndex(0);
         connect(dockCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), [this](int idx) {
@@ -1511,22 +1701,39 @@ private:
         lay->setContentsMargins(0, 2, 4, 8);
         lay->setSpacing(6);
 
-        auto* eqBtn = makeBtn("Equation", BTN_W, CTRL_H, "Yeni denklem satırı ekle");
-        setBtnProp(eqBtn, "green", true);
-        connect(eqBtn, &QPushButton::clicked, [this]() {
-            rm_add_row_after(engine_, rm_active_row(engine_), "");
-            clearCasBox();
-            rebuildPaperRows();
-        });
-
-        auto* noteBtn = makeBtn("Note", BTN_W, CTRL_H, "Yeni not satırı ekle");
-        connect(noteBtn, &QPushButton::clicked, [this]() {
-            rm_add_note_after(engine_, rm_active_row(engine_), "");
-            clearCasBox();
-            rebuildPaperRows();
-        });
-
-        auto* presetBtn = makeBtn("Preset ▾", BTN_W, CTRL_H, "Hazır formüller");
+        auto menuButton = [this](bool matrix, const QString& tip) {
+            auto* button = makeBtn("", ICON_W, CTRL_H, tip);
+            button->setAccessibleName(tip);
+            QPixmap icon(72,72);
+            icon.setDevicePixelRatio(4);
+            icon.fill(Qt::transparent);
+            QPainter p(&icon);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor("#334155"), 1.5, Qt::SolidLine, Qt::RoundCap));
+            if (matrix) {
+                for (int x : {2,16}) {
+                    const int end = x == 2 ? 4 : 14;
+                    p.drawLine(x,2,x,16);
+                    p.drawLine(x,2,end,2);
+                    p.drawLine(x,16,end,16);
+                }
+                p.setBrush(QColor("#334155"));
+                for (int x : {6,12}) for (int y : {6,12})
+                    p.drawEllipse(QPointF(x,y),1,1);
+            } else {
+                p.setFont(QFont("Cambria Math"));
+                auto font = p.font();
+                font.setPixelSize(15);
+                font.setItalic(true);
+                p.setFont(font);
+                p.drawText(QRect(0,0,18,18), Qt::AlignCenter, "ƒx");
+            }
+            p.end();
+            button->setIcon(QIcon(icon));
+            button->setIconSize(QSize(18,18));
+            return button;
+        };
+        auto* presetBtn = menuButton(false, "Hazır formüller");
         auto* presetMenu = new QMenu(presetBtn);
         struct PresetItem { const char* title; const char* latex; };
         const PresetItem presets[] = {
@@ -1546,7 +1753,7 @@ private:
         }
         presetBtn->setMenu(presetMenu);
 
-        auto* matBtn = makeBtn("Matrix ▾", BTN_W, CTRL_H, "Matris ekle");
+        auto* matBtn = menuButton(true, "Matris ekle");
         auto* matMenu = new QMenu(matBtn);
         for (int r = 2; r <= 4; ++r) {
             matMenu->addAction(QString("%1×%1 Parantezli ( )").arg(r), [this, r]() {
@@ -1565,23 +1772,41 @@ private:
         });
         matBtn->setMenu(matMenu);
 
-        graphToggleBtn_ = makeBtn("Graph", BTN_W, CTRL_H, "Kağıtta 2B grafiği göster/gizle");
-        connect(graphToggleBtn_, &QPushButton::clicked, [this]() {
-            showGraph_ = !showGraph_;
-            graphToggleBtn_->setProperty("accent", showGraph_);
-            graphToggleBtn_->style()->unpolish(graphToggleBtn_);
-            graphToggleBtn_->style()->polish(graphToggleBtn_);
-            rebuildPaperRows();
+        graphToggleBtn_ = makeBtn("Graph", BTN_W, CTRL_H, "Grafiği ayrı pencerede aç");
+        connect(graphToggleBtn_, &QPushButton::clicked, this, [this]() {
+            if (!graphWindow_) graphWindow_ = new GraphWindow(engine_, this, settings_);
+            graphWindow_->refresh(darkMode_);
+            if (graphWindow_->isMinimized())
+                graphWindow_->setWindowState(graphWindow_->windowState() & ~Qt::WindowMinimized);
+            graphWindow_->show();
+            graphWindow_->raise();
+            graphWindow_->activateWindow();
         });
 
         auto* insGrid = new QGridLayout();
         insGrid->setSpacing(4);
         insGrid->setContentsMargins(0, 0, 0, 0);
-        insGrid->addWidget(eqBtn, 0, 0);
-        insGrid->addWidget(noteBtn, 0, 1);
-        insGrid->addWidget(presetBtn, 0, 2);
-        insGrid->addWidget(matBtn, 0, 3);
-        insGrid->addWidget(graphToggleBtn_, 1, 0);
+        int column=0;
+        if (!equationsOnly_) {
+            auto* noteBtn=makeBtn("Note", BTN_W, CTRL_H, "Yeni not satırı ekle");
+            connect(noteBtn,&QPushButton::clicked,[this]() {
+                rm_add_note_after(engine_,rm_active_row(engine_),"");
+                clearCasBox();
+                rebuildPaperRows();
+            });
+            insGrid->addWidget(noteBtn,0,column++);
+        }
+        insGrid->addWidget(presetBtn,0,column++);
+        insGrid->addWidget(matBtn,0,column);
+        if (equationsOnly_) {
+            auto* calculate=makeBtn("Hesapla",BTN_W,CTRL_H,"Sayfadaki denklemleri hesapla (Ctrl+Enter)");
+            calculate->setObjectName("RustMathCalculate");
+            calculate->setAccessibleName("Hesapla");
+            setBtnProp(calculate,"accent",true);
+            connect(calculate,&QPushButton::clicked,this,[this] { refreshAfterEdit(); });
+            insGrid->addWidget(calculate,0,column+1);
+        }
+        insGrid->addWidget(graphToggleBtn_, 0, 3);
         insGrid->setColumnStretch(4, 1);
         lay->addLayout(insGrid);
 
@@ -1596,6 +1821,7 @@ private:
         catRow->setSpacing(4);
         catCombo_ = new DatenburgCombo();
         catCombo_->setFixedSize(DROPDOWN_W, CTRL_H);
+        if (equationsOnly_) catCombo_->setMinimumWidth(65);
         catCombo_->addItems({"Calculus", "Algebra", "Functions", "Matrices", "Symbols"});
         connect(catCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), [this](int idx) {
             currentCategory_ = idx;
@@ -1616,6 +1842,7 @@ private:
                 updateQuickCatButtons();
                 rebuildToolGrid();
             });
+            if (equationsOnly_) qb->setMinimumWidth(21);
             quickCatBtns_.push_back(qb);
             catRow->addWidget(qb);
         }
@@ -1632,9 +1859,14 @@ private:
         toolGridContainer_ = new QWidget();
         toolGridLayout_ = new QGridLayout(toolGridContainer_);
         toolGridLayout_->setSpacing(4);
+        if (equationsOnly_) for (int col=0;col<4;++col) toolGridLayout_->setColumnStretch(col,1);
         toolGridLayout_->setContentsMargins(0, 0, 0, 0);
         gfLay->addWidget(toolGridContainer_);
-        lay->addWidget(gridFrame);
+        if (equationsOnly_) {
+            precedingSection_=new worksheet_controls::SectionBody(gridFrame,settings_,"rustMath/sections/formulas/height",1200,216);
+            lay->addWidget(precedingSection_);
+        }
+        else lay->addWidget(gridFrame);
 
         // --- AVAILABLE INPUTS (Variables: Numeric + Symbolic, strictly aligned!) ---
         auto* varsSecBody = new QWidget();
@@ -1660,9 +1892,33 @@ private:
             if (newVarSym_ && newVarValEdit_->text() == "1") newVarValEdit_->clear();
         });
         newVarValEdit_ = new QLineEdit("1");
-        newVarValEdit_->setFixedSize(85, CTRL_H);
+        newVarValEdit_->setFixedSize(equationsOnly_ ? STEPPER_W : 85, CTRL_H);
         newVarValEdit_->setPlaceholderText("Değer");
-        auto* addVarBtn = makeBtn("+ Ekle", BTN_W, CTRL_H, "Yeni değişken ekle");
+        class AddVariableButton final : public QPushButton {
+            void paintEvent(QPaintEvent* event) override {
+                QPushButton::paintEvent(event);
+                QPainter painter(this);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.translate(QRectF(rect()).center());
+                painter.setPen(QPen(Qt::white, 2.4, Qt::SolidLine, Qt::RoundCap));
+                painter.drawLine(QPointF(-5, 0), QPointF(5, 0));
+                painter.drawLine(QPointF(0, -5), QPointF(0, 5));
+            }
+        };
+        auto* addVarBtn = equationsOnly_ ? new QPushButton() : new AddVariableButton();
+        addVarBtn->setProperty("skipCustomButtonStyle", true);
+        addVarBtn->setFixedSize(ICON_W, CTRL_H);
+        addVarBtn->setToolTip("Yeni değişken ekle");
+        addVarBtn->setAccessibleName(addVarBtn->toolTip());
+        if (equationsOnly_) {
+            addVarBtn->setObjectName("RustMathAddVariable");
+            newVarValEdit_->setObjectName("RustMathVariableValue");
+            newVarValEdit_->setMinimumWidth(70);
+            newVarNameEdit_->setObjectName("RustMathVariableName");
+            signIcon(addVarBtn,false,Qt::white);
+            addVarBtn->setIconSize(QSize(12,12));
+            addVarBtn->setStyleSheet("QPushButton {padding:0;margin:0;}");
+        } else applySubtleEmboss(addVarBtn);
         setBtnProp(addVarBtn, "green", true);
         connect(addVarBtn, &QPushButton::clicked, [this]() {
             QString nm = newVarNameEdit_->text().trimmed();
@@ -1692,47 +1948,6 @@ private:
 
         lay->addWidget(makeCollapsibleSection("Available inputs", true, varsSecBody));
 
-        // --- SELECTED ROW (4 standard 65×25 buttons) ---
-        auto* selRowBody = new QWidget();
-        auto* selRowLay = new QHBoxLayout(selRowBody);
-        selRowLay->setContentsMargins(0, 2, 0, 2);
-        selRowLay->setSpacing(4);
-
-        auto* upBtn = makeBtn("↑ Up", BTN_W, CTRL_H);
-        connect(upBtn, &QPushButton::clicked, [this]() {
-            int r = rm_active_row(engine_);
-            if (r > 0) {
-                rm_swap_rows(engine_, r, r - 1);
-                rebuildPaperRows();
-            }
-        });
-        auto* dnBtn = makeBtn("↓ Down", BTN_W, CTRL_H);
-        connect(dnBtn, &QPushButton::clicked, [this]() {
-            int r = rm_active_row(engine_);
-            if (r + 1 < rm_row_count(engine_)) {
-                rm_swap_rows(engine_, r, r + 1);
-                rebuildPaperRows();
-            }
-        });
-        auto* cpBtn = makeBtn("Copy", BTN_W, CTRL_H);
-        connect(cpBtn, &QPushButton::clicked, [this]() {
-            rm_duplicate_row(engine_, rm_active_row(engine_));
-            rebuildPaperRows();
-        });
-        auto* delBtn = makeBtn("Delete", BTN_W, CTRL_H);
-        setBtnProp(delBtn, "danger", true);
-        connect(delBtn, &QPushButton::clicked, [this]() {
-            rm_delete_row(engine_, rm_active_row(engine_));
-            clearCasBox();
-            rebuildPaperRows();
-        });
-        selRowLay->addWidget(upBtn);
-        selRowLay->addWidget(dnBtn);
-        selRowLay->addWidget(cpBtn);
-        selRowLay->addWidget(delBtn);
-        selRowLay->addStretch(1);
-        lay->addWidget(makeCollapsibleSection("Selected row", true, selRowBody));
-
         // --- PAPER (strict 2-col QGridLayout: Gap, Mode, Zoom) ---
         auto* paperSecBody = new QWidget();
         auto* pGrid = new QGridLayout(paperSecBody);
@@ -1757,10 +1972,24 @@ private:
         auto* modeCombo = new DatenburgCombo();
         modeCombo->setFixedSize(DROPDOWN_W, CTRL_H);
         modeCombo->addItems({"Plain", "Grid"});
+        if (equationsOnly_) {
+            paperGrid_.pitch=18;
+            paperGrid_.load(settings_,"rustMath/grid");
+            gridMode_=settings_->value("rustMath/grid/enabled",false).toBool();
+            modeCombo->setCurrentIndex(gridMode_ ? 1 : 0);
+            auto* controls=worksheet_controls::gridControls(&paperGrid_,settings_,"rustMath/grid",
+                [this]{ if (paperSurface_) updateGridRows(); });
+            pGrid->addWidget(controls,4,0,1,3);
+            controls->setVisible(gridMode_);
+            connect(modeCombo,&QComboBox::currentIndexChanged,controls,[this,controls](int index){
+                settings_->setValue("rustMath/grid/enabled",index==1);
+                controls->setVisible(index==1);
+            });
+        }
         connect(modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), [this](int idx) {
             gridMode_ = (idx == 1);
             paperSurface_->gridMode = gridMode_;
-            paperSurface_->update();
+            updateGridRows();
         });
 
         auto* zoomLbl = new QLabel("Zoom");
@@ -1778,6 +2007,21 @@ private:
         pGrid->addWidget(modeCombo, 1, 1);
         pGrid->addWidget(zoomLbl, 2, 0);
         pGrid->addWidget(zoomStepper, 2, 1);
+        if (equationsOnly_) {
+            const QString key="rustMath/formulaPoints";
+            formulaPoints_=qBound(6,settings_->value(key,18).toInt(),72);
+            auto* points=new DatenburgStepper(STEPPER_W,formulaPoints_,1,0,6,72," pt");
+            points->setAccessibleName("RustMath denklem puntosu");
+            points->setToolTip(points->accessibleName());
+            points->findChild<QLineEdit*>()->setAccessibleName(points->accessibleName());
+            points->onChanged=[this,key](double size) {
+                formulaPoints_=float(size);
+                settings_->setValue(key,qRound(size));
+                rebuildPaperRows();
+            };
+            pGrid->addWidget(new QLabel("Punto"),3,0);
+            pGrid->addWidget(points,3,1);
+        }
         pGrid->setColumnStretch(2, 1);
         lay->addWidget(makeCollapsibleSection("Paper", true, paperSecBody));
 
@@ -1977,9 +2221,13 @@ private:
         desk->setObjectName("DeskContainer");
         auto* deskLay = new QVBoxLayout(desk);
         deskLay->setContentsMargins(18, 14, 18, 18);
-        deskLay->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        if (!equationsOnly_) deskLay->setAlignment(Qt::AlignTop | Qt::AlignLeft);
 
         paperSurface_ = new PaperSurface();
+        if (equationsOnly_) {
+            paperSurface_->grid=&paperGrid_;
+            paperSurface_->gridMode=gridMode_;
+        }
         paperSurface_->setMinimumWidth(520);
         paperSurface_->setMaximumWidth(920);
         paperSurface_->setMinimumHeight(680);
@@ -1990,7 +2238,7 @@ private:
         paperRowsLayout_->setSpacing(0);
         paperRowsLayout_->setAlignment(Qt::AlignTop);
 
-        deskLay->addWidget(paperSurface_);
+        deskLay->addWidget(paperSurface_,0,equationsOnly_ ? Qt::Alignment(Qt::AlignHCenter) : Qt::Alignment());
         scroll->setWidget(desk);
         return scroll;
     }
@@ -2113,7 +2361,7 @@ private:
     }
 
     void syncLeanPanel() {
-        if (!leanPanel_) return;
+        if (!leanPanel_ || equationsOnly_) return;
         bool isLeanSheet = rm_sheet_is_lean(engine_, rm_active_sheet(engine_)) != 0;
         bool wasVisible = leanPanel_->isVisible();
         leanPanel_->setVisible(isLeanSheet);
@@ -2237,7 +2485,7 @@ private:
                 }
             });
             bool isLean = rm_sheet_is_lean(engine_, idx) != 0;
-            menu.addAction(isLean ? "Standart Calculus Moduna Geç" : "Lean 4 Moduna Geç", [this, idx, isLean]() {
+            if (!equationsOnly_) menu.addAction(isLean ? "Standart Calculus Moduna Geç" : "Lean 4 Moduna Geç", [this, idx, isLean]() {
                 rm_set_sheet_lean(engine_, idx, isLean ? 0 : 1);
                 rm_set_active_sheet(engine_, idx);
                 rebuildTabs();
@@ -2263,6 +2511,7 @@ private:
         plusBtn->setProperty("skipCustomButtonStyle", true);
         plusBtn->setFixedSize(22, 22);
         plusBtn->setToolTip("Yeni sayfa ekle");
+        signIcon(plusBtn,false);
         connect(plusBtn, &QPushButton::clicked, [this]() {
             rm_add_sheet(engine_, 0);
             clearCasBox();
@@ -2280,6 +2529,7 @@ private:
             rebuildVariables();
             rebuildPaperRows();
         });
+        plusLeanBtn->setHidden(equationsOnly_);
         lay->addWidget(plusLeanBtn);
 
         lay->addStretch(1);
@@ -2357,7 +2607,7 @@ private:
             auto* tile = new QPushButton();
             tile->setProperty("skipCustomButtonStyle", true);
             tile->setFixedHeight(TILE_H);
-            tile->setMinimumWidth(56);
+            tile->setMinimumWidth(equationsOnly_ ? 40 : 56);
             tile->setToolTip(QString::fromUtf8(spec->tip));
             applySubtleEmboss(tile);
 
@@ -2397,7 +2647,8 @@ private:
             auto* nameLbl = new QLabel(name);
             nameLbl->setStyleSheet(isSym ? "font-family: 'Cambria Math'; font-size: 11pt; color: #2563EB;"
                                          : "font-family: 'Cambria Math'; font-size: 11pt; color: #102A43;");
-            nameLbl->setMinimumWidth(26);
+            nameLbl->setFixedWidth(newVarNameEdit_->width());
+            nameLbl->setToolTip(name);
 
             auto* modeBtn = makeBtn(isSym ? "Sym" : "Num", 40, CTRL_H, "Sayısal / Sembolik değiştir");
             setBtnProp(modeBtn, "accent", isSym);
@@ -2454,6 +2705,9 @@ private:
 
             bool canRemove = (name != "x");
             auto* delBtn = makeBtn("×", ICON_W, CTRL_H, canRemove ? "Değişkeni sil" : "x silinemez");
+            const QString iconStyle = "QPushButton { font-size: 15px; font-weight: 600; padding: 0; }";
+            delBtn->setStyleSheet(iconStyle);
+            signIcon(delBtn,true);
             delBtn->setEnabled(canRemove);
             connect(delBtn, &QPushButton::clicked, [this, name]() {
                 QByteArray kb = name.toUtf8();
@@ -2463,25 +2717,27 @@ private:
             });
 
             auto* insBtn = makeBtn("+", ICON_W, CTRL_H, "Denkleme ekle");
+            insBtn->setStyleSheet(iconStyle);
+            signIcon(insBtn,false);
             connect(insBtn, &QPushButton::clicked, [this, name]() {
                 QByteArray kb = name.toUtf8();
                 rm_insert_var_name(engine_, kb.constData());
                 refreshAfterEdit();
             });
 
-            // Strict 5-column grid: Name | stretch | Num/Sym | Stepper(90) | ×(25) | +(25)
+            // Keep the mode column aligned with the input row above.
             varsGridLayout_->addWidget(nameLbl, gridRow, 0);
-            varsGridLayout_->addWidget(modeBtn, gridRow, 2);
-            varsGridLayout_->addWidget(valWidget, gridRow, 3);
-            varsGridLayout_->addWidget(delBtn, gridRow, 4);
-            varsGridLayout_->addWidget(insBtn, gridRow, 5);
+            varsGridLayout_->addWidget(modeBtn, gridRow, 1);
+            varsGridLayout_->addWidget(valWidget, gridRow, 2);
+            varsGridLayout_->addWidget(delBtn, gridRow, 3);
+            varsGridLayout_->addWidget(insBtn, gridRow, 4);
             ++gridRow;
             if (numSlider) {
-                varsGridLayout_->addWidget(numSlider, gridRow, 0, 1, 6);
+                varsGridLayout_->addWidget(numSlider, gridRow, 0, 1, 5);
                 ++gridRow;
             }
         }
-        varsGridLayout_->setColumnStretch(1, 1);
+        varsGridLayout_->setColumnStretch(5, 1);
     }
 
     void refreshExportPreview() {
@@ -2505,6 +2761,12 @@ private:
         syncLeanPanel();
     }
 
+    void updateGridRows() {
+        paperSurface_->update();
+        for (auto* field : paperSurface_->findChildren<QWidget*>("RustMathGridFormula"))
+            static_cast<MathCanvasWidget*>(field)->setPaperGrid(gridMode_ ? paperGrid_.pitch : 0,paperGrid_.gap);
+    }
+
     void rebuildPaperRows(bool focusActive = true) {
         activeCanvas_ = nullptr;
         while (QLayoutItem* item = paperRowsLayout_->takeAt(0)) {
@@ -2525,7 +2787,8 @@ private:
             const auto deps = QJsonDocument::fromJson(takeRustStr(rm_row_dependencies(engine_, active)).toUtf8()).array();
             for (const auto& d : deps) depRows.insert(d.toInt(-1));
         }
-        float fontPx = std::clamp(rustmath_ui::FormulaFontPx * zoom_, 15.0f, 44.0f);
+        float fontPx = equationsOnly_ ? formulaPoints_ * (96.f/72.f) * zoom_
+                                     : std::clamp(rustmath_ui::FormulaFontPx * zoom_, 15.0f, 44.0f);
 
         syncUndoRedoButtons();
 
@@ -2533,11 +2796,13 @@ private:
             bool isAct = (idx == active);
             bool isDep = !isAct && depRows.contains(idx);
             bool isNote = rm_row_is_note(engine_, idx) != 0;
+            if (equationsOnly_ && isNote) continue;
 
             auto* rowBox = new QFrame();
             rowBox->setObjectName("EqRowBox");
+            if (equationsOnly_) rowBox->setCursor(Qt::IBeamCursor);
             rowBox->setStyleSheet(isAct
-                ? "QFrame#EqRowBox { background: #EEF4FF; border-left: 3px solid #2563EB; border-bottom: 1px solid #E5E7EB; }"
+                ? "QFrame#EqRowBox { background: rgba(219,232,255,145); border-left: 3px solid #2563EB; border-bottom: 1px solid #E5E7EB; }"
                 : (isDep
                     ? "QFrame#EqRowBox { background: #FFFBEB; border-left: 3px solid #D97706; border-bottom: 1px solid #E5E7EB; }"
                     : "QFrame#EqRowBox { background: transparent; border-left: 3px solid transparent; border-bottom: 1px solid #E5E7EB; }"));
@@ -2549,6 +2814,7 @@ private:
             // 3-tier left gutter right next to blue bar: Top `+` (insert variable/constant), Middle number (drag), Bottom `×`
             auto* gutter = new QWidget();
             gutter->setFixedWidth(24);
+            if (equationsOnly_) gutter->setCursor(Qt::ArrowCursor);
             gutter->setMinimumHeight(68);
             gutter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
             gutter->setStyleSheet("background: transparent; border: none;");
@@ -2563,6 +2829,7 @@ private:
                 addBtn->setProperty("skipCustomButtonStyle", true);
                 addBtn->setFixedSize(18, 18);
                 addBtn->setToolTip("Tanımlı değişken veya sabit ekle");
+                signIcon(addBtn,false);
                 connect(addBtn, &QPushButton::clicked, [this, addBtn, idx]() {
                     QMenu menu(this);
                     QAction* hdrVars = menu.addAction("Tanımlı Değişkenler");
@@ -2624,6 +2891,12 @@ private:
                 numHandle->setStyleSheet("QLabel { color: #B45309; background: #FEF3C7; border-radius: 3px; font-size: 12px; }");
                 numHandle->setToolTip("Seçili satır bu satırdaki tanıma bağlıdır (sürükleyerek taşıyabilirsiniz)");
             }
+            numHandle->setContextMenuPolicy(Qt::ActionsContextMenu);
+            numHandle->addAction("Satırı çoğalt", this, [this, idx]() {
+                rm_duplicate_row(engine_, idx);
+                clearCasBox();
+                rebuildPaperRows();
+            });
             numHandle->onActivate = [this](int r) {
                 rm_set_active_row(engine_, r);
                 clearCasBox();
@@ -2642,6 +2915,7 @@ private:
             delBtn->setProperty("skipCustomButtonStyle", true);
             delBtn->setFixedSize(18, 18);
             delBtn->setToolTip("Satırı sil");
+            signIcon(delBtn,true,QColor("#B54545"));
             connect(delBtn, &QPushButton::clicked, [this, idx]() {
                 rm_delete_row(engine_, idx);
                 clearCasBox();
@@ -2670,6 +2944,10 @@ private:
                 rowLay->addWidget(noteEdit, 1);
             } else {
                 auto* canvas = new MathCanvasWidget(engine_, idx, fontPx, isAct, darkMode_);
+                if (equationsOnly_) {
+                    canvas->setObjectName("RustMathGridFormula");
+                    canvas->setPaperGrid(gridMode_ ? paperGrid_.pitch : 0,paperGrid_.gap);
+                }
                 canvas->onActivate = [this](int r) {
                     if (rm_active_row(engine_) != r) {
                         rm_set_active_row(engine_, r);
@@ -2750,6 +3028,7 @@ private:
                                             : entry["value"].toString();
                 if (!badge.isEmpty()) {
                     auto* resLbl = new QLabel(badge);
+                    resLbl->setObjectName("RustMathRowResult");
                     if (entry["approximate"].isString()) resLbl->setToolTip("≈ " + entry["approximate"].toString());
                     QString col = (isSymRes == 2) ? "#DC2626" : (isSymRes == 1 ? "#4F46E5" : "#2563EB");
                     int resPx = std::max(14, qRound(fontPx));
@@ -2759,6 +3038,22 @@ private:
                                 "background: transparent; border: none; }")
                             .arg(resPx)
                             .arg(col));
+                    resLbl->setTextFormat(Qt::PlainText);
+                    resLbl->setAccessibleName(badge);
+                    const auto latex = entry["latex"].toString().toUtf8();
+                    if (!isLeanSheet && !latex.isEmpty()) {
+                        const float scale = std::clamp(float(devicePixelRatioF()) * 2.f, 2.f, 4.f);
+                        auto img = rm_render_latex_tile(latex.constData(), fontPx, 360.f, 160.f, scale, darkMode_);
+                        auto pm = imageToPixmap(img, scale);
+                        rm_free_image(img);
+                        if (!pm.isNull()) {
+                            QPainter tint(&pm);
+                            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                            tint.fillRect(pm.rect(), QColor(col));
+                            tint.end();
+                            resLbl->setPixmap(pm);
+                        }
+                    }
                     rowLay->addWidget(resLbl, 0, Qt::AlignRight | Qt::AlignVCenter);
                 }
             }
@@ -2800,6 +3095,8 @@ private:
                     }
                 }
                 auto* closeBtn = makeBtn("×", ICON_W, CTRL_H);
+                if (equationsOnly_) closeBtn->setToolTip("Kapat");
+                signIcon(closeBtn,true);
                 connect(closeBtn, &QPushButton::clicked, [this]() {
                     clearCasBox();
                     rebuildPaperRows();
@@ -2846,7 +3143,11 @@ private:
         addStrip->setObjectName("AddRowStrip");
         addStrip->setProperty("skipCustomButtonStyle", true);
         addStrip->setFixedSize(150, 24);
-        addStrip->setCursor(Qt::PointingHandCursor);
+        if (equationsOnly_) {
+            addStrip->setToolTip("Yeni satır ekle");
+            signIcon(addStrip,false,QColor("#64748B"));
+            addStrip->setText("Yeni satır ekle");
+        } else addStrip->setCursor(Qt::PointingHandCursor);
         connect(addStrip, &QPushButton::clicked, [this]() {
             rm_add_row_after(engine_, -1, "");
             clearCasBox();
@@ -2854,13 +3155,7 @@ private:
         });
         paperRowsLayout_->addWidget(addStrip, 0, Qt::AlignLeft);
 
-        // Optional embedded 2D Graph
-        if (showGraph_) {
-            paperRowsLayout_->addSpacing(12);
-            auto* gw = new GraphWidget(engine_);
-            gw->darkMode = darkMode_;
-            paperRowsLayout_->addWidget(gw);
-        }
+        if (graphWindow_) graphWindow_->refresh(darkMode_);
 
         paperRowsLayout_->addStretch(1);
 

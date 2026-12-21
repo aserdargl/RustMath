@@ -11,6 +11,7 @@ use crate::cas::Expr;
 use crate::rational::Rational;
 
 const BASE: u64 = 1_000_000_000;
+pub(crate) const POWER_DIGITS: usize = 20_000;
 
 /// Arbitrary-precision signed integer stored in little-endian base-10^9 limbs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,6 +23,12 @@ pub struct BigInt {
 }
 
 impl BigInt {
+    pub(crate) fn decimal_digits(&self) -> usize {
+        self.limbs.last().map_or(1, |high| {
+            9 * (self.limbs.len() - 1) + high.ilog10() as usize + 1
+        })
+    }
+
     pub fn zero() -> Self {
         Self {
             neg: false,
@@ -106,6 +113,148 @@ impl BigInt {
         } else {
             None
         }
+    }
+
+    pub fn to_u64(&self) -> Option<u64> {
+        if self.is_negative() {
+            return None;
+        }
+        let mut acc: u64 = 0;
+        for &limb in self.limbs.iter().rev() {
+            acc = acc.checked_mul(BASE)?.checked_add(limb as u64)?;
+        }
+        Some(acc)
+    }
+
+    pub fn to_u128(&self) -> Option<u128> {
+        if self.is_negative() {
+            return None;
+        }
+        let mut acc: u128 = 0;
+        for &limb in self.limbs.iter().rev() {
+            acc = acc.checked_mul(BASE as u128)?.checked_add(limb as u128)?;
+        }
+        Some(acc)
+    }
+
+    pub fn is_even(&self) -> bool {
+        self.limbs.first().copied().unwrap_or(0) % 2 == 0
+    }
+
+    /// Fast remainder `|self| % d` for a positive `u64` divisor.
+    pub fn abs_rem_u64(&self, d: u64) -> u64 {
+        debug_assert!(d > 0);
+        let mut rem: u128 = 0;
+        let d128 = d as u128;
+        let base128 = BASE as u128;
+        for &limb in self.limbs.iter().rev() {
+            rem = (rem * base128 + limb as u128) % d128;
+        }
+        rem as u64
+    }
+
+    /// Fast division by a positive `u32`, returning `(quotient, non-negative magnitude remainder)`.
+    pub fn div_rem_u32(&self, d: u32) -> Option<(Self, u32)> {
+        if d == 0 {
+            return None;
+        }
+        let (q_limbs, r) = Self::div_rem_abs_u32(&self.limbs, d);
+        let mut q = Self {
+            neg: !q_limbs.is_empty() && self.neg,
+            limbs: q_limbs,
+        };
+        q.normalize();
+        Some((q, r))
+    }
+
+    /// Euclidean remainder in `[0, |m|)` for non-zero `m`.
+    pub fn rem_euclid(&self, m: &Self) -> Option<Self> {
+        let (_, r) = self.div_rem(m)?;
+        if r.is_negative() {
+            Some(r + m.abs())
+        } else {
+            Some(r)
+        }
+    }
+
+    pub fn lcm(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        let a = self.abs();
+        let b = other.abs();
+        let g = a.gcd(&b);
+        (a / g) * b
+    }
+
+    /// Extended Euclidean algorithm returning `(g, x, y)` such that `a * x + b * y = g = gcd(|a|, |b|) >= 0`.
+    pub fn extended_gcd(a: &Self, b: &Self) -> (Self, Self, Self) {
+        let mut old_r = a.abs();
+        let mut r = b.abs();
+        let mut old_s = Self::one();
+        let mut s = Self::zero();
+        let mut old_t = Self::zero();
+        let mut t = Self::one();
+        while !r.is_zero() {
+            let (q, rem) = old_r.div_rem(&r).unwrap();
+            old_r = r;
+            r = rem;
+            let new_s = old_s - q.clone() * s.clone();
+            old_s = s;
+            s = new_s;
+            let new_t = old_t - q * t.clone();
+            old_t = t;
+            t = new_t;
+        }
+        if a.is_negative() {
+            old_s = -old_s;
+        }
+        if b.is_negative() {
+            old_t = -old_t;
+        }
+        (old_r, old_s, old_t)
+    }
+
+    /// Modular multiplicative inverse `self^(-1) mod m` in `[0, m)` for `m > 0`,
+    /// returning `None` if `m <= 0` or `gcd(self, m) != 1`.
+    pub fn mod_inverse(&self, m: &Self) -> Option<Self> {
+        if !m.is_positive() {
+            return None;
+        }
+        if *m == Self::one() {
+            return Some(Self::zero());
+        }
+        let a = self.rem_euclid(m)?;
+        let (g, x, _) = Self::extended_gcd(&a, m);
+        if g != Self::one() {
+            None
+        } else {
+            x.rem_euclid(m)
+        }
+    }
+
+    /// Modular exponentiation `self^exp mod m` for `exp >= 0` and `m > 0`.
+    pub fn mod_pow(&self, exp: &Self, m: &Self) -> Option<Self> {
+        if !m.is_positive() || exp.is_negative() {
+            return None;
+        }
+        if *m == Self::one() {
+            return Some(Self::zero());
+        }
+        let mut base = self.rem_euclid(m)?;
+        let mut e = exp.clone();
+        let mut result = Self::one();
+        while !e.is_zero() {
+            let (q, rem) = e.div_rem_u32(2).unwrap();
+            if rem == 1 {
+                result = (result * base.clone()).div_rem(m).unwrap().1;
+            }
+            e = q;
+            if !e.is_zero() {
+                base = (base.clone() * base).div_rem(m).unwrap().1;
+            }
+        }
+        Some(result)
     }
 
     pub fn to_f64(&self) -> f64 {
@@ -356,6 +505,11 @@ impl BigInt {
         (q, rem)
     }
 
+    /// Truncating division, returning None for a zero divisor.
+    pub fn checked_div(&self, rhs: &Self) -> Option<Self> {
+        self.div_rem(rhs).map(|(q, _)| q)
+    }
+
     pub fn div_rem(&self, rhs: &Self) -> Option<(Self, Self)> {
         if rhs.is_zero() {
             return None;
@@ -602,6 +756,65 @@ impl BigRational {
         self.num.to_f64() / self.den.to_f64()
     }
 
+    pub fn abs(&self) -> Self {
+        Self {
+            num: self.num.abs(),
+            den: self.den.clone(),
+        }
+    }
+
+    pub fn signum(&self) -> i64 {
+        if self.num.is_positive() {
+            1
+        } else if self.num.is_negative() {
+            -1
+        } else {
+            0
+        }
+    }
+
+    /// Greatest integer `<= self`.
+    pub fn floor(&self) -> BigInt {
+        big_rational_floor(self)
+    }
+
+    /// Least integer `>= self`.
+    pub fn ceil(&self) -> BigInt {
+        big_rational_ceil(self)
+    }
+
+    /// Nearest integer using **round-half-away-from-zero** (`0.5 -> 1`, `-0.5 -> -1`,
+    /// `2.5 -> 3`, `-2.5 -> -3`), matching `Rational::round_half_away` and `f64::round`.
+    pub fn round_half_away(&self) -> BigInt {
+        if self.is_integer() {
+            return self.num.clone();
+        }
+        let abs_num = self.num.abs();
+        let (q, rem) = abs_num.div_rem(&self.den).expect("BigRational denominator is non-zero");
+        let rounded = if rem * BigInt::from_i64(2) >= self.den {
+            q + BigInt::one()
+        } else {
+            q
+        };
+        if self.num.is_negative() {
+            -rounded
+        } else {
+            rounded
+        }
+    }
+
+    // Bound expression evaluation without restricting direct arithmetic library calls.
+    fn eval_power(&self, exp: i32) -> Option<Self> {
+        for part in [&self.num, &self.den] {
+            if !matches!(part.limbs.as_slice(), [] | [1])
+                && part.decimal_digits().saturating_mul(exp.unsigned_abs() as usize) > POWER_DIGITS
+            {
+                return None;
+            }
+        }
+        self.pow_i32(exp)
+    }
+
     pub fn pow_i32(&self, exp: i32) -> Option<Self> {
         if exp == 0 {
             return Some(Self::from_int(BigInt::one()));
@@ -696,7 +909,15 @@ impl Div for BigRational {
 }
 
 /// Evaluate an `Expr` using arbitrary-precision `BigRational` arithmetic without overflow.
-/// Returns `None` for irrational functions (`sin`, `cos`, `pi`, `e`, non-square `sqrt`, etc.).
+///
+/// Supports arithmetic, integer powers (including negative exponents), `Factorial`,
+/// `double_factorial`, `subfactorial`, `Sum`, `Prod` (finite integer bounds), `binomial`, `nPr`,
+/// `gcd`, `lcm`, `floor`, `ceil`, `round` (half-away-from-zero: `±0.5 -> ±1`), `mod`/`%`,
+/// `div`/`//`, `abs`, `sign`, `min`, `max`, exact `sqrt`/`cbrt`, exact trig at special `π`
+/// multiples, and BigInt number theory (`is_prime`, `next_prime`, `euler_totient`, `mod_pow`,
+/// `mod_inverse`).
+/// Returns `None` if the result is inexact or exceeds the evaluation budget
+/// (100,000 exponent magnitude and 20,000 estimated digits per numerator or denominator).
 pub fn eval_exact_big_rational(
     expr: &Expr,
     vars: &std::collections::HashMap<String, BigRational>,
@@ -710,10 +931,7 @@ pub fn eval_exact_big_rational(
         Expr::Sub(a, b) => Some(eval_exact_big_rational(a, vars)? - eval_exact_big_rational(b, vars)?),
         Expr::Mul(a, b) => Some(eval_exact_big_rational(a, vars)? * eval_exact_big_rational(b, vars)?),
         Expr::Div(a, b) => eval_exact_big_rational(a, vars)? / eval_exact_big_rational(b, vars)?,
-        Expr::Abs(a) => {
-            let v = eval_exact_big_rational(a, vars)?;
-            Some(if v.num.is_negative() { -v } else { v })
-        }
+        Expr::Abs(a) => Some(eval_exact_big_rational(a, vars)?.abs()),
         Expr::Factorial(a) => {
             let v = eval_exact_big_rational(a, vars)?;
             if !v.is_integer() || v.num.is_negative() {
@@ -725,33 +943,426 @@ pub fn eval_exact_big_rational(
             }
             Some(BigRational::from_int(BigInt::factorial(n as u32)))
         }
-        Expr::Pow(base, exp) => {
-            let b = eval_exact_big_rational(base, vars)?;
-            let e = eval_exact_big_rational(exp, vars)?;
-            if e.is_integer() {
-                let k = e.num.to_i128()?;
-                if k.unsigned_abs() <= 100_000 {
-                    return b.pow_i32(k as i32);
+        Expr::Integral { .. } => {
+            // Iterated integrals of polynomials with polynomial bounds are exact.
+            let p = crate::calculus::polynomial_definite(expr)?;
+            let mut acc = BigRational::from_int(BigInt::zero());
+            for (mono, c) in &p.terms {
+                let mut term = BigRational::from_rational(*c);
+                for (v, k) in mono {
+                    term = term * vars.get(v)?.pow_i32(i32::try_from(*k).ok()?)?;
                 }
+                acc = acc + term;
             }
-            None
+            Some(acc)
         }
-        Expr::Call(name, arg) if name == "sqrt" => {
-            let v = eval_exact_big_rational(arg, vars)?;
-            if v.num.is_negative() {
+        Expr::Sum {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            let sv = eval_exact_big_rational(start, vars)?;
+            let ev = eval_exact_big_rational(end, vars)?;
+            if !sv.is_integer() || !ev.is_integer() {
                 return None;
             }
-            let n_sqrt = int_sqrt_exact(&v.num)?;
-            let d_sqrt = int_sqrt_exact(&v.den)?;
-            BigRational::new(n_sqrt, d_sqrt)
+            let s = sv.num.to_i128()?;
+            let e = ev.num.to_i128()?;
+            if s > e {
+                return Some(BigRational::from_int(BigInt::zero()));
+            }
+            if e.checked_sub(s)? > 10_000 {
+                return None;
+            }
+            let mut local = vars.clone();
+            let mut acc = BigRational::from_int(BigInt::zero());
+            for k in s..=e {
+                local.insert(var.clone(), BigRational::from_int(BigInt::from_i128(k)));
+                acc = acc + eval_exact_big_rational(body, &local)?;
+                if acc.num.decimal_digits() > 50_000 || acc.den.decimal_digits() > 50_000 {
+                    return None;
+                }
+            }
+            Some(acc)
         }
+        Expr::Prod {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            let sv = eval_exact_big_rational(start, vars)?;
+            let ev = eval_exact_big_rational(end, vars)?;
+            if !sv.is_integer() || !ev.is_integer() {
+                return None;
+            }
+            let s = sv.num.to_i128()?;
+            let e = ev.num.to_i128()?;
+            if s > e {
+                return Some(BigRational::from_int(BigInt::one()));
+            }
+            if e.checked_sub(s)? > 10_000 {
+                return None;
+            }
+            let mut local = vars.clone();
+            let mut acc = BigRational::from_int(BigInt::one());
+            for k in s..=e {
+                local.insert(var.clone(), BigRational::from_int(BigInt::from_i128(k)));
+                acc = acc * eval_exact_big_rational(body, &local)?;
+                if acc.num.decimal_digits() > 50_000 || acc.den.decimal_digits() > 50_000 {
+                    return None;
+                }
+            }
+            Some(acc)
+        }
+        Expr::Pow(base, exp) => {
+            let e = eval_exact_big_rational(exp, vars)?;
+            let k = e.num.to_i128()?;
+            if !e.is_integer() || k.unsigned_abs() > 100_000 {
+                return None;
+            }
+            // Reduce even powers before requiring an exact square root.
+            // Keep the real-domain check, including for a zero exponent.
+            if k % 2 == 0
+                && let Expr::Call(name, arg) = base.as_ref()
+                && name == "sqrt"
+            {
+                let r = eval_exact_big_rational(arg, vars)?;
+                if r.num.is_negative() {
+                    return None;
+                }
+                return r.eval_power((k / 2) as i32);
+            }
+            eval_exact_big_rational(base, vars)?.eval_power(k as i32)
+        }
+        Expr::Call(name, arg) => match name.as_str() {
+            "abs" => Some(eval_exact_big_rational(arg, vars)?.abs()),
+            "sign" | "sgn" => Some(BigRational::from_int(BigInt::from_i64(
+                eval_exact_big_rational(arg, vars)?.signum(),
+            ))),
+            "floor" => Some(BigRational::from_int(eval_exact_big_rational(arg, vars)?.floor())),
+            "ceil" => Some(BigRational::from_int(eval_exact_big_rational(arg, vars)?.ceil())),
+            "round" => Some(BigRational::from_int(
+                eval_exact_big_rational(arg, vars)?.round_half_away(),
+            )),
+            "min" | "max" => eval_exact_big_rational(arg, vars),
+            "gcd" | "lcm" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if !v.is_integer() {
+                    return None;
+                }
+                Some(BigRational::from_int(v.num.abs()))
+            }
+            "exp" => {
+                if eval_exact_big_rational(arg, vars)?.is_zero() {
+                    Some(BigRational::from_int(BigInt::one()))
+                } else {
+                    None
+                }
+            }
+            "sin" | "cos" | "tan" => {
+                // Preserve exact values inside sums, products and nested functions.
+                if !vars.contains_key("pi")
+                    && let Some(value) = crate::assumptions::exact_trig_pi_multiple(name, arg)
+                {
+                    return eval_exact_big_rational(&value, vars);
+                }
+                if eval_exact_big_rational(arg, vars)?.is_zero() {
+                    Some(BigRational::from_int(BigInt::from_i64(i64::from(
+                        name == "cos",
+                    ))))
+                } else {
+                    None
+                }
+            }
+            "sqrt" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if v.num.is_negative() {
+                    return None;
+                }
+                let n_sqrt = int_sqrt_exact(&v.num)?;
+                let d_sqrt = int_sqrt_exact(&v.den)?;
+                BigRational::new(n_sqrt, d_sqrt)
+            }
+            "cbrt" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                let n_cbrt = int_cbrt_exact(&v.num.abs())?;
+                let d_cbrt = int_cbrt_exact(&v.den)?;
+                let signed_n = if v.num.is_negative() { -n_cbrt } else { n_cbrt };
+                BigRational::new(signed_n, d_cbrt)
+            }
+            "double_factorial" | "factorial2" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if !v.is_integer() || v.num.is_negative() {
+                    return None;
+                }
+                let n = v.num.to_i128()?;
+                if n > 20_000 {
+                    return None;
+                }
+                let mut acc = BigInt::one();
+                let mut k = n as i64;
+                while k > 1 {
+                    acc = acc * BigInt::from_i64(k);
+                    k -= 2;
+                }
+                Some(BigRational::from_int(acc))
+            }
+            "subfactorial" | "derangements" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if !v.is_integer() || v.num.is_negative() {
+                    return None;
+                }
+                let n = v.num.to_i128()? as i64;
+                if n > 5_000 {
+                    return None;
+                }
+                if n == 0 {
+                    return Some(BigRational::from_int(BigInt::one()));
+                }
+                if n == 1 {
+                    return Some(BigRational::from_int(BigInt::zero()));
+                }
+                let mut prev2 = BigInt::one();
+                let mut prev1 = BigInt::zero();
+                for k in 2..=n {
+                    let cur = BigInt::from_i64(k - 1) * (prev1.clone() + prev2);
+                    prev2 = prev1;
+                    prev1 = cur;
+                }
+                Some(BigRational::from_int(prev1))
+            }
+            "is_prime" | "isprime" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if !v.is_integer() {
+                    return None;
+                }
+                let p = if v.num >= BigInt::from_i64(2) && crate::number_theory::is_prime_big(&v.num) {
+                    BigInt::one()
+                } else {
+                    BigInt::zero()
+                };
+                Some(BigRational::from_int(p))
+            }
+            "next_prime" | "nextprime" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                let n = v.floor();
+                Some(BigRational::from_int(crate::number_theory::next_prime_big(&n)))
+            }
+            "euler_totient" | "totient" | "phi" => {
+                let v = eval_exact_big_rational(arg, vars)?;
+                if !v.is_integer() || !v.num.is_positive() {
+                    return None;
+                }
+                let phi = crate::number_theory::euler_totient_big(&v.num).ok()?;
+                Some(BigRational::from_int(phi))
+            }
+            _ => None,
+        },
+        Expr::CallMulti(name, args) => match (name.as_str(), args.as_slice()) {
+            ("pow", [a, b]) => {
+                let e = eval_exact_big_rational(b, vars)?;
+                let k = e.num.to_i128()?;
+                if !e.is_integer() || k.unsigned_abs() > 100_000 {
+                    return None;
+                }
+                eval_exact_big_rational(a, vars)?.eval_power(k as i32)
+            }
+            ("div" | "floordiv", [a, b]) => {
+                let av = eval_exact_big_rational(a, vars)?;
+                let bv = eval_exact_big_rational(b, vars)?;
+                if bv.is_zero() {
+                    return None;
+                }
+                let q = (av / bv)?;
+                Some(BigRational::from_int(big_rational_floor(&q)))
+            }
+            ("mod" | "bmod", [a, b]) => {
+                let av = eval_exact_big_rational(a, vars)?;
+                let bv = eval_exact_big_rational(b, vars)?;
+                if bv.is_zero() {
+                    return None;
+                }
+                let q = (av.clone() / bv.clone())?;
+                let fl = BigRational::from_int(big_rational_floor(&q));
+                Some(av - fl * bv)
+            }
+            ("binomial" | "nCr" | "ncr" | "choose" | "binom", [n, k]) => {
+                let nv = eval_exact_big_rational(n, vars)?;
+                let kv = eval_exact_big_rational(k, vars)?;
+                if !nv.is_integer() || !kv.is_integer() || nv.num.is_negative() || kv.num.is_negative() {
+                    return None;
+                }
+                let ni = nv.num.to_i128()?;
+                let ki = kv.num.to_i128()?;
+                if ni > 10_000 {
+                    return None;
+                }
+                if ki > ni {
+                    return Some(BigRational::from_int(BigInt::zero()));
+                }
+                let k_eff = ki.min(ni - ki) as i64;
+                let mut res = BigInt::one();
+                for i in 1..=k_eff {
+                    res = (res * BigInt::from_i64(ni as i64 - k_eff + i)) / BigInt::from_i64(i);
+                }
+                Some(BigRational::from_int(res))
+            }
+            ("nPr" | "npr" | "permutations" | "perm", [n, k]) => {
+                let nv = eval_exact_big_rational(n, vars)?;
+                let kv = eval_exact_big_rational(k, vars)?;
+                if !nv.is_integer() || !kv.is_integer() || nv.num.is_negative() || kv.num.is_negative() {
+                    return None;
+                }
+                let ni = nv.num.to_i128()?;
+                let ki = kv.num.to_i128()?;
+                if ni > 10_000 {
+                    return None;
+                }
+                if ki > ni {
+                    return Some(BigRational::from_int(BigInt::zero()));
+                }
+                let mut res = BigInt::one();
+                for i in 0..(ki as i64) {
+                    res = res * BigInt::from_i64(ni as i64 - i);
+                }
+                Some(BigRational::from_int(res))
+            }
+            ("gcd", list) if !list.is_empty() => {
+                let mut acc = BigInt::zero();
+                for a in list {
+                    let v = eval_exact_big_rational(a, vars)?;
+                    if !v.is_integer() {
+                        return None;
+                    }
+                    acc = acc.gcd(&v.num.abs());
+                }
+                Some(BigRational::from_int(acc))
+            }
+            ("lcm", list) if !list.is_empty() => {
+                let first = eval_exact_big_rational(&list[0], vars)?;
+                if !first.is_integer() {
+                    return None;
+                }
+                let mut acc = first.num.abs();
+                for a in &list[1..] {
+                    let v = eval_exact_big_rational(a, vars)?;
+                    if !v.is_integer() {
+                        return None;
+                    }
+                    let b = v.num.abs();
+                    if acc.is_zero() || b.is_zero() {
+                        acc = BigInt::zero();
+                    } else {
+                        let g = acc.gcd(&b);
+                        acc = (acc / g) * b;
+                    }
+                }
+                Some(BigRational::from_int(acc))
+            }
+            ("min", list) if !list.is_empty() => {
+                let mut best = eval_exact_big_rational(&list[0], vars)?;
+                for a in &list[1..] {
+                    let v = eval_exact_big_rational(a, vars)?;
+                    if v < best {
+                        best = v;
+                    }
+                }
+                Some(best)
+            }
+            ("max", list) if !list.is_empty() => {
+                let mut best = eval_exact_big_rational(&list[0], vars)?;
+                for a in &list[1..] {
+                    let v = eval_exact_big_rational(a, vars)?;
+                    if v > best {
+                        best = v;
+                    }
+                }
+                Some(best)
+            }
+            ("mod_pow" | "powmod", [a, e, m]) => {
+                let av = eval_exact_big_rational(a, vars)?;
+                let ev = eval_exact_big_rational(e, vars)?;
+                let mv = eval_exact_big_rational(m, vars)?;
+                if !av.is_integer() || !ev.is_integer() || !mv.is_integer() || !mv.num.is_positive() {
+                    return None;
+                }
+                let res = crate::number_theory::mod_pow_big(&av.num, &ev.num, &mv.num).ok()?;
+                Some(BigRational::from_int(res))
+            }
+            ("mod_inverse" | "modinv", [a, m]) => {
+                let av = eval_exact_big_rational(a, vars)?;
+                let mv = eval_exact_big_rational(m, vars)?;
+                if !av.is_integer() || !mv.is_integer() || !mv.num.is_positive() {
+                    return None;
+                }
+                let res = crate::number_theory::mod_inverse_big(&av.num, &mv.num).ok()?;
+                Some(BigRational::from_int(res))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
 
+fn big_rational_floor(q: &BigRational) -> BigInt {
+    if q.is_integer() {
+        return q.num.clone();
+    }
+    let (quot, rem) = q.num.div_rem(&q.den).expect("BigRational denominator is non-zero");
+    if q.num.is_negative() && !rem.is_zero() {
+        quot - BigInt::one()
+    } else {
+        quot
+    }
+}
+
+fn big_rational_ceil(q: &BigRational) -> BigInt {
+    if q.is_integer() {
+        return q.num.clone();
+    }
+    let (quot, rem) = q.num.div_rem(&q.den).expect("BigRational denominator is non-zero");
+    if !q.num.is_negative() && !rem.is_zero() {
+        quot + BigInt::one()
+    } else {
+        quot
+    }
+}
+
 fn int_sqrt_exact(n: &BigInt) -> Option<BigInt> {
-    let x=integer_sqrt_floor(n)?;
-    (x.clone()*x.clone()==*n).then_some(x)
+    let x = integer_sqrt_floor(n)?;
+    (x.clone() * x.clone() == *n).then_some(x)
+}
+
+fn int_cbrt_exact(n: &BigInt) -> Option<BigInt> {
+    let x = integer_cbrt_floor(n)?;
+    (x.clone() * x.clone() * x.clone() == *n).then_some(x)
+}
+
+pub(crate) fn integer_cbrt_floor(n: &BigInt) -> Option<BigInt> {
+    if n.is_negative() {
+        return None;
+    }
+    if n.is_zero() {
+        return Some(BigInt::zero());
+    }
+    if *n == BigInt::one() {
+        return Some(BigInt::one());
+    }
+    let digits = n.decimal_digits() as u32;
+    let mut x = BigInt::from_i64(10).pow(digits.div_ceil(3));
+    let two = BigInt::from_i64(2);
+    let three = BigInt::from_i64(3);
+    loop {
+        let x2 = x.clone() * x.clone();
+        let y = (two.clone() * x.clone() + n.clone() / x2) / three.clone();
+        if y >= x {
+            break;
+        }
+        x = y;
+    }
+    Some(x)
 }
 
 pub(crate) fn integer_sqrt_floor(n: &BigInt) -> Option<BigInt> {

@@ -384,8 +384,13 @@ fn list_to_mathml(list: &MathList) -> String {
 
 fn node_to_mathml(node: &Node) -> String {
     match node {
-        Node::Symbol { display, class, .. } => {
+        Node::Symbol { display, class, latex } => {
             let esc = escape_xml(display);
+            if latex.starts_with(r"\mathrm{")
+                || display.chars().all(|c| matches!(c, 'Α'..='Ω'))
+            {
+                return format!("<mi mathvariant=\"normal\">{esc}</mi>");
+            }
             match class {
                 SymbolClass::Number => format!("<mn>{}</mn>", esc),
                 SymbolClass::Binary
@@ -808,9 +813,12 @@ fn list_to_omml(list: &MathList) -> String {
 
 fn node_to_omml(node: &Node) -> String {
     match node {
-        Node::Symbol { display, class, .. } => {
+        Node::Symbol { display, class, latex } => {
+            // Match rustmath-layout's variable face, including Greek variants.
             let sty = match class {
-                SymbolClass::Ordinary if display.chars().all(|c| c.is_ascii_alphabetic()) => None,
+                SymbolClass::Ordinary if !latex.starts_with(r"\mathrm{") && display.chars().all(|c|
+                    c.is_ascii_alphabetic() || matches!(c, 'α'..='ω' | 'ϵ' | 'ϑ' | 'ϰ' | 'ϕ' | 'ϱ' | 'ϖ')
+                ) => None,
                 _ => Some("p"),
             };
             omml_run(display, sty, None)

@@ -41,7 +41,7 @@ pub fn render_pdf_with_actual_text(
     let h_pt = ((layout.total_height() + padding * 2.0).max(20.0)) * px_to_pt;
 
     let auto_font = if font.is_none() {
-        OpenTypeMathFont::load_system_math_font()
+        OpenTypeMathFont::from_embedded_or_system()
     } else {
         None
     };

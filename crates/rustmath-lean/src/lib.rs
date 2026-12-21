@@ -47,13 +47,6 @@ pub fn verify_exact_value(source: &str, name: &str) -> Result<(String, Lean4Veri
     let value = rustmath_core::evaluate_latex_big(source, &Default::default())?;
     let code = rustmath_core::lean4_big_value_theorem(source, &value, name)
         .map_err(|error| error.to_string())?;
-    // Arithmetic claims only need real numbers and norm_num. Keep all of
-    // Mathlib for special functions and other non-arithmetic notation.
-    let code = if source.chars().all(|c| c.is_ascii_digit() || "+-*/(). ^".contains(c)) {
-        code.replacen("import Mathlib", "import Mathlib.Basic.Real.Basic\nimport Mathlib.Tactic.NormNum", 1)
-    } else {
-        code
-    };
     let result = verify_lean4_code(&code);
     Ok((code, result))
 }

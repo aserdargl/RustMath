@@ -86,3 +86,62 @@ fn adaptive_midpoint() {
     assert_eq!(dec("0.5+sin(1e-90)", 0), "1");
     assert_eq!(dec("0.5-sin(1e-90)", 0), "0");
 }
+
+#[test]
+fn nested_midpoints_and_domains() {
+    use rustmath_core::{Rounding, evaluate_decimal_with_rounding};
+    let vars = HashMap::new();
+    for (s, even, away) in [
+        ("sin(pi/6)+1", "2", "2"),
+        ("cos(pi/3)+1", "2", "2"),
+        ("0.5+sin(0)", "0", "1"),
+        ("sqrt(2)^2/4", "0", "1"),
+        ("sin(pi/2)/2", "0", "1"),
+        ("-sin(pi/6)", "0", "-1"),
+        ("-sqrt(2)^2/4", "0", "-1"),
+        ("sqrt(2)^(-2)", "0", "1"),
+        ("sqrt(2)^4/8", "0", "1"),
+        ("sin(pi/6)+1e-200", "1", "1"),
+        ("sin(pi/6)-1e-200", "0", "0"),
+        ("sqrt(2)^2/4-1e-200", "0", "0"),
+    ] {
+        for (mode, want) in [(Rounding::HalfEven, even), (Rounding::HalfAway, away)] {
+            assert_eq!(
+                evaluate_decimal_with_rounding(s, &vars, 0, mode).as_deref(),
+                Ok(want),
+                "{s} with {mode:?}"
+            );
+        }
+    }
+    for s in ["sqrt(-2)^2/4", "sqrt(0)^(-2)", "1/sin(0)"] {
+        assert!(evaluate_decimal(s, &vars, 0).is_err(), "{s}");
+    }
+    let shadow = HashMap::from([("pi".into(), "0".into())]);
+    assert_eq!(evaluate_decimal("sin(pi/6)+1", &shadow, 2).unwrap(), "1.00");
+}
+
+#[test]
+fn nested_power_limits_and_real_roots() {
+    for source in [
+        "(9^9999)^9999",
+        "(9^99999)^99999",
+        "(9^9999)^(-9999)",
+        "(1/9^9999)^9999",
+        "sqrt(9^9999)^9998",
+        "(exp(10))^9999",
+        "(-8)^(1/2)",
+    ] {
+        assert!(evaluate_decimal(source, &HashMap::new(), 5).is_err(), "{source}");
+    }
+    assert_eq!(dec("(9^3)^2", 1), "531441.0");
+    assert_eq!(dec("(-8)^(1/3)", 5), "-2.00000");
+    assert_eq!(dec("(-8)^(-2/3)", 5), "0.25000");
+}
+
+#[test]
+fn checked_integer_division() {
+    use rustmath_core::BigInt;
+    let n = BigInt::from_i64(-7);
+    assert_eq!(n.checked_div(&BigInt::zero()), None);
+    assert_eq!(n.checked_div(&BigInt::from_i64(3)), Some(BigInt::from_i64(-2)));
+}

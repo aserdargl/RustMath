@@ -13,13 +13,13 @@ fn find_qt_sdk() -> PathBuf {
     }
 
     for tool in ["qtpaths6", "qmake6", "qmake"] {
-        if let Ok(out) = std::process::Command::new(tool).arg("-query").arg("QT_INSTALL_PREFIX").output() {
-            if out.status.success() {
-                let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let p = PathBuf::from(prefix);
-                if p.join("include").join("QtWidgets").exists() {
-                    return p;
-                }
+        if let Ok(out) = std::process::Command::new(tool).arg("-query").arg("QT_INSTALL_PREFIX").output()
+            && out.status.success()
+        {
+            let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let p = PathBuf::from(prefix);
+            if p.join("include").join("QtWidgets").exists() {
+                return p;
             }
         }
     }
@@ -86,6 +86,7 @@ fn deploy_qt_runtime(qt: &Path) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=cpp/worksheet_controls.h");
     println!("cargo:rerun-if-changed=cpp/math_canvas.h");
     println!("cargo:rerun-if-env-changed=RUSTMATH_QT_SDK");
     println!("cargo:rerun-if-env-changed=DATENBURG_QT_SDK");

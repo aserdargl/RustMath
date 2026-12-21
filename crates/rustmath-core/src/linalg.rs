@@ -1050,6 +1050,7 @@ impl RationalMatrix {
             return Err("Ters matris yalnızca kare matrisler için tanımlı".into());
         }
         let n = self.rows;
+        let one = Rational::from_int(1);
         let mut aug = vec![vec![Rational::from_int(0); 2 * n]; n];
         for i in 0..n {
             for j in 0..n {
@@ -1063,7 +1064,11 @@ impl RationalMatrix {
             data: aug,
         }
         .rref()?;
-        if rank < n {
+        // [A | I] always has rank n; A is invertible only when its own block reduces to I.
+        let left_is_identity = rref_aug.data.iter().enumerate().all(|(i, row)| {
+            row[..n].iter().enumerate().all(|(j, v)| if i == j { *v == one } else { v.is_zero() })
+        });
+        if rank < n || !left_is_identity {
             return Err("Tekil (singular) matrisin tersi yok".into());
         }
         let inv_data = rref_aug
@@ -1405,7 +1410,11 @@ impl BigRationalMatrix {
             data: aug,
         }
         .rref()?;
-        if rank < n {
+        // [A | I] always has rank n; A is invertible only when its own block reduces to I.
+        let left_is_identity = rref_aug.data.iter().enumerate().all(|(i, row)| {
+            row[..n].iter().enumerate().all(|(j, v)| if i == j { *v == one } else { v.is_zero() })
+        });
+        if rank < n || !left_is_identity {
             return Err("Tekil (singular) matrisin tersi yok".into());
         }
         let inv_data = rref_aug

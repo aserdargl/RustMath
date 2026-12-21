@@ -21,6 +21,7 @@ pub mod layout;
 pub mod metrics;
 pub mod opentype_math;
 pub mod pdf;
+pub mod qt;
 pub mod raster;
 pub mod svg;
 
@@ -606,4 +607,16 @@ Burada $a = \SI{9.81}{\m/\s^2}$ yerçekimi ivmesidir.
         let moved_up = layout_den.move_vertical(&moved_down, true).unwrap();
         assert_eq!(moved_up.path, Path::root().with_step(0, SlotId::Num));
     }
+}
+
+#[cfg(all(test,feature="embedded-font"))]
+#[test]
+fn embedded_cache_switch(){
+ let f=OpenTypeMathFont::from_embedded_or_system().unwrap();
+ assert!(f.has_math_table() && f.font_name().contains("STIX"));
+ let mut cache=SvgRenderCache::default();
+ let svg=cache.render_formula(None,"x+1",20.,"black",2.,true,&[],None);
+ assert!(svg.svg.contains("<path"));
+ cache.set_math_font(f).unwrap();
+ assert_eq!(cache.stats().entries,0);
 }

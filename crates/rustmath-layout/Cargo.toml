@@ -8,8 +8,8 @@ repository.workspace = true
 description = "TeX-inspired 2D mathematical typesetting layout engine, hit-testing, and SVG renderer."
 
 [features]
-default = []
-# Enable to bundle an OFL math font (STIXTwoMath-Regular.otf placed in `assets/`) directly into the binary.
+default = ["embedded-font"]
+# Enable to bundle an OFL math font (STIXTwoMath-Regular.ttf placed in `assets/`) directly into the binary.
 embedded-font = []
 
 [dependencies]

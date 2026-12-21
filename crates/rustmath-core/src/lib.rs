@@ -55,21 +55,29 @@ pub mod groebner;
 pub mod interval;
 pub mod lean4;
 pub mod linalg;
+pub mod matrix_expr;
 pub mod number_theory;
+pub mod ode;
 pub mod optimization;
+pub mod search;
+pub mod sets;
 pub use optimization::{Method, OptimizeOptions, Minimum, StopReason, minimize, minimize_formula};
 pub mod parser;
 pub mod poly;
 pub mod precision;
-pub use precision::{evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
+pub use precision::{evaluate_decimal_certified, evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
 pub mod rational;
 pub mod solvers;
+pub mod solve_exact;
+pub mod special;
 pub mod symbolic_proof;
 pub use symbolic_proof::{conditional_symbolic_proof, SymbolicOperation, SymbolicProof, symbolic_proof};
 pub mod speech;
 pub mod stats;
 pub mod steps;
 pub mod symbols;
+pub mod tidy;
+pub mod transforms;
 pub mod units;
 pub mod evaluation_scope;
 pub mod value;
@@ -85,7 +93,7 @@ pub use bigint::{eval_exact_big_rational, BigInt, BigRational};
 pub use calculus::{
     curl, definite_integrate, definite_integrate_with_error, directional_derivative, divergence,
     gradient, gradient_to_latex, hessian, jacobian, laplacian, laurent_series, partial_derivative,
-    substitute, symbolic_integrate, symbolic_limit, symbolic_matrix_to_latex, taylor_series,
+    substitute, symbolic_integrate, symbolic_limit, symbolic_limit_exact, symbolic_matrix_to_latex, taylor_series,
     LimitPoint, LimitResult,
 };
 pub use cas::{
@@ -93,7 +101,7 @@ pub use cas::{
     expr_to_mathlist, find_roots, mathlist_to_expr, simplify, simplify_algebraic, CasReport, CmpOp, Condition, Expr,
 };
 pub use codegen::{generate_code, normalize_ident, try_generate_code, TargetLang};
-pub use complex::{eval_complex, Complex};
+pub use complex::{eval_complex, format_real_precise, polynomial_roots_complex, Complex};
 pub use cursor::{Cursor, Path, PathStep, Selection};
 pub use diagnostics::{diagnose_latex, DiagnosticSeverity, FormulaDiagnostic};
 pub use export::{
@@ -112,9 +120,15 @@ pub use linalg::{
     hermite_normal_form, smith_normal_form, BigRationalMatrix, Matrix, MatrixAnalysis,
     RationalMatrix,
 };
+pub use ode::{
+    dsolve, dsolve_laplace, dsolve_latex, dsolve_linear_system, infer_ode_func_and_var, parse_ic,
+    OdeSolution as SymbolicOdeSolution, OdeSystemSolution,
+};
 pub use number_theory::{
-    binomial, euler_totient, extended_gcd, factorial_exact, gcd, is_prime, lcm, mod_inverse,
-    mod_pow, permutations, prime_factors,
+    binomial, double_factorial_exact, euler_totient, euler_totient_big, extended_gcd,
+    factorial_exact, format_factorization_latex, gcd, is_prime, is_prime_big, lcm, mod_inverse,
+    mod_inverse_big, mod_pow, mod_pow_big, next_prime, next_prime_big, nth_prime, permutations,
+    prime_factors, prime_factors_big, prime_pi,
 };
 pub use parser::{
     expand_latex_macros, parse_auto, parse_datenburg_formula, parse_latex,
@@ -134,10 +148,14 @@ pub use stats::{
     poisson_pmf, std_dev, student_t_pdf, variance, LinearRegressionResult,
 };
 pub use steps::{
-    differentiate_steps, simplify_steps, solve_equation_steps, solve_inequality_steps,
-    SolutionStep, StepSolution,
+    differentiate_steps, integrate_steps, simplify_steps, solve_equation_steps,
+    solve_inequality_steps, SolutionStep, StepSolution,
 };
 pub use symbols::{all_commands, search_commands, CommandCategory, LatexCommand};
+pub use transforms::{
+    convolve_direct, convolve_fft, dft_expr, fft, fourier, ifft, inverse_fourier, inverse_laplace,
+    inverse_z_transform, laplace, z_transform,
+};
 pub use units::{eval_quantity, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
 pub use value::{
     evaluate, evaluate_big, evaluate_latex, evaluate_latex_big, evaluate_latex_symbolic,

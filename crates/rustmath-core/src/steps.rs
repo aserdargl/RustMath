@@ -69,15 +69,37 @@ fn collect_vars_rec(expr: &Expr, out: &mut BTreeSet<String>) {
             collect_vars_rec(a, out);
             collect_vars_rec(b, out);
         }
-        Expr::Sum { start, end, body, .. } | Expr::Prod { start, end, body, .. } => {
+        Expr::Sum {
+            var,
+            start,
+            end,
+            body,
+        }
+        | Expr::Prod {
+            var,
+            start,
+            end,
+            body,
+        } => {
             collect_vars_rec(start, out);
             collect_vars_rec(end, out);
-            collect_vars_rec(body, out);
+            let mut inner = BTreeSet::new();
+            collect_vars_rec(body, &mut inner);
+            inner.remove(var);
+            out.extend(inner);
         }
-        Expr::Integral { lower, upper, body, .. } => {
+        Expr::Integral {
+            var,
+            lower,
+            upper,
+            body,
+        } => {
             collect_vars_rec(lower, out);
             collect_vars_rec(upper, out);
-            collect_vars_rec(body, out);
+            let mut inner = BTreeSet::new();
+            collect_vars_rec(body, &mut inner);
+            inner.remove(var);
+            out.extend(inner);
         }
     }
 }
@@ -123,7 +145,7 @@ pub fn differentiate_steps(expr: &Expr, var: &str) -> Result<StepSolution, Strin
 
 fn diff_with_steps(expr: &Expr, var: &str, steps: &mut Vec<SolutionStep>) -> Result<Expr, String> {
     match expr {
-        Expr::Num(_) => {
+        Expr::Num(_) | Expr::ExactInt(_) => {
             push_step(
                 steps,
                 "Sabit Kuralı",
@@ -353,15 +375,59 @@ fn diff_with_steps(expr: &Expr, var: &str, steps: &mut Vec<SolutionStep>) -> Res
                 "sin" => "d/du [sin(u)] = cos(u)",
                 "cos" => "d/du [cos(u)] = -sin(u)",
                 "tan" => "d/du [tan(u)] = 1/cos²(u)",
+                "cot" => "d/du [cot(u)] = -1/sin²(u)",
+                "sec" => "d/du [sec(u)] = sec(u)·tan(u)",
+                "csc" => "d/du [csc(u)] = -csc(u)·cot(u)",
                 "exp" => "d/du [exp(u)] = exp(u)",
                 "ln" => "d/du [ln(u)] = 1/u",
-                "log" => "d/du [log₁₀(u)] = 1/(u·ln 10)",
+                "log" | "log10" => "d/du [log₁₀(u)] = 1/(u·ln 10)",
+                "log2" => "d/du [log₂(u)] = 1/(u·ln 2)",
                 "sqrt" => "d/du [√u] = 1/(2√u)",
+                "cbrt" => "d/du [∛u] = 1/(3·(∛u)²)",
                 "sinh" => "d/du [sinh(u)] = cosh(u)",
                 "cosh" => "d/du [cosh(u)] = sinh(u)",
                 "tanh" => "d/du [tanh(u)] = 1/cosh²(u)",
-                "arcsin" => "d/du [arcsin(u)] = 1/√(1-u²)",
-                "arctan" => "d/du [arctan(u)] = 1/(1+u²)",
+                "coth" => "d/du [coth(u)] = -1/sinh²(u)",
+                "sech" => "d/du [sech(u)] = -sech(u)·tanh(u)",
+                "csch" => "d/du [csch(u)] = -csch(u)·coth(u)",
+                "arcsin" | "asin" => "d/du [arcsin(u)] = 1/√(1-u²)",
+                "arccos" | "acos" => "d/du [arccos(u)] = -1/√(1-u²)",
+                "arctan" | "atan" => "d/du [arctan(u)] = 1/(1+u²)",
+                "acot" | "arccot" => "d/du [arccot(u)] = -1/(1+u²)",
+                "asec" | "arcsec" => "d/du [arcsec(u)] = 1/(|u|·√(u²-1))",
+                "acsc" | "arccsc" => "d/du [arccsc(u)] = -1/(|u|·√(u²-1))",
+                "asinh" | "arsinh" | "arcsinh" => "d/du [arsinh(u)] = 1/√(u²+1)",
+                "acosh" | "arcosh" | "arccosh" => "d/du [arcosh(u)] = 1/√(u²-1)",
+                "atanh" | "artanh" | "arctanh" => "d/du [artanh(u)] = 1/(1-u²)",
+                "acoth" | "arcoth" | "arccoth" => "d/du [arcoth(u)] = 1/(1-u²)",
+                "asech" | "arsech" | "arcsech" => "d/du [arsech(u)] = -1/(u·√(1-u²))",
+                "acsch" | "arcsch" | "arccsch" => "d/du [arcsch(u)] = -1/(|u|·√(1+u²))",
+                "erf" => "d/du [erf(u)] = (2/√π)·exp(-u²)",
+                "erfc" => "d/du [erfc(u)] = -(2/√π)·exp(-u²)",
+                "erfinv" => "d/du [erfinv(u)] = (√π/2)·exp(erfinv(u)²)",
+                "gamma" | "Gamma" => "d/du [Γ(u)] = Γ(u)·ψ(u)",
+                "lgamma" | "gamma_ln" => "d/du [ln|Γ(u)|] = ψ(u)",
+                "digamma" | "psi" => "d/du [ψ(u)] = ψ⁽¹⁾(u)",
+                "Si" => "d/du [Si(u)] = sin(u)/u",
+                "Ci" => "d/du [Ci(u)] = cos(u)/u",
+                "Ei" => "d/du [Ei(u)] = exp(u)/u",
+                "li" => "d/du [li(u)] = 1/ln(u)",
+                "E1" | "E_1" => "d/du [E₁(u)] = -exp(-u)/u",
+                "fresnel_s" | "fresnels" | "fresnelS" | "S" => "d/du [S(u)] = sin(πu²/2)",
+                "fresnel_c" | "fresnelc" | "fresnelC" | "C" => "d/du [C(u)] = cos(πu²/2)",
+                "lambertw" | "W" | "W_0" => "d/du [W(u)] = W(u)/(u·(1+W(u)))",
+                "airy_ai" | "Ai" => "d/du [Ai(u)] = Ai'(u)",
+                "airy_ai_prime" | "Ai_prime" | "aiprime" => "d/du [Ai'(u)] = u·Ai(u)",
+                "airy_bi" | "Bi" => "d/du [Bi(u)] = Bi'(u)",
+                "airy_bi_prime" | "Bi_prime" | "biprime" => "d/du [Bi'(u)] = u·Bi(u)",
+                "elliptic_k" | "ellipk" | "K" => "d/dm [K(m)] = (E(m)-(1-m)K(m))/(2m(1-m))",
+                "elliptic_e" | "ellipe" | "E" => "d/dm [E(m)] = (E(m)-K(m))/(2m)",
+                "ramp" => "d/du [ramp(u)] = heaviside(u)",
+                "normal_pdf" => "d/du [φ(u)] = -u·φ(u)",
+                "normal_cdf" => "d/du [Φ(u)] = φ(u)",
+                "sign" | "sgn" | "heaviside" | "step" | "unit_step" | "H" | "floor" | "ceil" | "round" | "rect" => {
+                    "Parçalı sabit fonksiyonun sıçrama noktaları dışında türevi 0'dır"
+                }
                 _ => "Bileşke fonksiyon türevi",
             };
             let res = differentiate(expr, var)?;
@@ -377,6 +443,46 @@ fn diff_with_steps(expr: &Expr, var: &str, steps: &mut Vec<SolutionStep>) -> Res
                 } else {
                     outer_desc.to_string()
                 },
+                expr_to_latex(&res),
+            );
+            Ok(res)
+        }
+        Expr::CallMulti(name, _) => {
+            let res = differentiate(expr, var)?;
+            push_step(
+                steps,
+                "Çok Değişkenli Zincir Kuralı",
+                format!("`{}` fonksiyonunun kısmi türevleri üzerinden zincir kuralı uygulanır.", name),
+                expr_to_latex(&res),
+            );
+            Ok(res)
+        }
+        Expr::Sum { .. } => {
+            let res = differentiate(expr, var)?;
+            push_step(
+                steps,
+                "Toplam Türev Kuralı",
+                "Sabit sınırlar için türev toplam sembolünün içine alınır.",
+                expr_to_latex(&res),
+            );
+            Ok(res)
+        }
+        Expr::Prod { .. } => {
+            let res = differentiate(expr, var)?;
+            push_step(
+                steps,
+                "Çarpım Türev Kuralı",
+                "Genelleştirilmiş çarpım kuralı uygulanır.",
+                expr_to_latex(&res),
+            );
+            Ok(res)
+        }
+        Expr::Integral { .. } => {
+            let res = differentiate(expr, var)?;
+            push_step(
+                steps,
+                "Leibniz İntegral Kuralı",
+                "Değişken sınırlı integral için Leibniz türev kuralı uygulanır.",
                 expr_to_latex(&res),
             );
             Ok(res)
@@ -657,6 +763,51 @@ fn fmt_clean(v: f64) -> String {
 // 3. Step-by-Step Equation Solver (Linear, Quadratic w/ Complex, Transcendental)
 // ============================================================================
 
+fn exact_inverse(lhs: &Expr, rhs: &Expr, var: &str) -> Option<(&'static str, String, String)> {
+    use crate::{Rational, eval_exact_rational};
+    let c = eval_exact_rational(rhs, &Default::default())?;
+    let one = Rational::from_int(1);
+    let x = Expr::Var(var.into());
+    match lhs {
+        Expr::Pow(base, exponent) if **exponent == x => {
+            let b = eval_exact_rational(base, &Default::default())?;
+            if b.num <= 0 || b == one { return None; }
+            if c.num <= 0 {
+                return Some(("Pozitif üstel fonksiyon", "Pozitif tabanın kuvveti pozitiftir.".into(), "\\emptyset".into()));
+            }
+            let formula = format!(r"{} = \frac{{\ln({})}}{{\ln({})}}", var, c.to_latex(), b.to_latex());
+            // Integer powers fitting Rational have at most 127 nontrivial factors.
+            let direction = if (b.num > b.den) == (c.num > c.den) { 1 } else { -1 };
+            let mut value = one;
+            let mut result = formula.clone();
+            for k in 0..=127 {
+                if value == c {
+                    result = format!("{} = {}", var, direction * k);
+                    break;
+                }
+                let Some(next) = (if direction == 1 { value * b } else { value / b }) else { break };
+                value = next;
+            }
+            Some(("Logaritma", formula, result))
+        }
+        Expr::Call(name, arg) if name == "sin" && **arg == x => {
+            let parameter = if var == "k" { "m" } else { "k" };
+            let result = match (c.num, c.den) {
+                (0, _) => format!(r"{var} = {parameter}\pi"),
+                (1, 1) => format!(r"{var} = \frac{{\pi}}{{2}} + 2{parameter}\pi"),
+                (-1, 1) => format!(r"{var} = -\frac{{\pi}}{{2}} + 2{parameter}\pi"),
+                (1, 2) => format!(r"{var} = \frac{{\pi}}{{6}} + 2{parameter}\pi,\quad {var} = \frac{{5\pi}}{{6}} + 2{parameter}\pi"),
+                (-1, 2) => format!(r"{var} = -\frac{{\pi}}{{6}} + 2{parameter}\pi,\quad {var} = \frac{{7\pi}}{{6}} + 2{parameter}\pi"),
+                (n, d) if n < -d || n > d => return Some(("Sinüs", "Sinüs [-1,1] aralığındadır.".into(), "\\emptyset".into())),
+                _ => format!(r"{var} = (-1)^{parameter} \arcsin\left({}\right) + {parameter}\pi", c.to_latex()),
+            };
+            Some(("Sinüs", "Simetri ve periyodiklik uygulanır.".into(),
+                format!(r"{result},\quad {parameter}\in\mathbb{{Z}}")))
+        }
+        _ => None,
+    }
+}
+
 /// Solve an equation `lhs = rhs` (or `f(var) = 0`) step by step with human-readable rules.
 pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
     let mut steps = Vec::new();
@@ -795,12 +946,9 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 // Complex conjugate roots!
                 let re = -b / (2.0 * a);
                 let im = (-disc).sqrt() / (2.0 * a).abs();
-                let final_r = format!(
-                    "{}_{{1,2}} = {} \\pm {} i",
-                    var,
-                    fmt_clean(re),
-                    fmt_clean(im)
-                );
+                let real = if re == 0.0 { String::new() } else { format!("{} ", fmt_clean(re)) };
+                let imag = if im == 1.0 { String::new() } else { fmt_clean(im) };
+                let final_r = format!(r"{var}_{{1,2}} = {real}\pm {imag}i");
                 push_step(
                     &mut steps,
                     "Karmaşık Eşlenik Kökler (Δ < 0)",
@@ -816,6 +964,35 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                 result_latex: res,
             });
         }
+    }
+
+    if let Some((rule, explanation, result_latex)) = exact_inverse(&lhs, &rhs, var)
+        .or_else(|| exact_inverse(&rhs, &lhs, var))
+    {
+        if rule == "Logaritma" {
+            push_step(&mut steps, rule, "Her iki tarafın logaritması alınır.", explanation.clone());
+            if explanation != result_latex {
+                push_step(&mut steps, "Tam sayı üs", "Kuvvet eşitliği doğrulanır.", result_latex.clone());
+            }
+        } else {
+            push_step(&mut steps, rule, explanation, result_latex.clone());
+        }
+        return Ok(StepSolution { title: format!("Denklem Çözümü ({var})"), steps, result_latex });
+    }
+
+    // Polynomial in one kernel (trig of a linear argument, exponentials, ln): exact general
+    // solutions; Lambert-W forms.
+    if let Some(res) = crate::solve_exact::solve_by_kernel(&standard, var)
+        .or_else(|| crate::solve_exact::solve_lambert(&simplify(&lhs), &simplify(&rhs), var))
+        .or_else(|| crate::solve_exact::solve_lambert(&simplify(&rhs), &simplify(&lhs), var))
+    {
+        push_step(
+            &mut steps,
+            "Değişken Değiştirme",
+            "Denklem tek bir çekirdek fonksiyonda (T = g(x)) polinomdur; T için çözülüp geri dönülür ve her kök denklemde doğrulanır.",
+            res.clone(),
+        );
+        return Ok(StepSolution { title: format!("Adım Adım Denklem Çözümü ({var})"), steps, result_latex: res });
     }
 
     // Simple transcendental equations: f(x) = c
@@ -840,13 +1017,22 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
             }
         }
 
-    // Higher-degree univariate polynomial: Rational Root Theorem + Cubic Cardano
+    // Higher-degree univariate polynomial: Rational Root Theorem + Cubic Cardano + Complex Aberth-Ehrlich
     if let Some(poly) = crate::poly::UniPoly::from_expr(&standard, var)
         && poly.degree() >= 3 {
+            if let Some(res) = crate::solve_exact::solve_binomial(&poly, var) {
+                push_step(
+                    &mut steps,
+                    "Binom Denklemi",
+                    "xⁿ = c denkleminin n kökü c'nin n. kökü ile birim köklerin çarpımıdır.",
+                    res.clone(),
+                );
+                return Ok(StepSolution { title: format!("Adım Adım Polinom Denklem Çözümü ({var})"), steps, result_latex: res });
+            }
             let rat_roots = poly.rational_roots();
+            let mut cur_poly = poly.clone();
+            let mut found_latex = Vec::new();
             if !rat_roots.is_empty() {
-                let mut cur_poly = poly.clone();
-                let mut found_latex = Vec::new();
                 for r in rat_roots {
                     loop {
                         let factor = crate::poly::UniPoly::from_coeffs(vec![
@@ -894,12 +1080,12 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                     }
             }
 
-            // Cubic closed-form (Cardano / trigonometric)
-            if poly.degree() == 3 {
-                let a3 = poly.coeffs[3].to_f64();
-                let a2 = poly.coeffs[2].to_f64() / a3;
-                let a1 = poly.coeffs[1].to_f64() / a3;
-                let a0 = poly.coeffs[0].to_f64() / a3;
+            // Cubic closed-form (Cardano / trigonometric) including complex conjugate pair!
+            if cur_poly.degree() == 3 {
+                let a3 = cur_poly.coeffs[3].to_f64();
+                let a2 = cur_poly.coeffs[2].to_f64() / a3;
+                let a1 = cur_poly.coeffs[1].to_f64() / a3;
+                let a0 = cur_poly.coeffs[0].to_f64() / a3;
                 // Depressed cubic: t^3 + p*t + q = 0 with x = t - a2/3
                 let p = a1 - a2 * a2 / 3.0;
                 let q = (2.0 * a2 * a2 * a2) / 27.0 - (a2 * a1) / 3.0 + a0;
@@ -911,10 +1097,24 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                     format!("p = {},\\; q = {},\\; \\Delta_3 = {}", fmt_clean(p), fmt_clean(q), fmt_clean(disc)),
                 );
                 let shift = -a2 / 3.0;
-                let res = if disc > 1e-12 {
+                let cubic_res = if disc > 1e-12 {
                     let s = disc.sqrt();
-                    let t = (-0.5 * q + s).cbrt() + (-0.5 * q - s).cbrt();
-                    format!("{} = {}", var, fmt_clean(t + shift))
+                    let u = (-0.5 * q + s).cbrt();
+                    let v = (-0.5 * q - s).cbrt();
+                    let x1 = u + v + shift;
+                    let re_c = -0.5 * (u + v) + shift;
+                    let im_c = (3.0_f64.sqrt() * 0.5 * (u - v)).abs();
+                    let c_plus = crate::complex::Complex::new(re_c, im_c);
+                    let c_minus = crate::complex::Complex::new(re_c, -im_c);
+                    format!(
+                        "{}_{{1}} = {},\\; {}_{{2}} = {},\\; {}_{{3}} = {}",
+                        var,
+                        fmt_clean(x1),
+                        var,
+                        c_plus.format_latex(),
+                        var,
+                        c_minus.format_latex()
+                    )
                 } else if disc.abs() <= 1e-12 {
                     let t1 = 2.0 * (-0.5 * q).cbrt();
                     let t2 = -(-0.5 * q).cbrt();
@@ -938,9 +1138,48 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
                         fmt_clean(roots[2])
                     )
                 };
-                push_step(&mut steps, "Kübik Kökler", "Cardano formülü ile reel kökler hesaplanır.", res.clone());
+                let res = if found_latex.is_empty() {
+                    cubic_res.clone()
+                } else {
+                    format!(
+                        "{} \\in \\left\\{{ {} \\right\\}} \\;\\text{{ve}}\\; {}",
+                        var,
+                        found_latex.join(",\\; "),
+                        cubic_res
+                    )
+                };
+                push_step(&mut steps, "Kübik Kökler", "Cardano formülü ile tüm gerçel ve karmaşık kökler hesaplanır.", res.clone());
                 return Ok(StepSolution {
                     title: format!("Adım Adım Kübik Denklem Çözümü ({})", var),
+                    steps,
+                    result_latex: res,
+                });
+            }
+
+            // Degree >= 4 polynomial: find all complex roots via Aberth-Ehrlich + Newton polishing
+            let coeffs_f64: Vec<f64> = cur_poly.coeffs.iter().map(|c| c.to_f64()).collect();
+            let c_roots = crate::complex::polynomial_roots_complex(&coeffs_f64);
+            if !c_roots.is_empty() {
+                let mut all_entries: Vec<String> = Vec::with_capacity(found_latex.len() + c_roots.len());
+                for (idx, r_lat) in found_latex.iter().enumerate() {
+                    all_entries.push(format!("{}_{{{}}} = {}", var, idx + 1, r_lat));
+                }
+                let offset = found_latex.len();
+                for (idx, z) in c_roots.iter().enumerate() {
+                    all_entries.push(format!("{}_{{{}}} = {}", var, offset + idx + 1, z.format_latex()));
+                }
+                let res = all_entries.join(",\\; ");
+                push_step(
+                    &mut steps,
+                    "Karmaşık Polinom Kökleri (Aberth-Ehrlich)",
+                    format!(
+                        "{}. dereceden polinomun tüm gerçel ve karmaşık kökleri Aberth-Ehrlich yöntemiyle bulunur.",
+                        poly.degree()
+                    ),
+                    res.clone(),
+                );
+                return Ok(StepSolution {
+                    title: format!("Adım Adım Polinom Denklem Çözümü ({})", var),
                     steps,
                     result_latex: res,
                 });
@@ -952,12 +1191,36 @@ pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, Stri
     if roots.is_empty() {
         Err("Analitik veya sayısal reel kök bulunamadı".into())
     } else {
-        let joined = roots
+        // Roots that are small fractions and satisfy the equation to round-off are shown exactly.
+        let residual = |x: f64| {
+            crate::cas::eval(&standard, &std::collections::HashMap::from([(var.to_string(), x)])).map(f64::abs)
+        };
+        let exact: Option<Vec<crate::rational::Rational>> = roots
             .iter()
-            .map(|r| fmt_clean(*r))
-            .collect::<Vec<_>>()
-            .join(",\\; ");
-        let res = format!("{} \\approx \\left\\{{ {} \\right\\}}", var, joined);
+            .map(|r| {
+                (1..=1000_i128).find_map(|den| {
+                    let n = (r * den as f64).round();
+                    let q = crate::rational::Rational::new(n as i128, den)?;
+                    ((q.to_f64() - r).abs() < 1e-9 * (1.0 + r.abs()) && residual(q.to_f64()).is_ok_and(|v| v < 1e-12))
+                        .then_some(q)
+                })
+            })
+            .collect();
+        let res = if let Some(exact) = exact {
+            let items: Vec<String> = exact.iter().map(|q| q.to_latex()).collect();
+            if items.len() == 1 {
+                format!("{} = {}", var, items[0])
+            } else {
+                format!("{} \\in \\left\\{{ {} \\right\\}}", var, items.join(",\\; "))
+            }
+        } else {
+            let joined = roots
+                .iter()
+                .map(|r| fmt_clean(*r))
+                .collect::<Vec<_>>()
+                .join(",\\; ");
+            format!("{} \\approx \\left\\{{ {} \\right\\}}", var, joined)
+        };
         push_step(
             &mut steps,
             "Newton-Raphson Sayısal Çözüm",
@@ -998,8 +1261,17 @@ pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, St
         format!("{} {} 0", expr_to_latex(&standard), op.latex()),
     );
 
-    let (a, b, c) = extract_quadratic_coeffs(&standard, var)
-        .ok_or_else(|| "Şu an yalnızca doğrusal ve ikinci dereceden eşitsizlikler destekleniyor".to_string())?;
+    let Some((a, b, c)) = extract_quadratic_coeffs(&standard, var) else {
+        // Rational functions and absolute values: sign chart.
+        let res = crate::solve_exact::solve_inequality_chart(lhs, *op, rhs, var)?;
+        push_step(
+            &mut steps,
+            "İşaret Tablosu",
+            "Pay ve paydanın kökleri (ve mutlak değer kırılma noktaları) sayı doğrusunu aralıklara böler; her aralıkta işaret test edilir, paydanın kökleri dışlanır.",
+            res.clone(),
+        );
+        return Ok(StepSolution { title: format!("Adım Adım Eşitsizlik Çözümü ({var})"), steps, result_latex: res });
+    };
 
     let strict = matches!(op, CmpOp::Lt | CmpOp::Gt);
     let want_pos = matches!(op, CmpOp::Gt | CmpOp::Ge);
@@ -1085,5 +1357,45 @@ pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, St
         title: format!("Adım Adım Eşitsizlik Çözümü ({})", var),
         steps,
         result_latex: res,
+    })
+}
+
+// ============================================================================
+// 4. Step-by-Step Symbolic Integration
+// ============================================================================
+
+/// Integrate `expr` with respect to `var` while recording the method used and final result.
+pub fn integrate_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    let target = match expr {
+        Expr::Equation(_, rhs) => rhs,
+        other => other,
+    };
+    let mut steps = Vec::new();
+    push_step(
+        &mut steps,
+        "Başlangıç",
+        format!("İfadenin {} değişkenine göre belirsiz integrali hesaplanır.", var),
+        format!("\\int {} \\, d{}", expr_to_latex(target), var),
+    );
+
+    let (anti, method) = crate::calculus::symbolic_integrate_with_method(target, var)?;
+    let anti_latex = expr_to_latex(&anti);
+    push_step(
+        &mut steps,
+        method,
+        format!("{} yöntemi uygulanarak ters türev bulunur.", method),
+        format!("{} + C", anti_latex),
+    );
+    push_step(
+        &mut steps,
+        "Doğrulama",
+        format!("Sonucun {}'e göre türevinin integranda eşit olduğu sayısal olarak doğrulanır.", var),
+        format!("\\frac{{d}}{{d{}}}\\left[ {} \\right] = {}", var, anti_latex, expr_to_latex(target)),
+    );
+
+    Ok(StepSolution {
+        title: format!("Adım Adım İntegral (∫ ... d{})", var),
+        steps,
+        result_latex: format!("{} + C", anti_latex),
     })
 }

@@ -28,8 +28,26 @@ pub fn parse_auto(input: &str) -> MathList {
     if trimmed.is_empty() {
         return MathList::new();
     }
-    if trimmed.contains('∫') {
-        return parse_latex(&trimmed.replace('∫', r"\int "));
+    // A plain-text limit can mix an arrow subscript with ASCII functions.
+    if let Some(rest) = trimmed.strip_prefix("lim_{")
+        && let Some((target, body)) = rest.split_once('}')
+        && !target.contains('{') && !body.contains('\\')
+    {
+        let mut list = parse_latex(&format!(r"\lim_{{{}}}", target.replace("->", "→")));
+        list.nodes.push(Node::Delimiter {
+            kind: DelimiterKind::Paren,
+            body: parse_datenburg_formula(body),
+        });
+        return list;
+    }
+    if trimmed.contains(['∫', '∬', '∭', '∮', '∑', '∏']) || trimmed.starts_with("lim_{") {
+        let mut latex = trimmed.replace('∫', r"\int ").replace('∬', r"\iint ")
+            .replace('∭', r"\iiint ").replace('∮', r"\oint ")
+            .replace('∑', r"\sum ").replace('∏', r"\prod ");
+        if latex.starts_with("lim_{") {
+            latex.insert(0, '\\');
+        }
+        return parse_latex(&latex);
     }
     if trimmed.contains('\\') || trimmed.contains("^{") || trimmed.contains("_{") {
         parse_latex(trimmed)
@@ -111,6 +129,8 @@ enum StopCondition {
     CloseBracket,
     RightDelim,
     EndEnv,
+    /// Bare closing command such as `\rfloor` for `\lfloor x \rfloor`.
+    Closing(&'static str),
 }
 
 const MAX_PARSE_DEPTH: usize = 128;
@@ -119,11 +139,12 @@ struct LatexParser<'a> {
     src: &'a str,
     pos: usize,
     depth: usize,
+    in_abs: bool,
 }
 
 impl<'a> LatexParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0, depth: 0 }
+        Self { src, pos: 0, depth: 0, in_abs: false }
     }
 
     fn rest(&self) -> &'a str {
@@ -241,6 +262,7 @@ impl<'a> LatexParser<'a> {
                 StopCondition::CloseBrace if c == '}' => break,
                 StopCondition::CloseBracket if c == ']' => break,
                 StopCondition::RightDelim if self.starts_with("\\right") => break,
+                StopCondition::Closing(close) if self.starts_with(close) => break,
                 StopCondition::EndEnv
                     if self.starts_with("\\end{")
                         || c == '&'
@@ -291,17 +313,31 @@ impl<'a> LatexParser<'a> {
                     return;
                 }
                 _ => {
-                    let base_node = nodes.pop().unwrap();
+                    // Group contiguous trailing numeric literal nodes (e.g. `10^2`, `3 2^x` -> `32^x`)
+                    // while leaving preceding non-numeric atoms (e.g. `x` in `x 2^x`) separate so
+                    // `x 2^x` parses as `x * 2^x` and `x 12^x` parses as `x * 12^x`.
+                    let base = if matches!(
+                        nodes.last(),
+                        Some(Node::Symbol { class: SymbolClass::Number, .. })
+                    ) {
+                        let mut num_nodes = Vec::new();
+                        while matches!(
+                            nodes.last(),
+                            Some(Node::Symbol { class: SymbolClass::Number, .. })
+                        ) {
+                            num_nodes.push(nodes.pop().unwrap());
+                        }
+                        num_nodes.reverse();
+                        MathList::from_nodes(num_nodes)
+                    } else {
+                        MathList::single(nodes.pop().unwrap())
+                    };
                     let (sup, sub) = if is_sup {
                         (Some(body), None)
                     } else {
                         (None, Some(body))
                     };
-                    nodes.push(Node::Script {
-                        base: MathList::single(base_node),
-                        sup,
-                        sub,
-                    });
+                    nodes.push(Node::Script { base, sup, sub });
                     return;
                 }
             }
@@ -389,6 +425,26 @@ impl<'a> LatexParser<'a> {
                     Some(Node::char_symbol('['))
                 }
             }
+            '|' if !self.in_abs => {
+                self.bump();
+                let save = self.pos;
+                self.in_abs = true;
+                let parsed = self.try_parse_delimited('|');
+                self.in_abs = false;
+                if let Some(body) = parsed {
+                    Some(Node::Delimiter {
+                        kind: DelimiterKind::Abs,
+                        body,
+                    })
+                } else {
+                    self.pos = save;
+                    Some(Node::char_symbol('|'))
+                }
+            }
+            '!' if self.starts_with("!!") => {
+                self.pos += 2;
+                Some(Node::symbol("!!", "!!", SymbolClass::Ordinary))
+            }
             d if d.is_ascii_digit() => {
                 if let Some(sci) = self.try_read_scientific_number() {
                     Some(Node::Symbol {
@@ -401,10 +457,45 @@ impl<'a> LatexParser<'a> {
                     Some(Node::char_symbol(d))
                 }
             }
+            c if c.is_ascii_alphabetic() => {
+                // Recognize bare signal-processing function names followed by `(` or `\left(` in LaTeX
+                // (e.g. `e^{-2t} heaviside(t - 1)`, `\pi rect(\omega/2)`, `sinc(\omega/2)`).
+                const BARE_SIGNAL_FNS: &[&str] = &[
+                    "dirac_delta",
+                    "heaviside",
+                    "unit_step",
+                    "dirac",
+                    "delta",
+                    "sinc",
+                    "rect",
+                ];
+                let rest = self.rest();
+                for &fname in BARE_SIGNAL_FNS {
+                    if let Some(after) = rest.strip_prefix(fname) {
+                        let after_ws = after.trim_start();
+                        if after_ws.starts_with('(') || after_ws.starts_with("\\left(") {
+                            self.pos += fname.len();
+                            return Some(Node::function(fname));
+                        }
+                    }
+                }
+                self.bump();
+                Some(Node::char_symbol(c))
+            }
             _ => {
                 self.bump();
                 Some(Node::char_symbol(c))
             }
+        }
+    }
+
+    fn expects_operand(nodes: &[Node]) -> bool {
+        match nodes.last() {
+            None => true,
+            Some(Node::Symbol { class, .. }) => {
+                matches!(class, SymbolClass::Binary | SymbolClass::Relation | SymbolClass::Punct | SymbolClass::Open)
+            }
+            _ => false,
         }
     }
 
@@ -419,6 +510,14 @@ impl<'a> LatexParser<'a> {
             let Some(c) = self.peek() else {
                 break None;
             };
+            // Inside `|...|`, a bar where an operand is expected opens a nested absolute
+            // value (`||x|-1|`); elsewhere it closes the current one.
+            if c == '|' && closing == '|' && Self::expects_operand(&nodes) {
+                self.bump();
+                let body = self.try_parse_delimited('|')?;
+                nodes.push(Node::Delimiter { kind: DelimiterKind::Abs, body });
+                continue;
+            }
             if c == closing {
                 self.bump();
                 break Some(MathList::from_nodes(nodes));
@@ -470,6 +569,21 @@ impl<'a> LatexParser<'a> {
                 };
                 let radicand = self.parse_group();
                 Some(Node::Radical { radicand, index })
+            }
+            "lfloor" | "lceil" | "lvert" | "lVert" => {
+                // Bare `\lfloor x \rfloor`, `\lceil x \rceil`, `\lvert x \rvert`, `\lVert v \rVert`.
+                let (close, kind) = match cmd {
+                    "lfloor" => ("\\rfloor", DelimiterKind::Floor),
+                    "lceil" => ("\\rceil", DelimiterKind::Ceil),
+                    "lvert" => ("\\rvert", DelimiterKind::Abs),
+                    _ => ("\\rVert", DelimiterKind::Norm),
+                };
+                let prev_abs = self.in_abs;
+                self.in_abs = false;
+                let body = self.parse_list(StopCondition::Closing(close));
+                self.in_abs = prev_abs;
+                self.consume_str(close);
+                Some(Node::Delimiter { kind, body })
             }
             "left" => {
                 let left_ch = self.read_delimiter_char();
@@ -801,7 +915,7 @@ impl<'a> LatexParser<'a> {
                     let body = self.parse_group();
                     return Some(Node::Styled { style, body });
                 }
-                if is_known_function(cmd) {
+                if is_known_function(cmd) || is_callable_latex_command(cmd) {
                     return Some(Node::function(cmd));
                 }
                 if let Some(sym) = lookup_symbol_node(cmd) {
@@ -840,14 +954,14 @@ impl<'a> LatexParser<'a> {
                 match name.as_str() {
                     "{" => '{',
                     "}" => '}',
-                    "|" | "Vert" => '‖',
+                    "|" | "Vert" | "lVert" | "rVert" => '‖',
                     "langle" => '⟨',
                     "rangle" => '⟩',
                     "lfloor" => '⌊',
                     "rfloor" => '⌋',
                     "lceil" => '⌈',
                     "rceil" => '⌉',
-                    "vert" => '|',
+                    "vert" | "lvert" | "rvert" => '|',
                     _ => '.',
                 }
             }
@@ -880,7 +994,8 @@ impl<'a> LatexParser<'a> {
                 let name = self.read_command_name();
                 match name.as_str() {
                     "{" | "}" => DelimiterKind::Brace,
-                    "|" | "Vert" => DelimiterKind::Norm,
+                    "|" | "Vert" | "lVert" | "rVert" => DelimiterKind::Norm,
+                    "vert" | "lvert" | "rvert" => DelimiterKind::Abs,
                     "langle" | "rangle" => DelimiterKind::Angle,
                     "lfloor" | "rfloor" => DelimiterKind::Floor,
                     "lceil" | "rceil" => DelimiterKind::Ceil,
@@ -900,6 +1015,7 @@ struct FormulaParser<'a> {
     src: &'a str,
     pos: usize,
     depth: usize,
+    in_abs: bool,
     errors: Vec<String>,
 }
 
@@ -913,6 +1029,7 @@ impl<'a> FormulaParser<'a> {
             src,
             pos: 0,
             depth,
+            in_abs: false,
             errors: Vec::new(),
         }
     }
@@ -1063,15 +1180,21 @@ impl<'a> FormulaParser<'a> {
             let pos_before = self.pos;
             if self.starts_with("//") {
                 self.pos += 2;
-                self.record_error("Desteklenmeyen tamsayı bölme operatörü: '//'");
+                self.record_error("Datenburg formüllerinde '//' operatörü desteklenmiyor");
                 let right = self.parse_unary();
+                if right.is_empty() {
+                    self.record_error("Tamsayı bölme operatöründen ('//') sonra ifade eksik");
+                }
                 left.nodes
                     .push(Node::symbol(" // ", "//", SymbolClass::Binary));
                 left.nodes.extend(right.nodes);
             } else if self.peek() == Some('%') {
                 self.bump();
-                self.record_error("Desteklenmeyen mod operatörü: '%'");
+                self.record_error("Datenburg formüllerinde '%' operatörü desteklenmiyor");
                 let right = self.parse_unary();
+                if right.is_empty() {
+                    self.record_error("Mod operatöründen ('%') sonra ifade eksik");
+                }
                 left.nodes
                     .push(Node::symbol(" % ", "%", SymbolClass::Binary));
                 left.nodes.extend(right.nodes);
@@ -1096,11 +1219,17 @@ impl<'a> FormulaParser<'a> {
                 }
                 left.nodes.push(Node::symbol("·", "\\cdot", SymbolClass::Binary));
                 left.nodes.extend(right.nodes);
-            } else if self
-                .peek()
-                .is_some_and(|c| c.is_alphabetic() || c == '(')
-            {
-                // Implicit multiplication (e.g. `15 kg`, `2x`, `12 m/s`, `0.005 m^2`)
+            } else if self.peek().is_some_and(|c| {
+                let left_ends_with_number = matches!(
+                    left.nodes.last(),
+                    Some(Node::Symbol { class: SymbolClass::Number, .. })
+                );
+                c.is_alphabetic()
+                    || c == '('
+                    || (c == '|' && !self.in_abs)
+                    || (c.is_ascii_digit() && !left.is_empty() && !left_ends_with_number)
+            }) {
+                // Implicit multiplication (e.g. `15 kg`, `2x`, `12 m/s`, `0.005 m^2`, `x 2^x`, `y 2^x`)
                 let right = self.parse_unary();
                 if self.pos == pos_before {
                     break;
@@ -1194,9 +1323,60 @@ impl<'a> FormulaParser<'a> {
                     kind: DelimiterKind::Bracket,
                     body: MathList::from_nodes(idx_nodes),
                 });
+            } else if self.starts_with("!!") {
+                self.pos += 2;
+                expr.nodes.push(Node::symbol("!!", "!!", SymbolClass::Ordinary));
             } else if self.peek() == Some('!') && !self.starts_with("!=") {
                 self.bump();
                 expr.nodes.push(Node::char_symbol('!'));
+            } else if self.peek() == Some('\'') || self.peek() == Some('′') {
+                self.bump();
+                expr.nodes.push(Node::char_symbol('\''));
+                // If primes on a variable are immediately followed by `(arg)` (e.g. `f'(t)`, `f''(t)`),
+                // parse as a derivative function call rather than implicit multiplication `f' * t`.
+                let mut only_ident_and_primes = expr.nodes.len() >= 2;
+                if only_ident_and_primes {
+                    only_ident_and_primes = matches!(
+                        &expr.nodes[0],
+                        Node::Symbol { class: SymbolClass::Ordinary, .. }
+                    ) && expr.nodes[1..].iter().all(|n| {
+                        matches!(n, Node::Symbol { display, .. } if display == "'" || display == "′")
+                    });
+                }
+                if only_ident_and_primes
+                    && !matches!(self.peek(), Some('\'') | Some('′'))
+                    && self.peek() == Some('(')
+                    && let Node::Symbol { display, .. } = &expr.nodes[0] {
+                        let primes = "'".repeat(expr.nodes.len() - 1);
+                        let fn_name = format!("{display}{primes}");
+                        self.bump(); // consume `(`
+                        let mut arg_nodes = Vec::new();
+                        loop {
+                            self.skip_ws();
+                            if self.peek() == Some(')') || self.peek().is_none() {
+                                break;
+                            }
+                            let arg = self.parse_equation();
+                            arg_nodes.extend(arg.nodes);
+                            self.skip_ws();
+                            if self.peek() == Some(',') {
+                                self.bump();
+                                arg_nodes.push(Node::char_symbol(','));
+                            } else {
+                                break;
+                            }
+                        }
+                        if self.peek() == Some(')') {
+                            self.bump();
+                        }
+                        expr = MathList::from_nodes(vec![
+                            Node::function(fn_name),
+                            Node::Delimiter {
+                                kind: DelimiterKind::Paren,
+                                body: MathList::from_nodes(arg_nodes),
+                            },
+                        ]);
+                    }
             } else {
                 break;
             }
@@ -1216,7 +1396,10 @@ impl<'a> FormulaParser<'a> {
 
         if c == '(' {
             self.bump();
+            let prev_abs = self.in_abs;
+            self.in_abs = false;
             let inner = self.parse_equation();
+            self.in_abs = prev_abs;
             self.skip_ws();
             if self.peek() == Some(')') {
                 self.bump();
@@ -1225,6 +1408,26 @@ impl<'a> FormulaParser<'a> {
             }
             return MathList::single(Node::Delimiter {
                 kind: DelimiterKind::Paren,
+                body: inner,
+            });
+        }
+
+        if c == '|' {
+            // At an operand position a bar always opens an absolute value, also inside
+            // another one (`||x|-1|`).
+            self.bump();
+            let prev_abs = self.in_abs;
+            self.in_abs = true;
+            let inner = self.parse_equation();
+            self.in_abs = prev_abs;
+            self.skip_ws();
+            if self.peek() == Some('|') {
+                self.bump();
+            } else {
+                self.record_error("Kapatılmamış mutlak değer '|'");
+            }
+            return MathList::single(Node::Delimiter {
+                kind: DelimiterKind::Abs,
                 body: inner,
             });
         }
@@ -1257,6 +1460,22 @@ impl<'a> FormulaParser<'a> {
         }
 
         if c.is_alphabetic() || c == '_' {
+            // Split juxtaposed coordinate-variable runs (e.g. `xy`, `2xy^2`, `xy'`, `tx`, `xyz`)
+            // so `2xy^2` parses as `2 * x * y^2` instead of `2 * (xy)^2`, while keeping units
+            // (`kg`, `ms`, `MPa`), functions (`sin`, `exp`), and multi-letter identifiers (`Force`) atomic.
+            let rest = self.rest();
+            let run_len = rest
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            let run = &rest[..run_len];
+            if run.len() >= 2
+                && run
+                    .bytes()
+                    .all(|b| matches!(b, b'x' | b'y' | b'z' | b't' | b'u' | b'v'))
+            {
+                let first = self.bump().unwrap();
+                return MathList::single(Node::char_symbol(first));
+            }
             let ident = self.read_ident();
             self.skip_ws();
             if self.peek() == Some('(') {
@@ -1266,7 +1485,7 @@ impl<'a> FormulaParser<'a> {
         }
 
         // Reject binary/closing operators appearing in primary position instead of turning them into variables!
-        if matches!(c, '/' | '*' | '^' | '%' | '=' | ')' | ']' | ',' | '&' | '|' | '~') {
+        if matches!(c, '/' | '*' | '^' | '%' | '=' | ')' | ']' | ',' | '&' | '~') {
             self.record_error(format!("Beklenmeyen operatör veya sembol: '{}'", c));
             return MathList::new();
         }
@@ -1445,8 +1664,30 @@ impl<'a> FormulaParser<'a> {
                     rows,
                 })
             }
+            "lim" | "limit" => {
+                if args.len() != 3 || args.iter().any(|arg| arg.trim().is_empty()) {
+                    return MathList::single(Node::Placeholder);
+                }
+                let mut target = parse_datenburg_formula_depth(&args[1], next_depth);
+                target.nodes.push(Node::symbol("→", r"\to", SymbolClass::Relation));
+                match args[2].trim() {
+                    "inf" | "infinity" | "∞" => target.nodes.push(Node::symbol("∞", r"\infty", SymbolClass::Ordinary)),
+                    "-inf" | "-infinity" | "-∞" => {
+                        target.nodes.push(Node::char_symbol('-'));
+                        target.nodes.push(Node::symbol("∞", r"\infty", SymbolClass::Ordinary));
+                    }
+                    _ => target.nodes.extend(parse_datenburg_formula_depth(&args[2], next_depth).nodes),
+                }
+                MathList::from_nodes(vec![
+                    Node::BigOp { kind: BigOpKind::Limit, lower: Some(target), upper: None },
+                    Node::Delimiter { kind: DelimiterKind::Paren, body: parse_datenburg_formula_depth(&args[0], next_depth) },
+                ])
+            }
             "integral" | "integrate" => {
                 // integral(expr, x) or integral(expr, x, a, b)
+                if !matches!(args.len(), 2 | 4) || args.iter().any(String::is_empty) {
+                    return MathList::single(Node::Placeholder);
+                }
                 let body = args
                     .first()
                     .map(|a| parse_datenburg_formula_depth(a, next_depth))
@@ -1467,6 +1708,9 @@ impl<'a> FormulaParser<'a> {
             }
             "sum" | "prod" => {
                 // sum(body, var, start, end)
+                if args.len() != 4 || args.iter().any(String::is_empty) {
+                    return MathList::single(Node::Placeholder);
+                }
                 let kind = if lower == "sum" {
                     crate::ast::BigOpKind::Sum
                 } else {
@@ -1485,7 +1729,7 @@ impl<'a> FormulaParser<'a> {
                     lower: Some(lower_list),
                     upper,
                 }];
-                nodes.extend(body.nodes);
+                nodes.push(Node::Delimiter { kind: DelimiterKind::Paren, body });
                 MathList::from_nodes(nodes)
             }
             _ => {
@@ -1694,6 +1938,75 @@ fn match_scientific_number_prefix(s: &str) -> Option<usize> {
     Some(i)
 }
 
+pub(crate) fn is_callable_latex_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "sech"
+            | "csch"
+            | "asinh"
+            | "acosh"
+            | "atanh"
+            | "acoth"
+            | "asech"
+            | "acsch"
+            | "arsinh"
+            | "arcosh"
+            | "artanh"
+            | "arcoth"
+            | "arsech"
+            | "arcsch"
+            | "arcsinh"
+            | "arccosh"
+            | "arctanh"
+            | "arccoth"
+            | "arcsech"
+            | "arccsch"
+            | "acot"
+            | "asec"
+            | "acsc"
+            | "arccot"
+            | "arcsec"
+            | "arccsc"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "cbrt"
+            | "erf"
+            | "erfc"
+            | "erfi"
+            | "erfinv"
+            | "lgamma"
+            | "digamma"
+            | "Si"
+            | "Ci"
+            | "Ei"
+            | "li"
+            | "Ai"
+            | "Bi"
+            | "conj"
+            | "sign"
+            | "sgn"
+            | "re"
+            | "im"
+            | "lambertw"
+            | "polar"
+            | "rect"
+            | "sinc"
+            | "heaviside"
+            | "unit_step"
+            | "step"
+            | "dirac"
+            | "dirac_delta"
+            | "hypot"
+            | "atan2"
+            | "root"
+            | "nthroot"
+            | "pow"
+            | "beta"
+            | "gamma"
+    )
+}
+
 fn symmetric_delimiter_kind(left: char, right: char) -> Option<DelimiterKind> {
     match (left, right) {
         ('(', ')') => Some(DelimiterKind::Paren),
@@ -1708,305 +2021,5 @@ fn symmetric_delimiter_kind(left: char, right: char) -> Option<DelimiterKind> {
     }
 }
 
-/// Parse mhchem-style chemical formulas and reactions (`\ce{H2O + CO2 -> H2CO3}`, `\ce{Fe^{2+}}`).
-fn parse_chemistry_ce(raw: &str) -> MathList {
-    let mut nodes: Vec<Node> = Vec::new();
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Reaction arrows: `<=>`, `->`, `<-`
-        if i + 2 < chars.len() && chars[i] == '<' && chars[i + 1] == '=' && chars[i + 2] == '>' {
-            nodes.push(Node::symbol("⇌", "\\rightleftharpoons", SymbolClass::Relation));
-            i += 3;
-            continue;
-        }
-        if i + 1 < chars.len() && chars[i] == '-' && chars[i + 1] == '>' {
-            nodes.push(Node::symbol("→", "\\rightarrow", SymbolClass::Relation));
-            i += 2;
-            continue;
-        }
-        if i + 1 < chars.len() && chars[i] == '<' && chars[i + 1] == '-' {
-            nodes.push(Node::symbol("←", "\\leftarrow", SymbolClass::Relation));
-            i += 2;
-            continue;
-        }
-        // Explicit superscript charge `^{2+}` or `^+`
-        if ch == '^' {
-            i += 1;
-            let sup_list = if i < chars.len() && chars[i] == '{' {
-                i += 1;
-                let start = i;
-                let mut depth = 1;
-                while i < chars.len() && depth > 0 {
-                    if chars[i] == '{' {
-                        depth += 1;
-                    } else if chars[i] == '}' {
-                        depth -= 1;
-                    }
-                    if depth > 0 {
-                        i += 1;
-                    }
-                }
-                let s: String = chars[start..i].iter().collect();
-                if i < chars.len() && chars[i] == '}' {
-                    i += 1;
-                }
-                parse_latex(&s)
-            } else if i < chars.len() {
-                let c = chars[i];
-                i += 1;
-                MathList::single(Node::char_symbol(c))
-            } else {
-                MathList::new()
-            };
-            if let Some(prev) = nodes.pop() {
-                match prev {
-                    Node::Script { base, sub, .. } => nodes.push(Node::Script {
-                        base,
-                        sup: Some(sup_list),
-                        sub,
-                    }),
-                    other => nodes.push(Node::Script {
-                        base: MathList::single(other),
-                        sup: Some(sup_list),
-                        sub: None,
-                    }),
-                }
-            } else {
-                nodes.push(Node::Script {
-                    base: MathList::new(),
-                    sup: Some(sup_list),
-                    sub: None,
-                });
-            }
-            continue;
-        }
-        // Trailing stoichiometric digits after an element letter or `)` become subscripts (`H2O` -> `H_2 O`)
-        if ch.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            let num_str: String = chars[start..i].iter().collect();
-            let attach_as_sub = matches!(
-                nodes.last(),
-                Some(Node::Symbol { class: SymbolClass::Ordinary | SymbolClass::Close, .. })
-            );
-            if attach_as_sub {
-                let prev = nodes.pop().unwrap();
-                let sub_nodes: Vec<Node> = num_str.chars().map(Node::char_symbol).collect();
-                nodes.push(Node::Script {
-                    base: MathList::single(prev),
-                    sup: None,
-                    sub: Some(MathList::from_nodes(sub_nodes)),
-                });
-            } else {
-                for d in num_str.chars() {
-                    nodes.push(Node::char_symbol(d));
-                }
-            }
-            continue;
-        }
-        // Chemical element letters stay upright Roman (inherited from outer `StyleKind::Roman`)
-        if ch.is_ascii_alphabetic() {
-            nodes.push(Node::symbol(ch.to_string(), ch.to_string(), SymbolClass::Ordinary));
-            i += 1;
-            continue;
-        }
-        nodes.push(Node::char_symbol(ch));
-        i += 1;
-    }
-
-    MathList::from_nodes(nodes)
-}
-
-/// Parse siunitx-style unit macros (`\m/\s^2`, `\kilo\gram\cdot\m/\s^2`, `\ohm`, `\celsius`).
-fn parse_si_unit(raw: &str) -> MathList {
-    let normalized = raw
-        .replace("\\kilo", "k")
-        .replace("\\milli", "m")
-        .replace("\\micro", "μ")
-        .replace("\\nano", "n")
-        .replace("\\mega", "M")
-        .replace("\\giga", "G")
-        .replace("\\centi", "c")
-        .replace("\\meter", "m")
-        .replace("\\metre", "m")
-        .replace("\\second", "s")
-        .replace("\\gram", "g")
-        .replace("\\kelvin", "K")
-        .replace("\\ampere", "A")
-        .replace("\\volt", "V")
-        .replace("\\watt", "W")
-        .replace("\\joule", "J")
-        .replace("\\newton", "N")
-        .replace("\\pascal", "Pa")
-        .replace("\\hertz", "Hz")
-        .replace("\\ohm", "Ω")
-        .replace("\\celsius", "°C")
-        .replace("\\degree", "°")
-        .replace("\\per", "/")
-        .replace("\\m", "m")
-        .replace("\\s", "s")
-        .replace("\\kg", "kg");
-    parse_latex(&normalized)
-}
-
-/// Expand user-defined LaTeX macros (`\newcommand`, `\renewcommand`, `\def`, `\DeclareMathOperator`)
-/// before parsing into the AST. Bounded to 8 expansion passes to guarantee termination.
-pub fn expand_latex_macros(input: &str) -> String {
-    let mut macros: Vec<(String, usize, String)> = Vec::new();
-    let mut body = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0usize;
-
-    let read_braced = |chars: &[char], idx: &mut usize| -> String {
-        while *idx < chars.len() && chars[*idx].is_whitespace() {
-            *idx += 1;
-        }
-        if *idx < chars.len() && chars[*idx] == '{' {
-            *idx += 1;
-            let start = *idx;
-            let mut depth = 1usize;
-            while *idx < chars.len() && depth > 0 {
-                if chars[*idx] == '{' {
-                    depth += 1;
-                } else if chars[*idx] == '}' {
-                    depth -= 1;
-                }
-                if depth > 0 {
-                    *idx += 1;
-                }
-            }
-            let s: String = chars[start..*idx].iter().collect();
-            if *idx < chars.len() && chars[*idx] == '}' {
-                *idx += 1;
-            }
-            s
-        } else if *idx < chars.len() && chars[*idx] == '\\' {
-            let start = *idx;
-            *idx += 1;
-            while *idx < chars.len() && chars[*idx].is_ascii_alphabetic() {
-                *idx += 1;
-            }
-            chars[start..*idx].iter().collect()
-        } else if *idx < chars.len() {
-            let c = chars[*idx];
-            *idx += 1;
-            c.to_string()
-        } else {
-            String::new()
-        }
-    };
-
-    while i < chars.len() {
-        let rest: String = chars[i..].iter().collect();
-        if rest.starts_with("\\newcommand") || rest.starts_with("\\renewcommand") {
-            let prefix_len = if rest.starts_with("\\renewcommand") { 13 } else { 11 };
-            i += prefix_len;
-            if i < chars.len() && chars[i] == '*' {
-                i += 1;
-            }
-            let name = read_braced(&chars, &mut i).trim().to_string();
-            while i < chars.len() && chars[i].is_whitespace() {
-                i += 1;
-            }
-            let mut argc = 0usize;
-            if i < chars.len() && chars[i] == '[' {
-                i += 1;
-                let start = i;
-                while i < chars.len() && chars[i] != ']' {
-                    i += 1;
-                }
-                let n_str: String = chars[start..i].iter().collect();
-                argc = n_str.trim().parse::<usize>().unwrap_or(0).min(9);
-                if i < chars.len() && chars[i] == ']' {
-                    i += 1;
-                }
-            }
-            let replacement = read_braced(&chars, &mut i);
-            if name.starts_with('\\') && name.len() > 1 {
-                macros.push((name, argc, replacement));
-            }
-            continue;
-        }
-        if rest.starts_with("\\def")
-            && !rest
-                .chars()
-                .nth(4)
-                .is_some_and(|c| c.is_ascii_alphabetic())
-        {
-            i += 4;
-            let name = read_braced(&chars, &mut i).trim().to_string();
-            let replacement = read_braced(&chars, &mut i);
-            if name.starts_with('\\') && name.len() > 1 {
-                macros.push((name, 0, replacement));
-            }
-            continue;
-        }
-        if rest.starts_with("\\DeclareMathOperator") {
-            i += 20;
-            if i < chars.len() && chars[i] == '*' {
-                i += 1;
-            }
-            let name = read_braced(&chars, &mut i).trim().to_string();
-            let op_text = read_braced(&chars, &mut i);
-            if name.starts_with('\\') && name.len() > 1 {
-                macros.push((name, 0, format!("\\operatorname{{{}}}", op_text)));
-            }
-            continue;
-        }
-        body.push(chars[i]);
-        i += 1;
-    }
-
-    if macros.is_empty() {
-        return body;
-    }
-
-    // Sort longest macro names first so `\RR` matches before `\R`
-    macros.sort_by_key(|m| std::cmp::Reverse(m.0.len()));
-
-    let mut current = body;
-    for _pass in 0..8 {
-        let mut changed = false;
-        let cvec: Vec<char> = current.chars().collect();
-        let mut out = String::with_capacity(current.len());
-        let mut idx = 0usize;
-
-        while idx < cvec.len() {
-            if cvec[idx] == '\\' {
-                let start = idx;
-                let mut end = idx + 1;
-                while end < cvec.len() && cvec[end].is_ascii_alphabetic() {
-                    end += 1;
-                }
-                let cmd: String = cvec[start..end].iter().collect();
-                if let Some((_, argc, template)) = macros.iter().find(|(n, _, _)| n == &cmd) {
-                    idx = end;
-                    let mut expanded = template.clone();
-                    for a in 1..=*argc {
-                        let arg_val = read_braced(&cvec, &mut idx);
-                        expanded = expanded.replace(&format!("#{}", a), &arg_val);
-                    }
-                    out.push_str(&expanded);
-                    changed = true;
-                    continue;
-                }
-            }
-            out.push(cvec[idx]);
-            idx += 1;
-        }
-        current = out;
-        if !changed {
-            break;
-        }
-    }
-    current
-}
+mod extensions;
+pub use extensions::*;

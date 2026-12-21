@@ -1,6 +1,27 @@
 use std::process::Command;
 
 #[test]
+fn cli_exact_output_and_errors() {
+    let run = |mode, input| Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+        .args(["--to", mode, input]).output().unwrap();
+    for (mode, input, expected) in [
+        ("eval", "0.1+0.2", "3/10"),
+        ("taylor", "exp(x)", r"\frac{1}{120}"),
+        ("diff", "x^x", r"\ln\left(x\right) + 1"),
+        ("integrate", "x*sin(x)", r"-x\cos"),
+    ] {
+        let result = run(mode, input);
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(result.status.success() && text.contains(expected), "{input}: {text}");
+    }
+    for (input, message) in [("ln(0)", "tanım kümesi"), ("sqrt(-1)", "tanım kümesi"), ("exp(1000)", "taşma")] {
+        let result = run("eval", input);
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr).unwrap().contains(message));
+    }
+}
+
+#[test]
 fn cli_translates_evaluates_and_renders_svg() {
     let exe = env!("CARGO_BIN_EXE_rustmath-cli");
 
@@ -145,4 +166,62 @@ fn explicit_rounding_mode() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
     }
+}
+
+#[test]
+fn nested_decimal_ties_reach_the_cli() {
+    for (s, even, away) in [
+        ("sin(pi/6)+1", "2", "2"),
+        ("cos(pi/3)+1", "2", "2"),
+        ("0.5+sin(0)", "0", "1"),
+        ("sqrt(2)^2/4", "0", "1"),
+    ] {
+        for (mode, expected) in [("half-even", even), ("half-away", away)] {
+            let output = Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+                .args(["--to", "decimal", "--digits", "0", "--rounding", mode, s])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{s} {mode}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+        }
+    }
+}
+
+#[test]
+fn real_domain_radicals_and_integral_format() {
+    let run = |mode: &str, input: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+            .args(["--to", mode, input])
+            .output()
+            .unwrap()
+    };
+    for input in ["tan(pi/2)", "tan(-3*pi/2)", "(-8)^(1/2)", "sqrt(-1)*sqrt(-1)"] {
+        assert!(!run("eval", input).status.success(), "{input}");
+    }
+    assert!(run("eval", "tan(pi/2+0.000001)").status.success());
+    for (mode, input, expected) in [
+        ("eval", "2^(1/2)*2^(1/2)", "2"),
+        ("eval", "(-8)^(1/3)", "-2"),
+        ("integrate", "1/(x^2+1)", r"\arctan\left(x\right) + C"),
+    ] {
+        let output = run(mode, input);
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected, "{input}");
+    }
+}
+
+#[test]
+fn certified_and_search_modes() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rustmath-cli")).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(run(&["--to","decimal","--certified","--digits","6","ln(2)"]).trim(),"0.693147");
+    let de=run(&["--to","de","--bounds","x=-5,5","(x-2)^2"]);
+    let v:serde_json::Value=serde_json::from_str(&de).unwrap();
+    assert!(v["minimum"]["value"].as_f64().unwrap()<1e-10);
+    let multi=run(&["--to","lbfgs","--scale","--var","x=0","--bounds","x=-5,5","--starts","4","(x-2)^2"]);
+    let v:serde_json::Value=serde_json::from_str(&multi).unwrap();
+    assert_eq!(v["report"]["trials"].as_array().unwrap().len(),4);
+    assert!(run(&["--to","svg","--math-font","STIX Two Math","x+1"]).contains("<path"));
 }
