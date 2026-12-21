@@ -1,3 +1,0 @@
-# Use the desktop checkout for RustMath's optional CarbonPlot backend.
-# Standalone RustMath checkouts retain their published Git dependency.
-paths = ["../../CarbonPlot/crates/carbonplot-core"]
