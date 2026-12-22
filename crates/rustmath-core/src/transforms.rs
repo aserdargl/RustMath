@@ -39,6 +39,8 @@ use crate::complex::{eval_complex, polynomial_roots_complex, Complex};
 use crate::poly::{expand, factor_unipoly, rational_to_expr, simplify_radical_int, UniPoly};
 use crate::rational::Rational;
 
+mod expansion;
+pub(crate) use expansion::gated_sum;
 mod numeric;
 pub use numeric::{InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at};
 
@@ -61,13 +63,25 @@ pub fn laplace(f: &Expr, t: &str, s: &str) -> Result<Expr, String> {
 }
 
 /// Compute the symbolic inverse Laplace transform `L^{-1}{F(s)}(t)`.
+/// Recognized delay recurrences yield locally finite sums for positive
+/// times. At an actual jump the point value is left undefined.
 pub fn inverse_laplace(f: &Expr, s: &str, t: &str) -> Result<Expr, String> {
     crate::calculus::big_stack(move || {
         if s.is_empty() || t.is_empty() {
             return Err("Dönüşüm değişken adları boş olamaz".into());
         }
         let s_var = resolve_input_var(f, s);
-        let raw = inverse_laplace_expr(f, &s_var, t, 0)?;
+        let f = expansion::implicit_calls(f, &s_var);
+        if let Some(answer) = expansion::formula(&f, &s_var, t) {
+            return answer;
+        }
+        let raw = inverse_laplace_expr(&f, &s_var, t, 0).map_err(|err| {
+            if expansion::candidate(&f, true) {
+                format!("{err}. Sayısal ters dönüşüm için --at ile pozitif bir zaman verin")
+            } else {
+                err
+            }
+        })?;
         Ok(clean_transform_expr(&raw))
     })
 }

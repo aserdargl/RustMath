@@ -2467,6 +2467,9 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
             if matches!(end.as_ref(), Expr::Num(v) if *v == f64::INFINITY) {
                 return crate::series::infinite_sum(body, var, s, vars);
             }
+            if s == 0 && let Some(result) = crate::transforms::gated_sum(var, end, body, vars) {
+                return result;
+            }
             let e = discrete_bound(end, vars)?;
             if s.abs_diff(e) > 100_000 {
                 return Err("Toplam aralığı çok büyük".into());

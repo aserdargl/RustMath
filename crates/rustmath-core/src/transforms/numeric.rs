@@ -8,6 +8,7 @@ use super::{
 use Expr::*;
 mod branches;
 mod delays;
+mod spectral;
 
 const UNSUPPORTED: &str = "Ters Laplace için kutuplar veya azalma belirlenemedi";
 const DECAY: &str = "Dönüşüm sonsuzda azalmıyor (Dirac delta içerebilir)";
@@ -22,7 +23,8 @@ pub struct InverseLaplaceEstimate {
     pub error_estimate: f64,
 }
 
-/// Try the symbolic inverse first, then use checked numerical inversion.
+/// Use the finite delay expansion when available, otherwise try symbolic
+/// inversion followed by checked numerical inversion.
 pub fn inverse_laplace_at(
     f: &Expr,
     s: &str,
@@ -31,6 +33,9 @@ pub fn inverse_laplace_at(
     params: &HashMap<String, f64>,
 ) -> Result<f64, String> {
     let (f, s) = prepare(f, s, t_name, t_value, params)?;
+    if let Some(result) = super::expansion::evaluate(&f, &s, t_value) {
+        return result.map(|v| v.value);
+    }
     if let Ok(exact) = inverse_laplace(&f, &s, t_name)
         && let Ok(value) = eval(&exact, &HashMap::from([(t_name.to_owned(), t_value)]))
         && value.is_finite()
@@ -40,7 +45,8 @@ pub fn inverse_laplace_at(
     Ok(invert(&f, &s, t_value)?.value)
 }
 
-/// Invert a real causal transform by a parabolic Bromwich contour and an
+/// Invert a real causal transform by a locally finite delay expansion
+/// (refusing jump points), or by a parabolic Bromwich contour and an
 /// Euler-accelerated vertical line. Require agreement within 2e-8 (absolute
 /// below unit magnitude, relative otherwise). Positive time only. Extracts
 /// pure delays before integration and rejects impulses and unresolved poles.
@@ -81,7 +87,7 @@ fn prepare(
     }
     let values: Vec<_> = params.iter().map(|(k, v)| (k.as_str(), Num(*v))).collect();
     let refs: Vec<_> = values.iter().map(|(k, v)| (*k, v)).collect();
-    let f = crate::substitute_many(f, &refs);
+    let f = super::expansion::implicit_calls(&crate::substitute_many(f, &refs), &s);
     let mut vars = std::collections::BTreeSet::new();
     crate::cas::collect_vars(&f, &mut vars);
     if let Some(v) = vars
@@ -457,7 +463,10 @@ fn continue_powers(e: &Expr, s: &str) -> Expr {
     e.map_children(&mut |child| continue_powers(child, s))
 }
 
-fn invert(f: &Expr, s: &str, t: f64) -> Result<InverseLaplaceEstimate, String> {
+pub(super) fn invert(f: &Expr, s: &str, t: f64) -> Result<InverseLaplaceEstimate, String> {
+    if let Some(result) = super::expansion::evaluate(f, s, t) {
+        return result;
+    }
     if let Add(a, b) | Sub(a, b) = f {
         let l = invert(a, s, t)?;
         let r = invert(b, s, t)?;
@@ -494,7 +503,15 @@ fn invert(f: &Expr, s: &str, t: f64) -> Result<InverseLaplaceEstimate, String> {
     if dt == 0. {
         return Err("Gecikme sınırında sayısal ters dönüşüm belirsiz".into());
     }
-    let at = |time| quadrature(g, s, time, scale, &bounds, order);
+    let at = |time| {
+        let estimate = quadrature(g, s, time, scale, &bounds, order)?;
+        if let Some((value, error)) = spectral::residues(g, s, time) {
+            let value = scale * value;
+            let discrepancy = (estimate.value - value).abs();
+            return checked(value, estimate.error_estimate.max(discrepancy + scale.abs() * error));
+        }
+        Ok(estimate)
+    };
     if let Some(train) = &train {
         return train.sum(dt, at);
     }
@@ -679,7 +696,7 @@ fn quadrature(
     )
 }
 
-fn checked(value: f64, error_estimate: f64) -> Result<InverseLaplaceEstimate, String> {
+pub(super) fn checked(value: f64, error_estimate: f64) -> Result<InverseLaplaceEstimate, String> {
     if value.is_finite()
         && error_estimate.is_finite()
         && error_estimate <= 2e-8 * value.abs().max(1.)
