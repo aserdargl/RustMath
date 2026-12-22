@@ -29,6 +29,7 @@ fn print_usage() {
            CAS & Analiz: decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | mellin | hankel (--order ν) | pdsolve (--ic \"u(x,0)=...\") | ode-series (--point 0 --order 6) | limit | taylor | gradient | sets | matrix | closed | factor | expand | apart | together | collect\n\
                          steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-integrate (--conditional) | lean4-limit --point 0 | lean4-definite --point 0,1\n\
          \n\
+           risch            Temel integral, temel olmama kanıtı veya karar verilememe nedeni (--wrt x)\n\
          Seçenekler:\n\
            --var k=v|x      Değişken değeri (k=v, birden fazla kez) veya dsolve bağımsız değişkeni (x)\n\
            --ic \"y(0)=1\"    ODE başlangıç koşulu (birden fazla kez verilebilir; --to dsolve için)\n\
@@ -513,6 +514,18 @@ fn real_main() {
             } else {
                 eprintln!("Hata: İfade ayrıştırılamadı.");
                 std::process::exit(2);
+            }
+        }
+        "risch" => {
+            use rustmath_core::RischOutcome::*;
+            let expr = rustmath_core::mathlist_to_expr(&ast).unwrap_or_else(|e| {
+                eprintln!("Hata: {e}");
+                std::process::exit(2);
+            });
+            match rustmath_core::risch_integrate(&expr, &wrt) {
+                Elementary(a) => println!("Elementary: {} + C", expr_to_latex(&a)),
+                NonElementary { proof } => println!("NonElementary: {proof}"),
+                Undecided { reason } => println!("Undecided: {reason}"),
             }
         }
         "integrate" => {
