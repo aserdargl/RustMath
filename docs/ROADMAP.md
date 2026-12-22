@@ -28,7 +28,9 @@ kabul kapısından geçer.
 - trigsimp: çift/yarım açı, toplam-çarpım, `1+tan² = sec²`; log kuralları varsayımlarla (`assumptions.rs`).
 - **Yapıldı:** `together`, iç içe kök açma (`√(3+2√2) = 1+√2`), `sin²+cos² = 1`, `2 sin x cos x = sin 2x`.
 - **Yapıldı (2):** `1+tan² = sec²`, `sin x cos y + cos x sin y = sin(x+y)`.
-- **Kalan:** varsayımlı log birleştirme; tanım kümesini genişleten `sin 2x / cos x → 2 sin x` bilerek yapılmaz.
+- **Yapıldı (3):** varsayımlı logaritma birleştirme ve açma (`--to logcombine`, `--to logexpand`, `--assume "x>0"`); pozitifliği
+  kanıtlanmayan terim olduğu gibi kalır.
+- Tanım kümesini genişleten `sin 2x / cos x → 2 sin x` bilerek yapılmaz.
 
 ## WP13 — Denklem, eşitsizlik, küme eksikleri
 - Trigonometrik ve üstel eşitsizlikler (periyodik aralık aileleri, monoton dönüşüm).
@@ -57,7 +59,11 @@ kabul kapısından geçer.
   ζ(3), G, ln 2, Wallis 2/π, π coth π …), sonsuz seri ıraksama tespiti, `∫e^{x²}` → `erfi`.
 - **Yapıldı (2):** çok değişkenli limitler, genel yollarda kontur integrali, Mellin/Hankel, dilogaritma ve eliptik integraller,
   `1/√(s²±a²)` ve `e^{-k√s}` ters Laplace dönüşümleri, `ψ⁽ⁿ⁾(x)`.
-- **Kalan:** tam Risch algoritması ("temel kapalı form yok" kanıtı), Bromwich sayısal ters dönüşüm.
+- **Yapıldı (3):** Risch karar yordamı (`--to risch`): Q(x) üzerinde iç içe log/üstel kuleler, trigonometrik girdi, tek karekök
+  `√P(x)` ve Chebyshev ölçütü. Sonuç temel integral, "temel kapalı form yok" kanıtı ya da `Undecided` olur.
+- **Yapıldı (4):** tablo dışı sayısal ters Laplace (`--to ilaplace --at t`); iki bağımsız kontur anlaşmazsa değer verilmez.
+- **Kalan:** genel cebirsel uzantılar ve karışık kuleler (`√(sin x)`, `√x eˣ`), pozitif cinsli eğrilerde torsiyon testi, sembolik
+  parametreler, kutupları yalnız sayısal bulunabilen ters Laplace dönüşümleri (`1/(s sinh s)`, `1/(s − e^{-s})`).
 
 ## WP16 — ODE 2
 - Airy/Bessel tipi denklemler özel fonksiyon çözümleriyle; Frobenius seri çözümleri.
@@ -67,14 +73,18 @@ kabul kapısından geçer.
   (`y' = y² + x`, `y' = x² + y²`), mertebe düşürme (y veya x içermeyen 2. mertebe). Özel fonksiyonlar scipy ile 13/13.
 - **Yapıldı (2):** Frobenius ve Taylor seri çözümleri (`--to ode-series`), tekrarlı karmaşık özdeğerler, `y'' = a y³ + b y` ve sarkaç
   (Jacobi fonksiyonları), PDE'ler (`--to pdsolve`: taşınım, Burgers tipi, ısı, dalga, Laplace).
-- **Kalan:** değişken katsayılı genel sistemler, ikiden çok uzay boyutunda PDE'ler.
+- **Yapıldı (3):** değişken katsayılı lineer sistemler (değişmeli, üçgensel, Euler, skaler indirgeme, parametrelerin değişimi;
+  kapalı form yoksa etiketli Taylor serisi ve denetimli RK45).
+- **Yapıldı (4):** çok boyutlu ısı, dalga, Laplace, Poisson ve taşınım denklemleri (kutu bölgede karma sınır koşulları, tüm uzayda
+  Gauss çekirdeği ve düzlem dalgalar).
+- **Kalan:** değişken katsayılı PDE'ler, ısı/dalgada homojen olmayan sınır koşulları, genel Kirchhoff başlangıç verisi.
 
 ## WP17 — Sertifikalı hassasiyet
 - atan, asin, acos, sinh ailesi, Γ, erf için aralık aritmetiğiyle kanıtlı kapsama (certified mode).
 - **Yapıldı:** arctan, arcsin, arccos, arccot, atan2, sinh/cosh/tanh/coth/sech/csch, arsinh/arcosh/artanh, cot/sec/csc,
   log₂, log_b, erf, erfc, Γ (x! ve negatif kesirli x dahil), Beta, hypot; 40 basamakta bağımsız referansla 21/21.
 - **Yapıldı (2):** γ, Si, Ci, Ei, E₁, li, ζ, Bessel J/Y/I/K, Airy ve türevleri.
-- **Kalan:** polilogaritma, Lambert W ve eliptik fonksiyonlar için sertifikalı kapsama.
+- **Yapıldı (3):** polilogaritma, gerçel Lambert W dalları, tam ve eksik eliptik integraller, Jacobi sn/cn/dn.
 
 ## WP18 — Adlandırma ve arayüz
 - `\operatorname{Ai}'(x)`, `\operatorname{Bi}'(x)`, `\psi^{(n)}(x)` LaTeX adları ve gidiş-dönüş.
