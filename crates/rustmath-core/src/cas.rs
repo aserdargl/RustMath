@@ -2017,6 +2017,7 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     }
                     crate::special::polygamma(ni as u32, *x)
                 }
+                ("jzero" | "legendre_p" | "chebyshev_t" | "laguerre_l", [a,b]) => crate::pde::spectral_value(name,*a,*b),
                 ("bessel_j" | "besselj" | "J", [n, x]) => crate::special::bessel_j(*n, *x),
                 ("bessel_y" | "bessely" | "Y", [n, x]) => crate::special::bessel_y(*n, *x),
                 ("bessel_i" | "besseli" | "I", [n, x]) => crate::special::bessel_i(*n, *x),

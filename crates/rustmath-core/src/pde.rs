@@ -10,6 +10,15 @@
 //!
 //! Derivatives are written `u_t`, `u_{xx}` or `\frac{\partial^2 u}{\partial x^2}`.
 //! Three or more arguments use tensor products on boxes or whole-space evolution.
+//!
+//! Variable coefficients also accept divergence notation `((1+x) u_x)_x`.
+//! Give time data at zero (both displacement and velocity for waves) or
+//! terminal data `V(S,1)=max(S-100,0)` for backward pricing equations.
+//! Radial data use a regular centre by default, e.g. `u(r,0)=J_0(jzero(0,1)*r)`,
+//! `u(1,t)=0`. A centre condition may also be written `u(0,t)=bounded`.
+//! For polar harmonics use `theta` or `θ` and evaluate with the variable `θ`.
+//! Use [pdsolve_at] for a numerical value on a regular interval. Robin
+//! conditions use coordinate derivatives, e.g. `u_x(1,t)+2*u(1,t)=0`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -19,6 +28,9 @@ use crate::cas::{Expr, collect_vars, differentiate, eval, mathlist_to_expr, simp
 use crate::poly::UniPoly;
 
 mod multidim;
+mod variable;
+pub use variable::{PdeEstimate, pdsolve_at};
+pub(crate) use variable::special as spectral_value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdeSolution {
@@ -159,61 +171,74 @@ struct Problem {
     conditions: Vec<Condition>,
 }
 
+fn read_equation(equation: &str) -> Result<(String, Vec<char>, Expr), String> {
+    let mut list = rewrite_partials(&crate::parse_auto(&variable::prepare(equation)?));
+    let mut signature = None;
+    multidim::arguments(&mut list, &mut signature)?;
+    let parsed = variable::expand_flux(mathlist_to_expr(&list)?)?;
+    let residual = match &parsed {
+        Expr::Equation(l, r) => sub((**l).clone(), (**r).clone()),
+        e => e.clone(),
+    };
+    let names = free(&residual);
+    let derivatives: Vec<(&str, &str)> = names
+        .iter()
+        .filter_map(|n| n.split_once('_'))
+        .map(|(f, d)| (f, d.trim_matches(['{', '}'])))
+        .filter(|(f, d)| f.chars().count() == 1 && !d.is_empty() && d.chars().all(|c| c.is_ascii_alphabetic() || c == 'θ'))
+        .collect();
+    let func = derivatives.first().ok_or("Denklemde u_t, u_{xx} gibi kısmi türev yok")?.0.to_string();
+    if derivatives.iter().any(|d| d.0 != func) {
+        return Err("Tek bilinmeyen fonksiyonlu denklemler destekleniyor".into());
+    }
+    let mut vars: Vec<char> = derivatives.iter().flat_map(|d| d.1.chars()).collect::<BTreeSet<_>>().into_iter().collect();
+    // time last; otherwise alphabetical
+    vars.sort_by_key(|c| (*c == 't', *c));
+    if let Some((name, args)) = signature {
+        if name != func || !vars.iter().all(|v| args.contains(v)) || args.contains(&'t') != vars.contains(&'t') {
+            return Err("Fonksiyon argümanları türevlerle uyuşmuyor.".into());
+        }
+        vars = args;
+    }
+    Ok((func, vars, residual))
+}
+
+fn read_problem(func: String, vars: Vec<char>, residual: Expr, conditions: &[&str]) -> Result<Problem, String> {
+    let names = free(&residual);
+    let [x, t] = vars[..] else { return Err("İki bağımsız değişkenli denklemler destekleniyor".into()) };
+    let (x, t) = (x.to_string(), t.to_string());
+    let residual = crate::calculus::products(&residual, &[&x, &t]);
+    let conditions = conditions
+        .iter()
+        .map(|c| {
+            let mut c = variable::condition(c, &func, &x)?;
+            c.value = crate::calculus::products(&c.value, &[&x, &t]);
+            if c.args.len() != 2 {
+                return Err("Koşulda iki argüman olmalı: u(x,0)".to_string());
+            }
+            Ok(c)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut coeffs = BTreeMap::new();
+
+    for name in names.iter().filter(|n| **n == func || n.starts_with(&format!("{func}_"))) {
+        let letters: String = name.split_once('_').map_or(String::new(), |p| p.1.trim_matches(['{', '}']).to_string());
+        if coeffs.insert(letters, simplify(&differentiate(&residual, name)?)).is_some() {
+            return Err("Türev gösterimi tutarsız.".into());
+        }
+    }
+    Ok(Problem { func, x, t, residual, coeffs, conditions })
+}
+
+/// Solve a scalar PDE. The method describes the domain of variable-coefficient solutions.
 pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, String> {
     crate::calculus::big_stack(move || {
-        let mut list = rewrite_partials(&crate::parse_auto(&multidim::braces(equation)));
-        let mut signature = None;
-        multidim::arguments(&mut list, &mut signature)?;
-        let parsed = mathlist_to_expr(&list)?;
-        let residual = match &parsed {
-            Expr::Equation(l, r) => sub((**l).clone(), (**r).clone()),
-            e => e.clone(),
-        };
-        let names = free(&residual);
-        let derivatives: Vec<(&str, &str)> = names
-            .iter()
-            .filter_map(|n| n.split_once('_'))
-            .map(|(f, d)| (f, d.trim_matches(['{', '}'])))
-            .filter(|(f, d)| f.chars().count() == 1 && !d.is_empty() && d.chars().all(|c| c.is_ascii_lowercase()))
-            .collect();
-        let func = derivatives.first().ok_or("Denklemde u_t, u_{xx} gibi kısmi türev yok")?.0.to_string();
-        if derivatives.iter().any(|d| d.0 != func) {
-            return Err("Tek bilinmeyen fonksiyonlu denklemler destekleniyor".into());
-        }
-        let mut vars: Vec<char> = derivatives.iter().flat_map(|d| d.1.chars()).collect::<BTreeSet<_>>().into_iter().collect();
-        // time last; otherwise alphabetical
-        vars.sort_by_key(|c| (*c == 't', *c));
-        if let Some((name, args)) = signature {
-            if name != func || !vars.iter().all(|v| args.contains(v)) || args.contains(&'t') != vars.contains(&'t') {
-                return Err("Fonksiyon argümanları türevlerle uyuşmuyor.".into());
-            }
-            vars = args;
-        }
+        let (func, vars, residual) = read_equation(equation)?;
         if vars.len() > 2 || conditions.iter().any(|c| c.split_once(')').is_some_and(|(lhs,_)| lhs.matches(',').count() >= 2)) {
             return multidim::solve(func, vars, residual, conditions);
         }
-        let [x, t] = vars[..] else { return Err("İki bağımsız değişkenli denklemler destekleniyor".into()) };
-        let (x, t) = (x.to_string(), t.to_string());
-        let residual = crate::calculus::products(&residual, &[&x, &t]);
-        let conditions = conditions
-            .iter()
-            .map(|c| {
-                let mut c = parse_condition(c, &func)?;
-                c.value = crate::calculus::products(&c.value, &[&x, &t]);
-                if c.args.len() != 2 {
-                    return Err("Koşulda iki argüman olmalı: u(x,0)".to_string());
-                }
-                Ok(c)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut coeffs = BTreeMap::new();
-        let mut linear = vec![];
-        for name in names.iter().filter(|n| **n == func || n.starts_with(&format!("{func}_"))) {
-            let letters: String = name.split_once('_').map_or(String::new(), |p| p.1.trim_matches(['{', '}']).to_string());
-            coeffs.insert(letters, simplify(&differentiate(&residual, name)?));
-            linear.push(name.clone());
-        }
-        let p = Problem { func, x, t, residual, coeffs, conditions };
+        let p = read_problem(func, vars, residual, conditions)?;
+        let linear = free(&p.residual).into_iter().filter(|n| *n == p.func || n.starts_with(&format!("{}_",p.func))).collect::<Vec<_>>();
         let unknown = |e: &Expr| free(e).iter().any(|v| linear.contains(v));
         // nonlinear transport u_t + k u u_x = 0
         if let [("t", a), ("x", b)] = p.first_order()[..]
@@ -226,7 +251,11 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
         if p.coeffs.values().any(unknown) {
             return Err("Doğrusal olmayan kısmi diferansiyel denklem desteklenmiyor".into());
         }
-        let rest = linear.iter().fold(p.residual.clone(), |e, n| substitute(&e, n, &num(0.0)));
+        let (_, rest) = crate::linear::decompose(&p.residual, &linear)?;
+        let variable = p.coeffs.values().any(|c| free(c).contains(&p.x) || free(c).contains(&p.t));
+        if p.coeffs.keys().all(|d| d.chars().count() <= 1) && (!is_zero(&rest) || variable) {
+            return variable::transport(&p.func, &[p.x.clone(),p.t.clone()], &p.residual, &p.conditions);
+        }
         if !is_zero(&rest) {
             return Err("Kaynak terimli (homojen olmayan) kısmi diferansiyel denklem desteklenmiyor".into());
         }
@@ -236,9 +265,8 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
         if orders.iter().all(|o| o.len() == 1) {
             return p.transport();
         }
-        let constant = p.coeffs.values().all(|c| !free(c).contains(x) && !free(c).contains(t));
-        if !constant {
-            return Err("Değişken katsayılı ikinci mertebe denklem desteklenmiyor".into());
+        if variable || (orders.contains(&xx.as_str()) && orders.contains(&x) && orders.contains(&t)) {
+            return variable::solve(&p);
         }
         let has = |a: &str, b: &str| orders.len() == 2 && orders.contains(&a) && orders.contains(&b);
         if has(&xx, t) {

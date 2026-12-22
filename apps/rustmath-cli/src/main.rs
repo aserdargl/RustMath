@@ -43,6 +43,7 @@ fn print_usage() {
                             --ic \"u(0,y,z,t)=0\" veya --ic \"u_x(1,y,z,t)=0\". Sıra alfabetik, t sonda.\n\
            --wrt x          Türev/integral/limit/Taylor/dsolve/dönüşüm kaynak değişkeni (varsayılan: x; dönüşümlerde t/s/ω/n)\n\
            --to-var s       Dönüşüm hedef değişkeni (--to laplace/ilaplace/fourier/ifourier/ztrans/iztrans; varsayılan: s/t/ω/z/n)\n\
+           --at \"x=0.3,t=0.1\"  pdsolve için sayısal aralık çözümü ve hata tahmini\n\
            --at 1.5         --to ilaplace için pozitif zaman (önce sembolik, sonra sayısal)\n\
            --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
            --order 5        Taylor serisi mertebesi (varsayılan: 5)\n\
@@ -79,6 +80,7 @@ fn real_main() {
     let mut certified=false;
     let mut assumptions = rustmath_core::AssumptionContext::new();
     let mut at = None;
+    let mut pde_point = None;
     let mut conditional = false;
     let mut rounding = rustmath_core::Rounding::HalfAway;
     let mut digits = 50u32;
@@ -116,6 +118,11 @@ fn real_main() {
             }
             "--certified" => {certified=true;}
             "--at" => {
+                if let Some(raw) = args.get(i+1).filter(|v| v.contains('=')) {
+                    pde_point = Some(raw.as_str());
+                    i += 2;
+                    continue;
+                }
                 at = Some(args.get(i+1).and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| {
                     eprintln!("--at için pozitif bir zaman verin");
                     std::process::exit(2)
@@ -317,6 +324,10 @@ fn real_main() {
         return;
     }
 
+    if pde_point.is_some() && target != "pdsolve" {
+        eprintln!("Koordinatlı --at yalnızca pdsolve ile kullanılabilir");
+        std::process::exit(2);
+    }
     if at.is_some() && target != "ilaplace" {
         eprintln!("--at yalnızca ilaplace ile kullanılabilir");
         std::process::exit(2);
@@ -943,9 +954,25 @@ fn real_main() {
         }
         "pdsolve" => {
             let conditions: Vec<&str> = ics_raw.iter().map(String::as_str).collect();
+            if let Some(raw) = pde_point {
+                let point = raw.split(',').map(|part| {
+                    let (k, v) = part.split_once('=')?;
+                    Some((k.trim(), v.trim().parse::<f64>().ok()?))
+                }).collect::<Option<Vec<_>>>();
+                let result = point.ok_or_else(|| "--at için x=0.3,t=0.1 gibi bir nokta verin".to_string())
+                    .and_then(|point| rustmath_core::pde::pdsolve_at(&input, &conditions, &point));
+                match result {
+                    Ok(s) => println!("{}\n{} (tahmini mutlak hata {:.3e})", s.method, s.value, s.error_estimate),
+                    Err(e) => {
+                        eprintln!("KDD Hatası: {e}");
+                        std::process::exit(2);
+                    }
+                }
+                return;
+            }
             match rustmath_core::pde::pdsolve(&input, &conditions) {
                 Ok(sol) => {
-                    if sol.method.contains("yayılım katsayısı > 0") {
+                    if sol.method.contains("yayılım katsayısı > 0") || sol.method.starts_with("Doğrulanmış çözüm") {
                         eprintln!("{}", sol.method);
                     }
                     println!("{}", sol.to_latex());
