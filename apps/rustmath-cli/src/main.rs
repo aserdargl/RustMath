@@ -569,10 +569,14 @@ fn real_main() {
                 eprintln!("Hata: {e}");
                 std::process::exit(2);
             });
-            match rustmath_core::risch_integrate(&expr, &wrt) {
+            let result = rustmath_core::risch_integrate_with_conditions(&expr, &wrt);
+            match result.outcome {
                 Elementary(a) => println!("Elementary: {} + C", expr_to_latex(&a)),
                 NonElementary { proof } => println!("NonElementary: {proof}"),
                 Undecided { reason } => println!("Undecided: {reason}"),
+            }
+            if !result.conditions.is_empty() {
+                println!("Koşullar: {}", result.conditions.join(", "));
             }
         }
         "integrate" => {

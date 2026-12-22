@@ -8,6 +8,9 @@ mod algebraic;
 mod binomial;
 mod field;
 mod linear;
+mod mixed;
+mod parameters;
+mod radical;
 mod rational;
 mod rde;
 mod reduce;
@@ -74,6 +77,15 @@ fn check_size(e: &Expr, n: usize) -> Result<()> {
         }
         match x {
             Num(_) | ExactInt(_) | Var(_) => {}
+            Piecewise(branches) if n > 2048 => {
+                for (a, cond) in branches {
+                    stack.push((a, d + 1));
+                    if let crate::Condition::Compare(x, _, y) = cond {
+                        stack.push((x, d + 1));
+                        stack.push((y, d + 1));
+                    }
+                }
+            }
             Neg(a) | Abs(a) | Call(_, a) => stack.push((a, d + 1)),
             Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
                 stack.push((a, d + 1));
@@ -189,21 +201,21 @@ const SAMPLES: &[f64] = &[
 // A formal obstruction also holds over C. Do not present it as a real
 // result when we cannot even find a regular real evaluation neighborhood.
 // These probes can only veto a proof, never establish one.
-fn real_sample(e: &Expr, var: &str) -> bool {
+fn real_sample(e: &Expr, var: &str, mut env: std::collections::HashMap<String, f64>) -> bool {
     SAMPLES.iter().any(|&x| {
         [-1e-6, 0., 1e-6].iter().all(|&h| {
-            crate::eval(
-                e,
-                &std::collections::HashMap::from([(var.to_owned(), x + h)]),
-            )
-            .is_ok_and(f64::is_finite)
+            env.insert(var.to_owned(), x + h);
+            crate::eval(e, &env).is_ok_and(f64::is_finite)
         })
     })
 }
 
-fn verify(e: &Expr, out: &Expr, var: &str) -> bool {
-    use std::collections::HashMap;
-    let mut env = HashMap::new();
+fn verify(
+    e: &Expr,
+    out: &Expr,
+    var: &str,
+    mut env: std::collections::HashMap<String, f64>,
+) -> Option<bool> {
     let mut count = 0;
     // Check the rendered AST independently of field arithmetic. A symmetric
     // five-point stencil avoids the CAS simplifier and its domain assumptions.
@@ -240,60 +252,217 @@ fn verify(e: &Expr, out: &Expr, var: &str) -> bool {
             });
             let refined = (b - a) / (2. * tiny);
             if !refined.is_finite() || (refined - target).abs() > 2e-5 * scale {
-                return false;
+                return Some(false);
             }
         }
         count += 1;
         if count >= 5 {
-            return true;
+            return Some(true);
         }
     }
-    count >= 3
+    (count >= 3).then_some(true)
 }
 
-fn decide(e: &Expr, var: &str) -> Result<Expr> {
+fn transcendental(e: &Expr, t: &mut Tower) -> Result<Expr> {
+    let f = t.build(e)?;
+    match t.integrate(t.steps.len(), f.clone()) {
+        Err(Failure::Proof(p)) => {
+            for s in &t.steps[t.base..] {
+                t.leading(&s.rate)?;
+            }
+            let family = t.polynomial_exception(&f)?;
+            Err(Failure::Proof(format!("{} {p} {family}", t.description())))
+        }
+        r => r,
+    }
+}
+
+fn decide(expr: &Expr, var: &str, conditions: &mut Vec<String>) -> Result<Expr> {
     field::reset();
-    check_size(e, 2048)?;
+    check_size(expr, 2048)?;
     if var.is_empty() || matches!(var, "e" | "pi" | "π" | "γ" | "euler_gamma") {
         return Err("Geçersiz integral değişkeni".into());
     }
-    let mut t = Tower::new(var);
-    let anti = if algebraic::needed(e)? {
-        algebraic::integrate(e, var)?
-    } else {
-        let f = t.build(e)?;
-        match t.integrate(t.steps.len(), f) {
-            Err(Failure::Proof(p)) => {
-                return Err(Failure::Proof(format!("{} {p}", t.description())));
+    if var == parameters::LOG2
+        || parameters::names(expr, var)
+            .iter()
+            .any(|v| v == parameters::LOG2)
+    {
+        return Err("Geçersiz simge".into());
+    }
+    let e = parameters::normalize(expr);
+    check_size(&e, 2048)?;
+    let names = parameters::names(&e, var);
+    if names.len() > 8 {
+        return Err(LIMIT.into());
+    }
+    if names
+        .iter()
+        .any(|s| matches!(s.as_str(), "γ" | "euler_gamma"))
+    {
+        return Err("Euler sabitinin cebirsel bağımsızlığı bilinmiyor".into());
+    }
+    let independent = names.iter().filter(|s| !parameters::free(s)).count() <= 1;
+    let generic = names.iter().any(|s| parameters::free(s));
+    let mut t = Tower::with_constants(var, &names);
+    if generic {
+        field::track(names.len());
+    }
+    let result = if algebraic::needed(&e)? {
+        if names.is_empty() {
+            match algebraic::integrate(&e, var) {
+                Err(Failure::Unknown(reason)) if reason != LIMIT => {
+                    mixed::integrate(&e, &mut t, &names)
+                }
+                r => r,
             }
-            r => r?,
+        } else {
+            mixed::integrate(&e, &mut t, &names)
         }
+    } else if let Some(inverse) = mixed::inverse(&e) {
+        mixed::invert(&e, &mut t, inverse)
+    } else {
+        transcendental(&e, &mut t)
+    };
+    let envs = parameters::environments(&names);
+    let required = if generic { 4 } else { 1 };
+    if generic {
+        parameters::conditions(expr, var, conditions)?;
+    }
+    let anti = match result {
+        Err(Failure::Proof(mut p)) => {
+            if !independent {
+                return Err("π, e ve ln(2) için ortak cebirsel bağımsızlık varsayılamaz".into());
+            }
+            if envs
+                .into_iter()
+                .filter(|env| real_sample(expr, var, env.clone()))
+                .take(required)
+                .count()
+                < required
+            {
+                return Err("Gerçel tanım aralığı doğrulanamadı".into());
+            }
+            if generic {
+                for v in field::pivots() {
+                    t.leading(&v)?;
+                }
+                for condition in t.exceptions.take() {
+                    if !conditions.contains(&condition) {
+                        conditions.push(condition);
+                    }
+                }
+                let vars = names
+                    .iter()
+                    .filter(|v| parameters::free(v))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let extra = conditions.join(", ");
+                p = format!(
+                    "Yalnız genel (cebirsel bağımsız) parametreler için ({vars}). Özel değerler ayrıca incelenmeli. {extra} {p}"
+                );
+            }
+            return Err(Failure::Proof(p));
+        }
+        r => r?,
+    };
+    let anti = if names.iter().any(|s| s == parameters::LOG2) {
+        mixed::replace(
+            &anti,
+            &Expr::Var(parameters::LOG2.into()),
+            &call("ln", num(2)),
+        )
+    } else {
+        anti
     };
     check_size(&anti, 8192)?;
-    let out = guard(e, &anti);
+    let out = guard(expr, &anti);
     check_size(&out, 12288)?;
-    if !verify(e, &out, var) {
-        return Err("Türev yeterli sayıda noktada doğrulanamadı".into());
+    if generic {
+        parameters::conditions(&out, var, conditions)?;
     }
-    Ok(out)
+    let mut verified = 0;
+    for env in envs {
+        match verify(expr, &out, var, env) {
+            Some(false) => return Err("Türev doğrulaması başarısız".into()),
+            Some(true) => verified += 1,
+            None => continue,
+        }
+        if verified >= required {
+            return Ok(out);
+        }
+    }
+    Err("Türev yeterli sayıda noktada doğrulanamadı".into())
 }
 
-/// Decide elementary integrability when a regular tower and a complete
-/// reduction can be certified. Unsupported cases return `Undecided`.
-pub fn risch_integrate(expr: &Expr, var: &str) -> RischOutcome {
+/// A Risch decision and its specialization restrictions. The original
+/// integrand's real domain is always required. Obstructions with free
+/// parameters are generic, even when no additional exclusions were found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RischResult {
+    /// Verified primitive, obstruction certificate, or reason for refusal.
+    pub outcome: RischOutcome,
+    /// Additional conditions, in Turkish, on the generic answer.
+    pub conditions: Vec<String>,
+}
+
+/// Decide elementary integrability over the rational function field of
+/// independent free parameters. Use this entry point to retain conditions.
+pub fn risch_integrate_with_conditions(expr: &Expr, var: &str) -> RischResult {
     use RischOutcome::*;
     crate::calculus::big_stack(|| {
-        Ok(match decide(expr, var) {
+        let mut conditions = vec![];
+        let result = decide(expr, var, &mut conditions);
+        field::pivots();
+        let outcome = match result {
             Ok(a) => Elementary(a),
-            Err(Failure::Proof(proof)) if real_sample(expr, var) => NonElementary { proof },
-            Err(Failure::Proof(_)) => Undecided {
-                reason: "Gerçel tanım aralığı doğrulanamadı".into(),
-            },
+            Err(Failure::Proof(proof)) => NonElementary { proof },
             Err(Failure::Unknown(reason)) => Undecided { reason },
             Err(Failure::Refine(..)) => Undecided {
                 reason: LIMIT.into(),
             },
+        };
+        if matches!(outcome, Undecided { .. }) {
+            conditions.clear();
+        }
+        Ok(RischResult {
+            outcome,
+            conditions,
         })
     })
-    .unwrap_or_else(|reason| Undecided { reason })
+    .unwrap_or_else(|reason| RischResult {
+        outcome: Undecided { reason },
+        conditions: vec![],
+    })
+}
+
+/// Decide elementary integrability. With free symbols the answer is generic.
+/// See [`risch_integrate_with_conditions`] before specializing a parameter.
+pub fn risch_integrate(expr: &Expr, var: &str) -> RischOutcome {
+    risch_integrate_with_conditions(expr, var).outcome
+}
+
+pub(crate) fn composite_power(e: &Expr, var: &str) -> bool {
+    use Expr::*;
+    if !matches!(e, Add(..) | Sub(..) | Mul(..) | Div(..)) || check_size(e, 2048).is_err() {
+        return false;
+    }
+    let mut stack = vec![e];
+    while let Some(x) = stack.pop() {
+        match x {
+            Pow(a, b)
+                if parameters::names(a, "").iter().any(|s| s == var)
+                    && parameters::names(b, var)
+                        .iter()
+                        .any(|s| parameters::free(s)) =>
+            {
+                return true;
+            }
+            Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+            Neg(a) => stack.push(a),
+            _ => {}
+        }
+    }
+    false
 }

@@ -1,7 +1,7 @@
 //! A single quadratic function field and Chebyshev binomial differentials.
 use super::*;
 
-fn constant(e: &Expr) -> Result<Option<F>> {
+pub(super) fn constant(e: &Expr) -> Result<Option<F>> {
     use Expr::*;
     Ok(match e {
         Num(_) | ExactInt(_) => Some(literal(e)?),

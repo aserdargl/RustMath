@@ -50,10 +50,11 @@ impl Tower {
             rp = rp.mul(r)?.rem(b)?;
             // Euler trace: Tr(h) = [t^(n-1)] (h b' mod b).
             let tr = rp.mul(&db)?.rem(b)?.at(b.deg() as usize - 1);
-            if tr.level() > 0 {
-                if l == 1 {
+            if tr.level() >= self.base {
+                if l == self.base {
                     return Err("Rasyonel kalıntı doğrulanamadı".into());
                 }
+                self.leading(&self.d(&tr)?)?;
                 return Err(Failure::Proof(format!(
                     "Liouville ve Rothstein–Trager: {} modülünde kalıntı {}. Kalıntıların {k}. kuvvet toplamı {} sabit değil.",
                     self.show(&F::poly(l, b.clone()))?,
@@ -85,8 +86,10 @@ impl Tower {
         while b.deg() > 0 {
             if let Some(c) = if r.deg() <= 0 {
                 Some(r.at(0))
-            } else {
+            } else if rt.0.iter().all(|v| v.as_q().is_some()) {
                 rational_root(&rt)?
+            } else {
+                None
             } {
                 let gcd = b.gcd(&r.sub(&P::from(c.clone()))?)?;
                 if gcd.deg() < 1 {
@@ -99,7 +102,7 @@ impl Tower {
                 b = b.exact(&gcd)?;
                 rt = rt.exact(&P(vec![c.neg(), int(1)]))?;
                 r = r.rem(&b)?;
-            } else if l == 1
+            } else if l == self.base
                 && (b.deg() == 3 || (b.deg() == 4 && b.at(1).is_zero() && b.at(3).is_zero()))
                 && b.0.iter().chain(r.0.iter()).all(|v| v.as_q().is_some())
             {
@@ -109,6 +112,12 @@ impl Tower {
                 } else {
                     rational::biquadratic(self, &proper, &b)?
                 };
+                *out = plus(out.clone(), term);
+                f = f.sub(&F::frac(l, proper, b)?)?;
+                break;
+            } else if b.deg() == 2 && l == self.base && self.base > 1 && r.deg() == 1 {
+                let proper = r.mul(&b.partial()?)?.rem(&b)?;
+                let term = rational::parameter_pair(self, &proper, &b)?;
                 *out = plus(out.clone(), term);
                 f = f.sub(&F::frac(l, proper, b)?)?;
                 break;
@@ -151,8 +160,8 @@ impl Tower {
     }
 
     pub fn integrate(&self, l: usize, f: F) -> Result<Expr> {
-        if f.level() == 0 {
-            return Ok(times(self.real(&f)?, self.step(1).symbol.clone()));
+        if f.level() < self.base {
+            return Ok(times(self.real(&f)?, self.step(self.base).symbol.clone()));
         }
         if l > f.level() {
             return self.integrate(f.level(), f);
@@ -163,6 +172,7 @@ impl Tower {
         let (a, b) = rem.parts(l);
         let t = F::t(l);
         match &self.step(l).kind {
+            Kind::Constant(_) => return Err(LIMIT.into()),
             Kind::Base => {
                 if b.deg() > 0 {
                     return Err(ROOT_SUM.into());

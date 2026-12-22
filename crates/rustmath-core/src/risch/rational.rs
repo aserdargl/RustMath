@@ -42,6 +42,44 @@ fn quadratic(x: Expr, a: Expr, b: Expr, u: Expr, d_abs: Expr, positive: bool) ->
     )
 }
 
+// The completed square may change sign under specialization. Both
+// branches are real primitives on each component of the input domain.
+pub(super) fn parameter_pair(t: &Tower, n: &P, b: &P) -> Result<Expr> {
+    use crate::{CmpOp, Condition};
+    for v in n.0.iter().chain(&b.0) {
+        if t.pair(v)?.1 != num(0) {
+            return Err("İkinci derece katsayıları gerçel değil".into());
+        }
+    }
+    let u = b.at(1).div(&int(2))?;
+    let d = b.at(0).sub(&u.pow(2)?)?;
+    if d.is_zero() {
+        return Err("Çakışan kökler".into());
+    }
+    let branch = |positive: bool| -> Result<Expr> {
+        Ok(quadratic(
+            t.step(t.base).symbol.clone(),
+            t.real(&n.at(1))?,
+            t.real(&n.at(0))?,
+            t.real(&u)?,
+            t.real(&if positive { d.clone() } else { d.neg() })?,
+            positive,
+        ))
+    };
+    if let Some(q) = d.as_q() {
+        return branch(q.signum() > 0);
+    }
+    let delta = t.real(&d)?;
+    if matches!(&delta,Expr::Pow(_,b) if **b==num(2)) {
+        return branch(true);
+    }
+    let cond = |op| Condition::Compare(Box::new(delta.clone()), op, Box::new(num(0)));
+    Ok(Expr::Piecewise(vec![
+        (branch(true)?, cond(CmpOp::Gt)),
+        (branch(false)?, cond(CmpOp::Lt)),
+    ]))
+}
+
 pub(super) fn cubic(t: &Tower, n: &P, b: &P) -> Result<Expr> {
     let shift = b.at(2).div(&int(3))?;
     let p = b.at(1).div(&int(3))?.sub(&shift.pow(2)?)?;
@@ -67,7 +105,7 @@ pub(super) fn cubic(t: &Tower, n: &P, b: &P) -> Result<Expr> {
         return Err("Kübik payda kare-serbest değil".into());
     };
     let s = minus(root, t.real(&shift)?);
-    let x = t.step(1).symbol.clone();
+    let x = t.step(t.base).symbol.clone();
     let residue = over(at(t, n, &s)?, at(t, &b.partial()?, &s)?);
     // b=(x-s)(x²+kx+d). Subtract the real root's partial fraction.
     let k = plus(t.real(&b.at(2))?, s.clone());
@@ -91,7 +129,7 @@ pub(super) fn cubic(t: &Tower, n: &P, b: &P) -> Result<Expr> {
 }
 
 pub(super) fn biquadratic(t: &Tower, n: &P, b: &P) -> Result<Expr> {
-    let x = t.step(1).symbol.clone();
+    let x = t.step(t.base).symbol.clone();
     let (c, d) = (b.at(2), b.at(0));
     let delta = c.pow(2)?.sub(&d.mul(&int(4))?)?;
     let sign = delta.as_q().ok_or(LIMIT)?.signum();

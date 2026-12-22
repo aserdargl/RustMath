@@ -25,7 +25,8 @@ impl Rate {
     }
     // A solution pole of order m at a normal divisor raises the pole
     // order by at least one, unless f has simple residue m there.
-    fn normal(&self, l: usize, den: &P, exp: bool) -> Result<P> {
+    fn normal(&self, t: &Tower, l: usize, den: &P) -> Result<P> {
+        let exp = t.exp(l);
         let mut h = den.gcd(&den.partial()?)?;
         if exp {
             h = P(h.0[h.ord()..].to_vec());
@@ -46,6 +47,7 @@ impl Rate {
             for ((a, _), w) in self.logs.iter().zip(orders.as_chunks::<2>().0) {
                 r = r.add(&a.mul(&w[0].sub(&w[1])?)?)?;
             }
+            t.integer_exception(&r)?;
             if let Some(n) = r.as_q().filter(|n| n.is_integer() && n.signum() > 0) {
                 for _ in 0..small(n)? {
                     h = h.mul(&b)?;
@@ -96,7 +98,7 @@ impl Rate {
     fn bounds(&self, t: &Tower, l: usize, f: &F, gs: &[F]) -> Result<(P, i32)> {
         let (den, nums) = clear(l, gs)?;
         let degree = nums.iter().map(P::deg).max().unwrap_or(-1) - den.deg();
-        let mut h = self.normal(l, &den, t.exp(l))?;
+        let mut h = self.normal(t, l, &den)?;
         let (a, b) = f.parts(l);
         let growing = a.deg() > b.deg();
         // If f grows at infinity, fy strictly dominates Dy. No leading
@@ -121,6 +123,7 @@ impl Rate {
                 let (n, d) = v.parts(l);
                 r = r.sub(&c.mul(&int((n.deg() - d.deg()) as i64))?)?;
             }
+            t.integer_exception(&r)?;
             if let Some(n) = r.as_q().filter(|n| n.is_integer() && n.signum() > 0) {
                 bound = bound.max(small(n)?);
             }
@@ -143,14 +146,14 @@ impl Rate {
             let (a, b) = v.parts(l);
             weight = weight.add(&c.mul(&int((a.deg() - b.deg()) as i64))?)?;
             let lead = a.lc().div(&b.lc())?;
-            if lead.level() > 0 {
+            if lead.level() >= t.base {
                 next.logs.push((c.clone(), lead));
             }
         }
         match &t.step(l).kind {
             Kind::Exp(g, _) => next.u = next.u.add(&weight.mul(g)?)?,
             Kind::Log(v) if poly.deg() > 0 => {
-                if poly.deg() > 1 || poly.at(1).level() != 0 {
+                if poly.deg() > 1 || poly.at(1).level() >= t.base {
                     return Err("İlkel derece indirgenemedi".into());
                 }
                 next.logs.push((poly.at(1), v.clone()));
@@ -163,6 +166,7 @@ impl Rate {
 }
 
 struct Space {
+    base: usize,
     // Each column represents the original parameters, an accumulated
     // particular solution, and the residual right-hand side.
     params: Vec<Row>,
@@ -177,6 +181,7 @@ impl Space {
             basis.push(vec![int(0); self.params.len()]);
         }
         let mut next = Self {
+            base: self.base,
             params: vec![],
             ys: vec![],
             rhs: vec![],
@@ -195,7 +200,7 @@ impl Space {
     }
     fn constrain(&mut self, eq: Vec<Row>) -> Result<()> {
         if !eq.is_empty() {
-            self.restrict(kernel(self.rhs.len(), eq, false)?)?;
+            self.restrict(kernel(self.rhs.len(), eq, Some(self.base))?)?;
         }
         Ok(())
     }
@@ -261,6 +266,7 @@ impl Tower {
         let (mut a, mut nums) = clear(l, &terms)?;
         let mut b = nums.remove(0);
         let mut s = Space {
+            base: self.base,
             params: (0..count).map(|i| unit(count, i)).collect(),
             ys: vec![int(0); count],
             rhs: nums,
@@ -343,12 +349,12 @@ impl Tower {
                     b.at(0)
                 };
                 let mut gs: Row = s.rhs.iter().map(|p| p.at(k as usize)).collect();
-                let sol = if l == 1 {
+                let sol = if l == self.base {
                     // The constants have zero derivation. The multiplier
                     // need not be the derivative of a constant (D x = 1).
                     let m = gs.len();
                     gs.push(target.neg());
-                    kernel(m + 1, vec![gs], false)?
+                    kernel(m + 1, vec![gs], Some(self.base))?
                         .into_iter()
                         .map(|mut v| {
                             let y = v.remove(m);
@@ -377,7 +383,16 @@ impl Tower {
     // Either a particular solution with parameter zero fixed to one,
     // or a certificate that every solution has parameter zero equal to zero.
     pub fn solve(&self, l: usize, u: F, gs: Row) -> Result<(F, Row)> {
-        let rate = Rate::new(u);
+        self.solve_rate(l, Rate::new(u), gs)
+    }
+    pub fn solve_radical(&self, p: F, weight: F, r: F) -> Result<F> {
+        let rate = Rate {
+            u: int(0),
+            logs: vec![(weight, p)],
+        };
+        Ok(self.solve_rate(self.steps.len(), rate, vec![r])?.0)
+    }
+    fn solve_rate(&self, l: usize, rate: Rate, gs: Row) -> Result<(F, Row)> {
         let f = rate.value(self)?;
         let mut trace = vec![];
         let sol = self.prde(l, &rate, gs.clone(), &mut trace)?;
@@ -392,7 +407,17 @@ impl Tower {
             }
             return Ok((y, c));
         }
-        let equation = if gs.len() == 2 {
+        self.leading(&f)?;
+        for g in &gs {
+            self.leading(g)?;
+        }
+        let equation = if let [(weight, _)] = rate.logs.as_slice() {
+            format!(
+                "v' + ({})·(p'/p)·v = {}, p=yⁿ",
+                self.show(weight)?,
+                self.show(&gs[0])?
+            )
+        } else if gs.len() == 2 {
             format!(
                 "y' = {} + c·({}), c sabit",
                 self.show(&gs[0])?,
@@ -413,10 +438,10 @@ impl Tower {
         } else if gs.len() == 1 && a.deg() > b.deg() && rate.bounds(self, l, &f, &gs)?.1 < 0 {
             "Çarpımın derecesi türevinkinden büyük. Negatif derece sınırı yalnız y=0 bırakıyor, sağ taraf sıfır değil."
         } else if gs.len() == 2
-            && l == 1
+            && l == self.base
             && d.deg() > 0
             && d.gcd(&d.partial()?)?.deg() == 0
-            && d.gcd(&gs[1].parts(1).1)?.deg() == 0
+            && d.gcd(&gs[1].parts(self.base).1)?.deg() == 0
         {
             "İlk terimin basit kutbunu c terimi gideremez. Rasyonel bir türevin kalıntıları sıfırdır."
         } else {

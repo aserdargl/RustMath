@@ -41,7 +41,7 @@ pub(super) fn clear(l: usize, v: &[F]) -> Result<(P, Vec<P>)> {
     Ok((d, nums))
 }
 
-fn collect(v: Row, rational: bool, rows: &mut Vec<Row>) -> Result<()> {
+fn collect(v: Row, base: Option<usize>, rows: &mut Vec<Row>) -> Result<()> {
     if v.iter().all(F::is_zero) {
         return Ok(());
     }
@@ -49,16 +49,12 @@ fn collect(v: Row, rational: bool, rows: &mut Vec<Row>) -> Result<()> {
         return Err(LIMIT.into());
     }
     let l = v.iter().map(F::level).max().unwrap_or(0);
-    if l > 0 {
+    if l >= base.unwrap_or(1) {
         let (_, nums) = clear(l, &v)?;
         for k in 0..=nums.iter().map(P::deg).max().unwrap_or(-1) {
-            collect(
-                nums.iter().map(|a| a.at(k as usize)).collect(),
-                rational,
-                rows,
-            )?;
+            collect(nums.iter().map(|a| a.at(k as usize)).collect(), base, rows)?;
         }
-    } else if rational {
+    } else if base.is_none() {
         let mut re = vec![];
         let mut im = vec![];
         for x in v {
@@ -66,20 +62,20 @@ fn collect(v: Row, rational: bool, rows: &mut Vec<Row>) -> Result<()> {
             re.push(F::real(c.0.clone()));
             im.push(F::real(c.1.clone()));
         }
-        collect(re, false, rows)?;
-        collect(im, false, rows)?;
+        collect(re, Some(1), rows)?;
+        collect(im, Some(1), rows)?;
     } else {
         rows.push(v);
     }
     Ok(())
 }
 
-/// Basis of the nullspace over Q or Q(i), including all free parameters.
-pub(super) fn kernel(n: usize, eq: Vec<Row>, rational: bool) -> Result<Vec<Row>> {
+/// Basis over Q (None) or the tower constant field, including all free parameters.
+pub(super) fn kernel(n: usize, eq: Vec<Row>, base: Option<usize>) -> Result<Vec<Row>> {
     let mut rows = vec![];
     for r in eq {
         debug_assert_eq!(n, r.len());
-        collect(r, rational, &mut rows)?;
+        collect(r, base, &mut rows)?;
     }
     let mut pivots = vec![];
     for j in 0..n {
@@ -117,7 +113,7 @@ pub(super) fn kernel(n: usize, eq: Vec<Row>, rational: bool) -> Result<Vec<Row>>
 
 /// Solve for column zero as a linear combination of the others.
 pub(super) fn relation(n: usize, eq: Vec<Row>) -> Result<Option<Row>> {
-    for v in kernel(n, eq, true)? {
+    for v in kernel(n, eq, None)? {
         if !v[0].is_zero() {
             return Ok(Some(
                 v[1..]

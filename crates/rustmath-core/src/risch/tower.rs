@@ -6,6 +6,7 @@ use linear::{Row, divisors, dot, relation};
 
 #[derive(Clone)]
 pub(super) enum Kind {
+    Constant(String),
     Base,
     Log(F),
     Exp(F, bool), // exponent, imaginary phase
@@ -18,18 +19,39 @@ pub(super) struct Step {
 pub(super) struct Tower {
     pub steps: Vec<Step>,
     pub var: String,
+    // Levels below base form Q(i)(a,b,...), with zero derivation.
+    pub base: usize,
+    pub exceptions: std::cell::RefCell<Vec<String>>,
     scales: [i32; 16],
 }
 impl Tower {
     pub fn new(var: &str) -> Self {
+        Self::with_constants(var, &[])
+    }
+    pub fn with_constants(var: &str, names: &[String]) -> Self {
+        let mut steps: Vec<_> = names
+            .iter()
+            .map(|s| Step {
+                kind: Kind::Constant(s.clone()),
+                rate: int(0),
+                symbol: if s == parameters::LOG2 {
+                    call("ln", num(2))
+                } else {
+                    Expr::Var(s.clone())
+                },
+            })
+            .collect();
+        steps.push(Step {
+            kind: Kind::Base,
+            rate: int(1),
+            symbol: Expr::Var(var.into()),
+        });
         Self {
+            base: steps.len(),
+            exceptions: Default::default(),
             var: var.into(),
             scales: [1; 16],
-            steps: vec![Step {
-                kind: Kind::Base,
-                rate: int(1),
-                symbol: Expr::Var(var.into()),
-            }],
+            steps,
         }
     }
     // If a later exponent requires a rational power of a previous
@@ -37,17 +59,52 @@ impl Tower {
     // No fraction calculated in the old coordinates survives this restart.
     pub fn build(&mut self, e: &Expr) -> Result<F> {
         loop {
-            match self.read(e) {
+            match self.prepare_powers(e).and_then(|()| self.read(e)) {
                 Err(Failure::Refine(i, d)) => {
                     self.scales[i] = self.scales[i]
                         .checked_mul(d)
                         .filter(|&n| n <= 128)
                         .ok_or(LIMIT)?;
-                    self.steps.truncate(1);
+                    self.steps.truncate(self.base);
                 }
                 other => return other,
             }
         }
+    }
+    // Install constant powers before unrelated exponential levels. This
+    // keeps logarithmic weights over their base during SPDE descent,
+    // regardless of the input order of the factors.
+    fn prepare_powers(&mut self, e: &Expr) -> Result<()> {
+        if self.base == 1 {
+            return Ok(());
+        }
+        use Expr::*;
+        match e {
+            Pow(a, b)
+                if !matches!(&**a,Var(s) if s=="e") && {
+                    let vars = parameters::names(b, "");
+                    !vars.is_empty() && !vars.contains(&self.var)
+                } =>
+            {
+                self.read(e)?;
+            }
+            Neg(a) | Call(_, a) | Abs(a) => self.prepare_powers(a)?,
+            Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
+                self.prepare_powers(a)?;
+                self.prepare_powers(b)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn constant_names(&self) -> Vec<String> {
+        self.steps[..self.base - 1]
+            .iter()
+            .filter_map(|s| match &s.kind {
+                Kind::Constant(v) => Some(v.clone()),
+                _ => None,
+            })
+            .collect()
     }
     pub fn step(&self, l: usize) -> &Step {
         &self.steps[l - 1]
@@ -65,6 +122,9 @@ impl Tower {
     }
     pub fn d(&self, a: &F) -> Result<F> {
         let F::Rat(l, p) = a else { return Ok(int(0)) };
+        if *l < self.base {
+            return Ok(int(0));
+        }
         let (u, v) = &**p;
         let du = self.dp(*l, u)?;
         if v.deg() == 0 {
@@ -90,7 +150,7 @@ impl Tower {
                     exps.push(a.clone());
                     values.push(F::t(i + 1));
                 }
-                Kind::Base => {}
+                Kind::Constant(_) | Kind::Base => {}
             }
         }
         (exps, values)
@@ -114,7 +174,7 @@ impl Tower {
         // remaining exponential has never been seen (exp(x+ln x)).
         let mut factor = int(1);
         if !phase {
-            for l in (2..=self.steps.len()).rev() {
+            for l in (self.base + 1..=self.steps.len()).rev() {
                 if let Kind::Log(u) = &self.step(l).kind
                     && g.level() == l
                 {
@@ -143,14 +203,14 @@ impl Tower {
             for (j, (k, u)) in v.iter().zip(values).enumerate() {
                 if !k.is_zero() {
                     let power = k.as_q().ok_or(LIMIT)?;
-                    if !power.is_integer() && self.exp(j + 2) {
+                    if !power.is_integer() && self.exp(self.base + j + 1) {
                         return Err(Failure::Refine(
-                            j + 1,
+                            self.base + j,
                             small(&Q::from_int(power.den.clone()))?,
                         ));
                     }
                     let n = small(power)?;
-                    if n % 2 != 0 && absolute_log(&self.step(j + 2).symbol) {
+                    if n % 2 != 0 && absolute_log(&self.step(self.base + j + 1).symbol) {
                         return Err("Mutlak değerli logaritmanın işareti bilinmiyor".into());
                     }
                     factor = factor.mul(&u.pow(n)?)?;
@@ -205,7 +265,7 @@ impl Tower {
         }
         let mut equations = vec![];
         let mut units = vec![int(0); args.len()];
-        for l in (1..=self.steps.len()).rev() {
+        for l in (self.base..=self.steps.len()).rev() {
             let mut polys = vec![];
             for (j, a) in args.iter_mut().enumerate() {
                 let (mut n, mut d) = a.parts(l);
@@ -260,18 +320,24 @@ impl Tower {
         self.push(Kind::Log(u), rate, symbol)
     }
 
-    fn read(&mut self, e: &Expr) -> Result<F> {
+    pub(super) fn read(&mut self, e: &Expr) -> Result<F> {
         use Expr::*;
         match e {
             Num(_) | ExactInt(_) => literal(e),
-            Var(s) if s == &self.var => Ok(F::t(1)),
-            Var(_) => Err("Parametre veya adlandırılmış sabit desteklenmiyor".into()),
+            Var(s) if s == &self.var => Ok(F::t(self.base)),
+            Var(v) => self.steps[..self.base - 1]
+                .iter()
+                .position(|s| matches!(&s.kind,Kind::Constant(name) if name==v))
+                .map(|j| F::t(j + 1))
+                .ok_or_else(|| "Bilinmeyen sabit".into()),
             Neg(a) => Ok(self.read(a)?.neg()),
             Add(a, b) => self.read(a)?.add(&self.read(b)?),
             Sub(a, b) => self.read(a)?.sub(&self.read(b)?),
             Mul(a, b) => self.read(a)?.mul(&self.read(b)?),
             Div(a, b) => self.read(a)?.div(&self.read(b)?),
-            Pow(a, b) if matches!(&**a,Var(s) if s=="e") => {
+            Pow(a, b)
+                if matches!(&**a,Var(s) if s=="e") && !matches!(&**b,Num(v) if v.fract()==0.) =>
+            {
                 let g = self.read(b)?;
                 self.exponential(g, false)
             }

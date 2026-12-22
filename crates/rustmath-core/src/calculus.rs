@@ -945,12 +945,29 @@ fn as_linear_in(expr: &Expr, var: &str) -> Option<(f64, f64)> {
 }
 
 /// Compute a symbolic antiderivative `∫ expr d(var)` (omitting `+ C`).
+/// Existing table rules retain their usual domain conventions. The Risch
+/// fallback redirects conditional answers to `--to risch` instead of
+/// discarding their specialization conditions.
 /// Uses a staged integrator (table, trig/hyperbolic, rational, u-substitution, radicals, IBP)
 /// with a mandatory numerical differentiation self-check before returning.
 pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
+    let target = if let Expr::Equation(_, rhs) = expr { rhs } else { expr };
+    let conditional = |result: &crate::RischResult| {
+        format!("Parametre koşulları için --to risch kullanın. {}", result.conditions.join(", "))
+    };
+    // Composite parameter powers can send recursive IBP into a large
+    // search before the new exceptional exponent is even considered.
+    let early = crate::risch::composite_power(target, var)
+        .then(|| crate::risch_integrate_with_conditions(target, var));
+    if let Some(result) = &early && !result.conditions.is_empty() {
+        return Err(conditional(result));
+    }
     on_big_stack(expr, var, integration::symbolic_integrate_impl).or_else(|original| {
-        let target = if let Expr::Equation(_, rhs) = expr { rhs } else { expr };
-        match crate::risch_integrate(target, var) {
+        let result = early.unwrap_or_else(|| crate::risch_integrate_with_conditions(target, var));
+        if !result.conditions.is_empty() {
+            return Err(conditional(&result));
+        }
+        match result.outcome {
             crate::RischOutcome::Elementary(anti) => Ok(anti),
             crate::RischOutcome::NonElementary { proof } =>
                 Err(format!("Temel kapalı form yok. {proof}")),
