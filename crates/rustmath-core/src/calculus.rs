@@ -948,7 +948,15 @@ fn as_linear_in(expr: &Expr, var: &str) -> Option<(f64, f64)> {
 /// Uses a staged integrator (table, trig/hyperbolic, rational, u-substitution, radicals, IBP)
 /// with a mandatory numerical differentiation self-check before returning.
 pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
-    on_big_stack(expr, var, integration::symbolic_integrate_impl)
+    on_big_stack(expr, var, integration::symbolic_integrate_impl).or_else(|original| {
+        let target = if let Expr::Equation(_, rhs) = expr { rhs } else { expr };
+        match crate::risch_integrate(target, var) {
+            crate::RischOutcome::Elementary(anti) => Ok(anti),
+            crate::RischOutcome::NonElementary { proof } =>
+                Err(format!("Temel kapalı form yok. {proof}")),
+            crate::RischOutcome::Undecided { .. } => Err(original),
+        }
+    })
 }
 
 fn on_big_stack<T: Send>(expr: &Expr, var: &str, f: fn(&Expr, &str) -> Result<T, String>) -> Result<T, String> {
