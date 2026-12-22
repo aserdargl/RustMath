@@ -2,6 +2,9 @@
 //! arithmetic. A failed enclosure never falls back to the heuristic evaluator.
 use super::*;
 mod special;
+mod lambert;
+mod polylog;
+mod elliptic;
 type Z = BigInt;
 fn z(n: i64) -> Z {
     Z::from_i64(n)
@@ -435,6 +438,15 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
                 "E1" | "E_1" => special::e1(&x, s)?,
                 "li" => special::li(&x, s)?,
                 "zeta" => special::zeta(&x, s)?,
+                "elliptic_k" | "ellipk" | "K" | "EllipticK" | "ellipticK" => elliptic::complete(false, &x, s)?,
+                "elliptic_e" | "ellipe" | "E" | "EllipticE" | "ellipticE" => elliptic::complete(true, &x, s)?,
+                "lambertw" | "W" | "W_0" => lambert::w(0, a, &x, s)?,
+                "W_-1" => lambert::w(-1, a, &x, s)?,
+                "dilog" | "Li2" => polylog::li(&one.times(2), &x, s)?,
+                other if other.starts_with("Li_") => {
+                    let n = other[3..].parse::<i32>().ok()?;
+                    polylog::li(&one.times(i64::from(n)), &x, s)?
+                }
                 "airy_ai" | "Ai" => special::airy(false, false, &x, s)?,
                 "airy_ai_prime" => special::airy(false, true, &x, s)?,
                 "airy_bi" | "Bi" => special::airy(true, false, &x, s)?,
@@ -450,6 +462,23 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
             }
         }
         CallMulti(f, args) => match (f.as_str(), args.as_slice()) {
+            ("EllipticF" | "ellipticF" | "elliptic_f" | "F", [p,m]) =>
+                elliptic::incomplete(elliptic::Kind::First, &run(p)?, &run(m)?, s)?,
+            ("EllipticE" | "ellipticE" | "elliptic_e_inc" | "E", [p,m]) =>
+                elliptic::incomplete(elliptic::Kind::Second, &run(p)?, &run(m)?, s)?,
+            ("EllipticPi" | "ellipticPi" | "elliptic_pi" | "Pi", [n,m]) =>
+                elliptic::third(&run(n)?, &run(m)?, s)?,
+            ("EllipticPi" | "ellipticPi" | "elliptic_pi" | "Pi", [n,p,m]) =>
+                elliptic::incomplete(elliptic::Kind::Third(&run(n)?), &run(p)?, &run(m)?, s)?,
+            ("sn" | "cn" | "dn", [u,m]) => {
+                let (sn,cn,dn) = elliptic::jacobi(&run(u)?, &run(m)?, s)?;
+                match f.as_str() { "sn" => sn, "cn" => cn, _ => dn }
+            }
+            ("lambertw" | "W", [k, x]) => lambert::w(special::as_integer(&run(k)?,s)?, x, &run(x)?, s)?,
+            ("polylog" | "Li", [n, x]) => {
+                crate::eval_exact_big_rational(n, vars)?;
+                polylog::li(&run(n)?, &run(x)?, s)?
+            }
             ("log", [x, base]) => ln(&run(x)?, s)?.div(&ln(&run(base)?, s)?, s)?,
             ("atan2", [y, x]) => {
                 let (yv, xv) = (run(y)?, run(x)?);

@@ -66,7 +66,9 @@ fn decimal_domain_errors_and_certified_mode_refuses_uncertified_functions() {
     assert!(dec(r"\ln(-1)", 20).is_err());
     // Certified mode refuses functions it has no enclosure for, and domain errors.
     let cert = |e: &str| evaluate_decimal_certified(e, &HashMap::new(), 30, rustmath_core::Rounding::HalfAway);
-    assert!(cert(r"\operatorname{lambertw}(1)").is_err());
+    assert_eq!(cert(r"\operatorname{lambertw}(1)").as_deref(), Ok("0.567143290409783872999968662210"));
+    assert!(cert(r"\operatorname{lambertw}(2,1)").is_err());
+    assert!(cert(r"\operatorname{Cl2}(1)").is_err());
     assert!(cert(r"\arcsin(2)").is_err());
     assert!(cert(r"\Gamma(-2)").is_err());
 }

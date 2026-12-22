@@ -91,7 +91,7 @@ pub mod evaluation_scope;
 pub mod value;
 pub mod worksheet;
 
-pub use assumptions::{simplify_with_assumptions, Assumption, AssumptionContext};
+pub use assumptions::{combine_logs, expand_logs, simplify_with_assumptions, Assumption, AssumptionContext};
 pub use ast::{
     AccentKind, BigOpKind, DelimiterKind, FractionKind, MathList, MatrixKind, Node, SlotId,
     StyleKind, SymbolClass,
@@ -162,6 +162,7 @@ pub use steps::{
 pub use symbols::{all_commands, search_commands, CommandCategory, LatexCommand};
 pub use transforms::{
     convolve_direct, convolve_fft, dft_expr, fft, fourier, ifft, inverse_fourier, inverse_laplace,
+    InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at,
     inverse_z_transform, laplace, z_transform,
 };
 pub use units::{eval_quantity, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};

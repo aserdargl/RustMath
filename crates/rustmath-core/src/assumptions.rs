@@ -9,6 +9,9 @@ use crate::cas::{simplify_in_domain, Expr};
 use crate::poly::rational_to_expr;
 use crate::rational::Rational;
 
+mod logs;
+pub use logs::{combine_logs, expand_logs};
+
 /// Domain or sign assumption attached to a symbolic variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Assumption {
@@ -93,7 +96,7 @@ impl AssumptionContext {
             Expr::Call(name, arg) => match name.as_str() {
                 "exp" | "sin" | "cos" => self.is_real(arg),
                 "sqrt" => self.is_non_negative(arg),
-                "ln" => self.is_positive(arg),
+                "ln" | "log" | "log10" | "log2" => self.is_positive(arg),
                 _ => false,
             },
             _ => false,
@@ -106,6 +109,7 @@ impl AssumptionContext {
             Expr::ExactInt(s) => !s.starts_with('-') && s != "0",
             Expr::Var(name) => {
                 matches!(name.as_str(), "pi" | "e") || self.has(name, Assumption::Positive)
+                    || (self.has(name, Assumption::NonNegative) && self.has(name, Assumption::NonZero))
             }
             Expr::Neg(a) => self.is_negative(a),
             Expr::Add(a, b) => {
@@ -120,7 +124,7 @@ impl AssumptionContext {
                 if self.is_positive(a) && self.is_real(b) {
                     true
                 } else {
-                    self.is_nonzero(a) && self.is_even(b)
+                    self.is_real(a) && self.is_nonzero(a) && self.is_even(b)
                 }
             }
             Expr::Abs(a) => self.is_nonzero(a) && self.is_real(a),
@@ -143,12 +147,13 @@ impl AssumptionContext {
             Expr::Var(name) => self.has(name, Assumption::NonNegative),
             Expr::Abs(a) => self.is_real(a),
             Expr::Add(a, b) => self.is_non_negative(a) && self.is_non_negative(b),
+            Expr::Div(_, b) if !self.is_nonzero(b) => false,
             Expr::Mul(a, b) | Expr::Div(a, b) => {
                 (self.is_non_negative(a) && self.is_non_negative(b))
                     || (self.is_negative(a) && self.is_negative(b))
             }
             Expr::Pow(a, b) => {
-                (self.is_real(a) && self.is_even(b))
+                (self.is_real(a) && self.is_even(b) && (self.is_non_negative(b) || self.is_nonzero(a)))
                     || (self.is_non_negative(a) && self.is_positive(b))
             }
             Expr::Call(name, arg) if name == "sqrt" => self.is_non_negative(arg),
@@ -236,7 +241,7 @@ impl AssumptionContext {
 pub fn simplify_with_assumptions(expr: &Expr, ctx: &AssumptionContext) -> Expr {
     let pre = simplify_exact_pass(expr, ctx);
     let base = simplify_in_domain(&pre,ctx);
-    simplify_exact_pass(&base, ctx)
+    logs::shorter(simplify_exact_pass(&base, ctx), ctx)
 }
 
 fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {

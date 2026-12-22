@@ -39,6 +39,9 @@ use crate::complex::{eval_complex, polynomial_roots_complex, Complex};
 use crate::poly::{expand, factor_unipoly, rational_to_expr, simplify_radical_int, UniPoly};
 use crate::rational::Rational;
 
+mod numeric;
+pub use numeric::{InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at};
+
 // ============================================================================
 // Public API — Symbolic Transforms
 // ============================================================================
