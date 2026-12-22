@@ -13,10 +13,9 @@ pub struct PdeEstimate {
     pub method: String,
 }
 
-/// Evaluate a regular interval problem with homogeneous Dirichlet, Neumann
-/// or Robin ends. The point must give each coordinate exactly once, e.g.
-/// `&[("x", 0.3), ("t", 0.1)]`. A disagreement between grids is an error.
-pub fn pdsolve_at(equation: &str, conditions: &[&str], point: &[(&str, f64)]) -> Result<PdeEstimate, String> {
+/// Method-of-lines value for a regular interval problem with homogeneous
+/// ends. A disagreement between grids is an error.
+pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)]) -> Result<PdeEstimate, String> {
     crate::calculus::big_stack(move || {
         let (func, vars, r) = read_equation(equation)?;
         let p = read_problem(func, vars, r, conditions)?;

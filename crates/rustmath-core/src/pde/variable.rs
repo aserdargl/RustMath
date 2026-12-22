@@ -7,17 +7,19 @@ mod characteristics;
 mod evolution;
 mod geometry;
 mod numeric;
+mod point;
 mod separation;
 mod verify;
 pub(super) use characteristics::transport;
-pub use numeric::{PdeEstimate, pdsolve_at};
+pub use numeric::PdeEstimate;
+pub use point::pdsolve_at;
 pub(crate) use separation::special;
 use verify::*;
 
 type Env = HashMap<String, f64>;
 type Answer = Result<PdeSolution, String>;
 const UNSUPPORTED: &str =
-    "Bu katsayılar ve koşullar için doğrulanmış kapalı çözüm yok. Düzenli aralıkta sayısal değer için pdsolve_at kullanın.";
+    "Bu katsayılar ve koşullar için doğrulanmış kapalı çözüm yok. Düzenli aralıkta sayısal değer için bir nokta verin (--at \"x=0.3,t=0.1\" veya pdsolve_at).";
 const DATA: &str = "Başlangıç ve sınır koşulları eksik, yinelenmiş veya uyumsuz.";
 const DOMAIN: &str = "Katsayıların veya verinin tanım kümesi doğrulanamadı.";
 fn sq(x: Expr) -> Expr {

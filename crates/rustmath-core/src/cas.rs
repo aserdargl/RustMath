@@ -1007,7 +1007,16 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     } = &base.nodes[0]
                     {
                         let sub_text = crate::export::to_unicode_plain(lo);
-                        Expr::Var(format!("{}_{}", display, sub_text))
+                        // `j_{0,n}`, the n-th positive zero of J_0, as printed for Bessel series.
+                        if display == "j"
+                            && let Some((order @ ("0" | "1"), index)) = sub_text.replace(' ', "").split_once(',')
+                            && !index.contains(',')
+                        {
+                            let index = mathlist_to_expr(&crate::parse_auto(index))?;
+                            Expr::CallMulti("jzero".into(), vec![Expr::Num(if order == "0" { 0.0 } else { 1.0 }), index])
+                        } else {
+                            Expr::Var(format!("{}_{}", display, sub_text))
+                        }
                     } else {
                         mathlist_to_expr(base)?
                     }

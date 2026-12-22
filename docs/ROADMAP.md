@@ -62,8 +62,13 @@ kabul kapısından geçer.
 - **Yapıldı (3):** Risch karar yordamı (`--to risch`): Q(x) üzerinde iç içe log/üstel kuleler, trigonometrik girdi, tek karekök
   `√P(x)` ve Chebyshev ölçütü. Sonuç temel integral, "temel kapalı form yok" kanıtı ya da `Undecided` olur.
 - **Yapıldı (4):** tablo dışı sayısal ters Laplace (`--to ilaplace --at t`); iki bağımsız kontur anlaşmazsa değer verilmez.
-- **Kalan:** genel cebirsel uzantılar ve karışık kuleler (`√(sin x)`, `√x eˣ`), pozitif cinsli eğrilerde torsiyon testi, sembolik
-  parametreler, kutupları yalnız sayısal bulunabilen ters Laplace dönüşümleri (`1/(s sinh s)`, `1/(s − e^{-s})`).
+- **Yapıldı (5):** Risch'te karışık kuleler: rasyonelleştiren dönüşümler (`√x eˣ`, `√(1+eˣ)`) ve aşkın kule üzerinde tek kök
+  (`√(sin x)` kanıtı, `√(tan x)` integrali). Sembolik parametreler geçerlilik koşuluyla (`xⁿ`, `n ≠ −1`); kanıtlar yalnız genel
+  parametreler içindir.
+- **Yapıldı (6):** sonsuz kutuplu ters Laplace (`1/(s sinh s)`, `1/(s − e^{-s})`): gecikme açılımıyla her `t` için kesin sonlu
+  toplam, sembolik toplam ve `--at`. Sıçrama noktası, delta içeren ve nedensel olmayan dönüşümler reddedilir.
+- **Kalan:** bağımsız birden çok kök ve genel cebirsel uzantılar (`x/√(sin x)`, `√(x + eˣ)`), pozitif cinsli eğrilerde torsiyon
+  testi, `1/(√s sinh √s)` türü difüzyon dönüşümlerinin sembolik serisi (sayısal değer `--at` ile var), dağılımsal ters dönüşümler.
 
 ## WP16 — ODE 2
 - Airy/Bessel tipi denklemler özel fonksiyon çözümleriyle; Frobenius seri çözümleri.
@@ -77,7 +82,11 @@ kabul kapısından geçer.
   kapalı form yoksa etiketli Taylor serisi ve denetimli RK45).
 - **Yapıldı (4):** çok boyutlu ısı, dalga, Laplace, Poisson ve taşınım denklemleri (kutu bölgede karma sınır koşulları, tüm uzayda
   Gauss çekirdeği ve düzlem dalgalar).
-- **Kalan:** değişken katsayılı PDE'ler, ısı/dalgada homojen olmayan sınır koşulları, genel Kirchhoff başlangıç verisi.
+- **Yapıldı (5):** değişken katsayılı lineer PDE'ler: Sturm–Liouville serileri (Bessel, küresel, Legendre, Hermite, Laguerre,
+  Chebyshev, Euler), zamana bağlı katsayılar, Black–Scholes ve OU, kutupsal Laplace, kaynaklı karakteristikler. `--at` kesin çözümü
+  noktada hesaplar; kapalı form yoksa iki şemayla denetlenmiş, `SAYISAL` etiketli değer verir.
+- **Kalan:** ısı/dalgada homojen olmayan sınır koşulları, genel Kirchhoff başlangıç verisi, silindirik halkada özfonksiyonlar, genel
+  Robin spektrumları, değişken katsayılı genel operatörlerde kapalı form (sayısal değer yalnız sonlu aralıkta).
 
 ## WP17 — Sertifikalı hassasiyet
 - atan, asin, acos, sinh ailesi, Γ, erf için aralık aritmetiğiyle kanıtlı kapsama (certified mode).

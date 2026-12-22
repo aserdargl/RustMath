@@ -73,3 +73,42 @@ fn time_factor_from_zero_and_aliased_data() {
         assert!((s.value - (192. * PI * x).sin() * (192. * PI * t).cos()).abs() < 0.00005)
     }
 }
+
+#[test]
+fn exact_solutions_are_evaluated_inside_their_domain() {
+    // Independent values: SciPy jn_zeros/quad, Black-Scholes formula, 15-digit mpmath series.
+    let at = |eq: &str, cs: &[&str], pt: &[(&str, f64)]| pdsolve_at(eq, cs, pt);
+    let disc = ["u(2,t)=0", "u(r,0)=4-r^2"];
+    let call = ["V(S,1)=\\max(S-100,0)"];
+    let bs = "V_t+0.02S^2V_{SS}+0.05S V_S-0.05V=0";
+    let euler = ["u(1,t)=0", "u(2,t)=0", "u(x,0)=(x-1)(2-x)"];
+    for (eq, cs, pt, want) in [
+        ("u_t=u_{rr}+\\frac{1}{r}u_r", &disc[..], [("r", 0.7), ("t", 0.3)], 2.3705679331275884),
+        (bs, &call[..], [("S", 105.), ("t", 0.4)], 11.00269883994197),
+        ("u_t=x^2 u_{xx}", &euler[..], [("x", 1.4), ("t", 0.02)], 0.164241534785815),
+        ("u_t+x u_x=0", &["u(x,0)=\\cos(x)"], [("x", 0.9), ("t", 0.5)], (0.9 * (-0.5_f64).exp()).cos()),
+    ] {
+        let s = at(eq, cs, &pt).unwrap_or_else(|e| panic!("{eq}: {e}"));
+        assert!((s.value - want).abs() < 1e-8 * (1. + want), "{eq}: {} != {want}", s.value);
+        assert!(s.method.starts_with("Doğrulanmış çözüm"), "{}", s.method);
+    }
+    let radial = "u_t=u_{rr}+\\frac{1}{r}u_r";
+    for pt in [[("r", 2.5), ("t", 0.3)], [("r", -0.1), ("t", 0.3)], [("r", 0.7), ("t", -0.3)], [("r", 0.7), ("r", 0.3)]] {
+        assert!(at(radial, &disc, &pt).is_err(), "{pt:?}");
+    }
+    let wave = ["u(1,t)=0", "u(r,0)=1-r^2", "u_t(r,0)=0"];
+    let e = at("u_{tt}=u_{rr}+\\frac{1}{r}u_r", &wave, &[("r", 0.3), ("t", 0.4)]).unwrap_err();
+    assert!(e.starts_with("Kesin çözüm bulundu"), "{e}");
+    assert!(at(bs, &call, &[("S", 105.), ("t", 1.4)]).is_err());
+    assert!(at(bs, &call, &[("S", 105.)]).is_err());
+    assert!(at(bs, &call, &[("S", 105.), ("t", 0.4), ("x", 1.)]).is_err());
+}
+
+#[test]
+fn printed_bessel_series_reads_back() {
+    let s = pdsolve("u_t=u_{rr}+\\frac{1}{r}u_r", &["u(2,t)=0", "u(r,0)=4-r^2"]).unwrap();
+    let text = rustmath_core::expr_to_latex(s.rhs());
+    let back = rustmath_core::mathlist_to_expr(&rustmath_core::parse_auto(&text)).unwrap();
+    let v = eval(&back, &[("r".to_string(), 0.7), ("t".to_string(), 0.3)].into()).unwrap();
+    assert!((v - 2.3705679331275884).abs() < 1e-8, "{v}");
+}
