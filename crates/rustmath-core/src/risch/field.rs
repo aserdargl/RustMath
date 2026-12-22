@@ -1,11 +1,28 @@
 //! Recursive fractions. Numerator and monic denominator are coprime; constants
 //! and fractions independent of the last generator are always demoted.
 use super::*;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-thread_local! {static FUEL:Cell<usize> = const {Cell::new(0)};}
+thread_local! {
+    static FUEL:Cell<usize> = const {Cell::new(0)};
+    // Capture nonzero pivots used by gcd, resultant and linear elimination
+    // for reporting exceptional specializations of generic certificates.
+    static CONSTANTS:Cell<usize> = const {Cell::new(0)};
+    static PIVOTS:RefCell<Vec<F>> = const {RefCell::new(Vec::new())};
+}
+pub(super) fn track(n: usize) {
+    CONSTANTS.set(n);
+}
+pub(super) fn pivots() -> Vec<F> {
+    CONSTANTS.set(0);
+    PIVOTS.take()
+}
 pub(super) fn reset() {
     FUEL.set(600_000);
+    pivots();
 }
 pub(super) fn charge(n: usize) -> Result<()> {
     FUEL.set(FUEL.get().checked_sub(n).ok_or(LIMIT)?);
@@ -192,7 +209,20 @@ impl F {
                     (-x.1.clone() / d).ok_or(LIMIT)?,
                 )
             }
-            Self::Rat(l, p) => Self::frac(*l, p.1.clone(), p.0.clone()),
+            Self::Rat(l, p) => {
+                if *l <= CONSTANTS.get() {
+                    PIVOTS.with_borrow_mut(|v| -> Result<()> {
+                        if !v.contains(self) {
+                            if v.len() >= 128 {
+                                return Err(LIMIT.into());
+                            }
+                            v.push(self.clone());
+                        }
+                        Ok(())
+                    })?;
+                }
+                Self::frac(*l, p.1.clone(), p.0.clone())
+            }
         }
     }
     pub fn div(&self, b: &Self) -> Result<Self> {

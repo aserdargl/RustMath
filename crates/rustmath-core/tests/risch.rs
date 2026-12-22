@@ -101,16 +101,35 @@ fn elementary() {
 
 #[test]
 fn refusal_is_not_a_proof() {
+    // Former refusals. The sine differential is of the second kind on
+    // an elliptic curve. The other obstructions reduce to the Gaussian
+    // RDE (translate x by 1 in the third example, then put x=u²).
     for s in [
         "sqrt(sin(x))",
-        "sqrt(-x^4-1)",
-        "ln(-x^2)/(x+1)",
         "sqrt(x)*exp(x)",
         "exp(x)*sqrt(x+1)",
         "pi*exp(x^2)",
         "a*exp(x^2)",
-        "ln(x)+ln(2*x)",
-        "exp(x)+exp(x+1)",
+    ] {
+        assert!(
+            matches!(risch_integrate(&parse(s), "x"), NonElementary { .. }),
+            "{s}"
+        );
+    }
+    for (s, witness) in [
+        ("ln(x)+ln(2*x)", "x*(ln(x)+ln(2*x)-2)"),
+        ("exp(x)+exp(x+1)", "(1+e)*exp(x)"),
+    ] {
+        let Elementary(a) = risch_integrate(&parse(s), "x") else {
+            panic!("{s}")
+        };
+        let at = |e: &Expr, x| eval(e, &HashMap::from([("x".to_owned(), x)])).unwrap();
+        let delta = |e: &Expr| at(e, 1.8) - at(e, 0.45);
+        assert!((delta(&a) - delta(&parse(witness))).abs() < 1e-9, "{s}");
+    }
+    for s in [
+        "sqrt(-x^4-1)",
+        "ln(-x^2)/(x+1)",
         "exp(x^150)",
         "1/((x-1)*sqrt(x^3+x+5))",
         "1/sqrt((x+1)^2*(x^2+x+1))",

@@ -132,7 +132,7 @@ impl Tower {
         }
         Ok(v)
     }
-    fn pair(&self, f: &F) -> Result<Pair> {
+    pub(super) fn pair(&self, f: &F) -> Result<Pair> {
         field::charge(1)?;
         match f {
             F::C(z) => Ok((rat(&z.0), rat(&z.1))),
@@ -162,6 +162,22 @@ impl Tower {
                     return Ok(sum);
                 }
                 let n = self.pair_poly(*l, &p.0)?;
+                // A monic q satisfying (x+h)q' = m q is (x+h)^m.
+                // Preserve that power: the expanded polynomial loses
+                // many digits close to the pole, even at moderate m.
+                if *l == self.base && p.1.deg() >= 2 {
+                    let m = p.1.deg() as i64;
+                    let h = p.1.at(m as usize - 1).div(&int(m))?;
+                    if !h.is_zero()
+                        && p.1.partial()?.mul(&P(vec![h.clone(), int(1)]))? == p.1.scale(&int(m))?
+                    {
+                        let (v, w) = self.pair(&h)?;
+                        if w == num(0) {
+                            let den = power(plus(self.step(*l).symbol.clone(), v), num(m));
+                            return Ok((over(n.0, den.clone()), over(n.1, den)));
+                        }
+                    }
+                }
                 let (a, b) = self.pair_poly(*l, &p.1)?;
                 if b == num(0) {
                     return Ok((over(n.0, a.clone()), over(n.1, a)));
@@ -176,6 +192,16 @@ impl Tower {
         Ok(self.pair(f)?.0)
     }
     pub fn show(&self, f: &F) -> Result<String> {
+        if let F::Rat(l, p) = f
+            && matches!(self.step(*l).kind, Kind::Exp(_, true))
+            && p.1.deg() > p.1.ord() as i32
+        {
+            // Keep a complex quotient in certificate text. Multiplying by
+            // its conjugate would obscure the equation and its poles.
+            let n = self.show(&F::poly(*l, p.0.clone()))?;
+            let d = self.show(&F::poly(*l, p.1.clone()))?;
+            return Ok(format!("({n})/({d})"));
+        }
         let (a, b) = self.pair(f)?;
         Ok(if b == num(0) {
             crate::expr_to_latex(&a)
@@ -191,7 +217,10 @@ impl Tower {
         if c.is_zero() {
             return Ok(num(0));
         }
-        let coeff = c.as_q().ok_or("Karmaşık logaritma dalı belirlenemedi")?;
+        let (coeff, im) = self.pair(c)?;
+        if im != num(0) || c.level() >= self.base {
+            return Err("Karmaşık logaritma dalı belirlenemedi".into());
+        }
         if let F::Rat(l, p) = v
             && matches!(self.step(*l).kind, Kind::Exp(_, true))
             && p.1 == P::one()
@@ -203,15 +232,15 @@ impl Tower {
             // |z² ± 1| = 2 |cos u| or 2 |sin u| for z = exp(i u).
             let name = if p.0.at(0).is_one() { "cos" } else { "sin" };
             return Ok(times(
-                rat(coeff),
+                coeff,
                 log_abs(call(name, self.step(*l).symbol.clone())),
             ));
         }
         let (a, b) = self.pair(v)?;
         if b == num(0) {
-            return Ok(times(rat(coeff), log_abs(a)));
+            return Ok(times(coeff, log_abs(a)));
         }
-        Ok(times(over(rat(coeff), num(2)), call("ln", norm((a, b)))))
+        Ok(times(over(coeff, num(2)), call("ln", norm((a, b)))))
     }
     pub fn description(&self) -> String {
         let mut s = if self

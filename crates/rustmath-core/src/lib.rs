@@ -69,7 +69,7 @@ pub mod precision;
 pub use precision::{evaluate_decimal_certified, evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
 pub mod rational;
 pub mod risch;
-pub use risch::{RischOutcome, risch_integrate};
+pub use risch::{RischOutcome, RischResult, risch_integrate, risch_integrate_with_conditions};
 pub mod solvers;
 pub mod solve_exact;
 pub mod special;

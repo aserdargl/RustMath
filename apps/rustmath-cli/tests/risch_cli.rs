@@ -21,6 +21,27 @@ fn help_and_three_outcomes() {
         proof.starts_with("NonElementary:") && proof.contains("Rothstein"),
         "{proof}"
     );
-    let unknown = run(&["--to", "risch", "--", "sqrt(sin(x))"]);
+    let elliptic = run(&["--to", "risch", "--", "sqrt(sin(x))"]);
+    assert!(
+        elliptic.starts_with("NonElementary:")
+            && elliptic.contains("Liouville")
+            && elliptic.contains("sonsuz"),
+        "{elliptic}"
+    );
+    let power = run(&["--to", "risch", "--", "x^n"]);
+    assert!(
+        power.starts_with("Elementary:")
+            && power.contains("Koşullar:")
+            && power.contains("n != -1"),
+        "{power}"
+    );
+    let generic = run(&["--to", "risch", "--", "exp(a*x^2)"]);
+    assert!(
+        generic.starts_with("NonElementary:")
+            && generic.contains("genel")
+            && generic.contains("a != 0"),
+        "{generic}"
+    );
+    let unknown = run(&["--to", "risch", "--", "sqrt(sin(x))/(2+sin(x))"]);
     assert!(unknown.starts_with("Undecided:"), "{unknown}");
 }
