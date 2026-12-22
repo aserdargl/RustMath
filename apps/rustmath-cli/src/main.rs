@@ -32,6 +32,12 @@ fn print_usage() {
          Seçenekler:\n\
            --var k=v|x      Değişken değeri (k=v, birden fazla kez) veya dsolve bağımsız değişkeni (x)\n\
            --ic \"y(0)=1\"    ODE başlangıç koşulu (birden fazla kez verilebilir; --to dsolve için)\n\
+           dsolve sistem    \\begin{{cases}}x'=t y \\\\ y'=-t x\\end{{cases}} veya kare A(t) matrisi (x1, x2, …)\n\
+                            --ic \"x(0)=1\" --ic \"y(0)=0\". Seri için --point 0 --order 8 (2–32),\n\
+                            doğrudan seri için --to ode-series, sayısal son değer için --var t1=1 (RK45).\n\
+           pdsolve          u_t=u_{{xx}}+u_{{yy}}+u_{{zz}} veya u_{{tt}}, Laplace/Poisson ve taşınım.\n\
+                            --ic \"u(x,y,z,0)=...\" (dalgada ayrıca u_t). Kutuda her yüz için ayrı\n\
+                            --ic \"u(0,y,z,t)=0\" veya --ic \"u_x(1,y,z,t)=0\". Sıra alfabetik, t sonda.\n\
            --wrt x          Türev/integral/limit/Taylor/dsolve/dönüşüm kaynak değişkeni (varsayılan: x; dönüşümlerde t/s/ω/n)\n\
            --to-var s       Dönüşüm hedef değişkeni (--to laplace/ilaplace/fourier/ifourier/ztrans/iztrans; varsayılan: s/t/ω/z/n)\n\
            --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
@@ -76,6 +82,8 @@ fn real_main() {
     let mut dsolve_var: Option<String> = None;
     let mut ics_raw: Vec<String> = Vec::new();
     let mut point_str = String::from("0");
+    let mut system_point = None;
+    let mut system_order = 8;
     let mut order: usize = 5;
     let mut order_explicit = false;
     let mut target_unit: Option<String> = None;
@@ -194,6 +202,7 @@ fn real_main() {
             "--point" => {
                 if let Some(v) = args.get(i + 1) {
                     point_str = v.clone();
+                    system_point = Some(v.clone());
                     i += 2;
                     continue;
                 }
@@ -202,6 +211,7 @@ fn real_main() {
                 if let Some(v) = args.get(i + 1) {
                     if let Ok(n) = v.parse::<usize>() {
                         order = n.min(12);
+                        system_order = n;
                         order_explicit = true;
                     }
                     i += 2;
@@ -806,27 +816,33 @@ fn real_main() {
                 std::process::exit(2);
             }
         }
-        "dsolve" => {
-            if ast.nodes.len() == 1
-                && let Node::Matrix { rows, .. } = &ast.nodes[0]
-            {
-                let mat = Matrix::from_mathlist_rows(rows, &vars).unwrap_or_else(|e| {
-                    eprintln!("ODE Matris Hatası: {e}");
-                    std::process::exit(2);
-                });
-                let indep = dsolve_var
-                    .as_deref()
-                    .or_else(|| wrt_explicit.then_some(wrt.as_str()))
-                    .unwrap_or("t");
-                match rustmath_core::dsolve_linear_system(&mat, indep, None) {
-                    Ok(sol) => println!("{}", sol.to_latex()),
-                    Err(e) => {
-                        eprintln!("ODE Hatası: {e}");
-                        std::process::exit(2);
-                    }
+        "dsolve" | "ode-series" if matches!(&ast.nodes[..], [Node::Matrix { .. }]) => {
+            let run = || -> Result<String, String> {
+                let indep = dsolve_var.as_deref().or_else(|| wrt_explicit.then_some(wrt.as_str()));
+                let conditions: Vec<_> = ics_raw.iter().map(String::as_str).collect();
+                let sys = rustmath_core::ode::systems::LinearSystem::parse(&input, indep, &conditions, &vars)?;
+                let point = system_point.as_ref().map(|s| {
+                    rustmath_core::mathlist_to_expr(&parse_auto(s)).and_then(|e| rustmath_core::eval(&e, &vars))
+                }).transpose()?;
+                if target == "ode-series" {
+                    return Ok(sys.series(point, system_order)?.to_latex());
                 }
-                return;
+                let mut output = sys.solve(point, system_order)?.to_latex();
+                if let Some(&end) = vars.get("t1") {
+                    let curve = sys.integrate(end)?;
+                    output.push_str(&format!("\nRK45 ({end}) ≈ {:?}", curve.ys.last().unwrap()));
+                }
+                Ok(output)
+            };
+            match run() {
+                Ok(s) => println!("{s}"),
+                Err(e) => {
+                    eprintln!("ODE Hatası: {e}");
+                    std::process::exit(2);
+                }
             }
+        }
+        "dsolve" => {
             let expr = rustmath_core::mathlist_to_expr(&ast).unwrap_or_else(|e| {
                 eprintln!("Hata: Denklem ayrıştırılamadı: {e}");
                 std::process::exit(2);
@@ -868,7 +884,12 @@ fn real_main() {
         "pdsolve" => {
             let conditions: Vec<&str> = ics_raw.iter().map(String::as_str).collect();
             match rustmath_core::pde::pdsolve(&input, &conditions) {
-                Ok(sol) => println!("{}", sol.to_latex()),
+                Ok(sol) => {
+                    if sol.method.contains("yayılım katsayısı > 0") {
+                        eprintln!("{}", sol.method);
+                    }
+                    println!("{}", sol.to_latex());
+                }
                 Err(e) => {
                     eprintln!("KDD Hatası: {e}");
                     std::process::exit(2);

@@ -88,6 +88,16 @@ pub fn run(
             let parts = parts(source);
             let equation = parts.first().ok_or("Diferansiyel denklem girin (ör. y' = y, y(0) = 1)")?;
             let ast = parse_auto(equation);
+            if matches!(&ast.nodes[..], [rustmath_core::Node::Matrix { .. }]) {
+                let conditions: Vec<_> = parts[1..].iter().map(String::as_str).collect();
+                let system = rustmath_core::ode::systems::LinearSystem::parse(equation, None, &conditions, numbers)?;
+                let solved = if op_id == 26 {
+                    system.solve(None, order)?
+                } else {
+                    system.series(Some(point), order)?
+                };
+                return Ok(("Diferansiyel Denklem Sistemi".into(), solved.to_latex(), solved.result.method));
+            }
             let e = mathlist_to_expr(&ast)?;
             let (func, x) = rustmath_core::infer_ode_func_and_var(&ast, &e);
             let conditions = parts[1..]

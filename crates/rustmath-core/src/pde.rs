@@ -9,6 +9,7 @@
 //! | `u_xx + u_yy = 0` | `u` on the four sides of a rectangle | sine series |
 //!
 //! Derivatives are written `u_t`, `u_{xx}` or `\frac{\partial^2 u}{\partial x^2}`.
+//! Three or more arguments use tensor products on boxes or whole-space evolution.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -16,6 +17,8 @@ use crate::ast::{MathList, Node};
 use crate::calculus::{nice_number as num, substitute, symbolic_integrate};
 use crate::cas::{Expr, collect_vars, differentiate, eval, mathlist_to_expr, simplify};
 use crate::poly::UniPoly;
+
+mod multidim;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdeSolution {
@@ -104,18 +107,21 @@ fn rewrite_partials(list: &MathList) -> MathList {
                             "⁴" => 4,
                             _ => digits.parse().unwrap_or(1),
                         };
+                        if !(1..=4).contains(&k) { return vec![n.clone()] }
                         letters.extend(std::iter::repeat_n(v, k));
                     }
                     return crate::parse_auto(&format!("{func}_{{{letters}}}")).nodes;
                 }
-                vec![n.clone()]
+                let mut node = n.clone();
+                for slot in node.slots() {
+                    if let Some(child) = node.slot_mut(slot) {
+                        *child = rewrite_partials(child);
+                    }
+                }
+                vec![node]
             })
             .collect(),
     )
-}
-
-fn parse(text: &str) -> Result<Expr, String> {
-    mathlist_to_expr(&rewrite_partials(&crate::parse_auto(text)))
 }
 
 /// A condition `u(x,0) = f`, `u_t(x,0) = g`, `u_x(0,t) = 0`.
@@ -155,7 +161,10 @@ struct Problem {
 
 pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, String> {
     crate::calculus::big_stack(move || {
-        let parsed = parse(equation)?;
+        let mut list = rewrite_partials(&crate::parse_auto(&multidim::braces(equation)));
+        let mut signature = None;
+        multidim::arguments(&mut list, &mut signature)?;
+        let parsed = mathlist_to_expr(&list)?;
         let residual = match &parsed {
             Expr::Equation(l, r) => sub((**l).clone(), (**r).clone()),
             e => e.clone(),
@@ -174,6 +183,15 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
         let mut vars: Vec<char> = derivatives.iter().flat_map(|d| d.1.chars()).collect::<BTreeSet<_>>().into_iter().collect();
         // time last; otherwise alphabetical
         vars.sort_by_key(|c| (*c == 't', *c));
+        if let Some((name, args)) = signature {
+            if name != func || !vars.iter().all(|v| args.contains(v)) || args.contains(&'t') != vars.contains(&'t') {
+                return Err("Fonksiyon argümanları türevlerle uyuşmuyor.".into());
+            }
+            vars = args;
+        }
+        if vars.len() > 2 || conditions.iter().any(|c| c.split_once(')').is_some_and(|(lhs,_)| lhs.matches(',').count() >= 2)) {
+            return multidim::solve(func, vars, residual, conditions);
+        }
         let [x, t] = vars[..] else { return Err("İki bağımsız değişkenli denklemler destekleniyor".into()) };
         let (x, t) = (x.to_string(), t.to_string());
         let residual = crate::calculus::products(&residual, &[&x, &t]);

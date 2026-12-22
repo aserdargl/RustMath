@@ -42,6 +42,7 @@ use crate::rational::Rational;
 mod oscillator;
 pub mod series;
 mod special;
+pub mod systems;
 
 /// Result of a symbolic scalar ODE solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -5051,6 +5052,11 @@ pub fn dsolve_linear_system(
             );
         }
 
+        // Independence is required even when an IVP removes the constants.
+        let zero = HashMap::from([(var.to_string(), 0.0)]);
+        let basis = modes.iter().map(|column| column.iter().map(|e| eval(e, &zero)).collect())
+            .collect::<Result<Vec<Vec<_>>, String>>()?;
+        Matrix::new(basis)?.inverse().map_err(|_| "Temel matrisin Wronskiyeni sıfır veya sayısal olarak belirsiz.")?;
         let constants: Vec<String> = (0..n).map(const_name).collect();
         let mut sol_vec = vec![Expr::Num(0.0); n];
         for (j, mode) in modes.iter().enumerate() {

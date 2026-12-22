@@ -55,6 +55,7 @@ pub mod groebner;
 pub mod interval;
 pub mod lean4;
 pub mod linalg;
+mod linear;
 pub mod matrix_expr;
 pub mod number_theory;
 pub mod ode;
