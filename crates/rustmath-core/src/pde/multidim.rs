@@ -24,12 +24,8 @@ pub(super) fn arguments(list: &mut MathList, signature: &mut Option<(String, Vec
         else {
             continue;
         };
-        if body
-            .nodes
-            .iter()
-            .filter(|n| matches!(n,Node::Symbol{display,..} if display==","))
-            .count()
-            < 2
+        let commas = body.nodes.iter().filter(|n| matches!(n,Node::Symbol{display,..} if display==",")).count();
+        if commas == 0
         {
             continue;
         }
@@ -45,11 +41,15 @@ pub(super) fn arguments(list: &mut MathList, signature: &mut Option<(String, Vec
         if display.chars().count() != 1 || !display.chars().all(char::is_alphabetic) {
             continue;
         }
+        if commas == 1
+            && !matches!(list.nodes[j-1],Node::Script{..}) && !matches!(display.as_str(),"u"|"V"|"v") {
+            continue;
+        }
         let error = "Fonksiyon argümanları aynı sırada, alfabetik ve t sonda olmalı.";
         let text = crate::export::to_unicode_plain(body).replace(' ', "");
         let mut vars = vec![];
         for arg in text.split(',') {
-            let Some(c) = arg.chars().next().filter(|c| arg.len() == 1 && c.is_ascii_lowercase()) else {
+            let Some(c) = arg.chars().next().filter(|c| arg.chars().count() == 1 && (c.is_ascii_alphabetic() || *c == 'θ')) else {
                 return Err(error.into());
             };
             if vars.last().is_some_and(|&v| (v == 't', v) >= (c == 't', c)) {
@@ -172,11 +172,15 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
         .into_iter()
         .filter(|v| *v == func || v.starts_with(&format!("{func}_")))
         .collect::<Vec<_>>();
+    let (coeffs, rest) = crate::linear::decompose(&residual, &unknowns)?;
+    if timed && unknowns.iter().all(|u| u.split_once('_').is_none_or(|(_,d)| d.trim_matches(['{','}']).len()==1))
+        && unknowns.iter().zip(&coeffs).any(|(u,c)| u==&func || free(c).iter().any(|v|all.contains(v))) {
+        return super::variable::transport(&func, &all, &residual, &conditions);
+    }
     let allowed = free(&residual).into_iter().collect::<Vec<_>>();
     if !smooth(&residual, &allowed) {
         return Err("Denklem tüm bölgede düzenli olmalı.".into());
     }
-    let (coeffs, rest) = crate::linear::decompose(&residual, &unknowns)?;
     let mut map = BTreeMap::new();
     let mut params = Env::new();
     for (u, c) in unknowns.iter().zip(coeffs) {

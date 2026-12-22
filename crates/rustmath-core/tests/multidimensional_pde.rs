@@ -194,6 +194,13 @@ fn integral_coefficients_and_shifted_gaussians() {
     near(at(correlated.rhs(), [0., 0., 0., 0.5]), 1. / 8f64.sqrt(), 1e-9);
 }
 #[test]
+fn variable_transport_dilation_and_translation() {
+    // dx/dt=x, dy/dt=1, so the first foot coordinate is x exp(-t).
+    let s = solve("u_t+x u_x+u_y=0", &[], &["u(x,y,0)=x"]);
+    near(at(s.rhs(), [0.7, -0.4, 0., 0.3]), 0.7 * (-0.3_f64).exp(), 1e-10);
+}
+
+#[test]
 fn refuses_conflicting_or_missing_conditions() {
     for (eq, faces, data) in [
         ("u_t=u_xx+u_yy", &SQUARE[..3], &["u(x,y,0)=0"][..]),
@@ -203,7 +210,6 @@ fn refuses_conflicting_or_missing_conditions() {
         ("u_t=-u_xx-u_yy", &SQUARE, &["u(x,y,0)=0"]),
         ("u_t=u_xx+u_yy", &SQUARE, &["u(x,y,0)=0", "u(x,y,0)=0"]),
         ("u_t=u_xx+u_yy", &[], &["u(x,y,0)=1/x"]),
-        ("u_t+x u_x+u_y=0", &[], &["u(x,y,0)=x"]),
         ("u_t=u u_xx+u_yy", &[], &["u(x,y,0)=x"]),
         ("u_xx+u_yy+u_zz=0", &CUBE[..5], &["u(x,y,1)=1"]),
     ] {

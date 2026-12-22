@@ -200,6 +200,7 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
                 expr_to_latex_prec(n, 0),
                 expr_to_latex_prec(k, 0)
             ),
+            ("jzero", [n, k]) => format!("j_{{{},{}}}",expr_to_latex_prec(n,0),expr_to_latex_prec(k,0)),
             ("bessel_j" | "besselj" | "J", [n, x]) => format!(
                 "J_{{{}}}\\left({}\\right)",
                 expr_to_latex_prec(n, 0),
