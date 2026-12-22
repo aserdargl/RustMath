@@ -418,6 +418,19 @@ fn function_call(
             "E" if sub_expr == Expr::Num(1.0) => Expr::Call("E1".into(), Box::new(arg)),
             _ => return Err("Desteklenmeyen fonksiyon alt indisi".into()),
         }
+    } else if args.len() == 1 && let Some(base) = name.strip_prefix("log_")
+        && (base.chars().count() == 1 && base.starts_with(char::is_alphabetic)
+            || !base.is_empty() && base.bytes().all(|c| c.is_ascii_digit()))
+    {
+        // Match plain log_b(x) and log_10(x) to the subscripted LaTeX form.
+        let b = if base.starts_with(char::is_alphabetic) {
+            Expr::Var(base.into())
+        } else if let Ok(n) = base.parse::<u32>() {
+            Expr::Num(f64::from(n))
+        } else {
+            Expr::ExactInt(base.trim_start_matches('0').into())
+        };
+        Expr::CallMulti("log".into(), vec![args.remove(0), b])
     } else if args.len() == 1 {
         Expr::Call(name, Box::new(args.remove(0)))
     } else {

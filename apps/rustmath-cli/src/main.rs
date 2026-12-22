@@ -31,9 +31,12 @@ fn print_usage() {
          \n\
          Seçenekler:\n\
            --var k=v|x      Değişken değeri (k=v, birden fazla kez) veya dsolve bağımsız değişkeni (x)\n\
+           --assume \"x>0\"   --to logcombine | logexpand | simplify için tekrarlanabilir\n\
+                            (x>0, x>=0, x<0, x!=0, \"x real\", \"x integer\")\n\
            --ic \"y(0)=1\"    ODE başlangıç koşulu (birden fazla kez verilebilir; --to dsolve için)\n\
            --wrt x          Türev/integral/limit/Taylor/dsolve/dönüşüm kaynak değişkeni (varsayılan: x; dönüşümlerde t/s/ω/n)\n\
            --to-var s       Dönüşüm hedef değişkeni (--to laplace/ilaplace/fourier/ifourier/ztrans/iztrans; varsayılan: s/t/ω/z/n)\n\
+           --at 1.5         --to ilaplace için pozitif zaman (önce sembolik, sonra sayısal)\n\
            --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
            --order 5        Taylor serisi mertebesi (varsayılan: 5)\n\
            --unit MPa       Hedef birim dönüşümü (--to units için)\n\
@@ -42,6 +45,8 @@ fn print_usage() {
            --out dosya.png  PNG/PDF çıktı dosya yolu"
     );
 }
+
+mod assume;
 
 fn main() {
     // Deep symbolic recursion needs more than the 1 MiB Windows main-thread stack.
@@ -65,6 +70,8 @@ fn real_main() {
     let mut scale = false;
     let mut math_font=None;
     let mut certified=false;
+    let mut assumptions = rustmath_core::AssumptionContext::new();
+    let mut at = None;
     let mut conditional = false;
     let mut rounding = rustmath_core::Rounding::HalfAway;
     let mut digits = 50u32;
@@ -99,6 +106,20 @@ fn real_main() {
                 }
             }
             "--certified" => {certified=true;}
+            "--at" => {
+                at = Some(args.get(i+1).and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| {
+                    eprintln!("--at için pozitif bir zaman verin");
+                    std::process::exit(2)
+                }));
+                i += 2;
+                continue;
+            }
+            "--assume" => {
+                assume::add(&mut assumptions,args.get(i+1).map_or("",String::as_str))
+                    .unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
+                i += 2;
+                continue;
+            }
             "--math-font" => {
                 let Some(name)=args.get(i+1) else {eprintln!("Eksik font");std::process::exit(2)};
                 math_font=Some(OpenTypeMathFont::from_family(name).or_else(||OpenTypeMathFont::from_file(name).ok().filter(|f|f.has_math_table())).unwrap_or_else(||{eprintln!("OpenType MATH fontu bulunamadı");std::process::exit(2)}));
@@ -285,6 +306,10 @@ fn real_main() {
         return;
     }
 
+    if at.is_some() && target != "ilaplace" {
+        eprintln!("--at yalnızca ilaplace ile kullanılabilir");
+        std::process::exit(2);
+    }
     if !constraints.is_empty() && !matches!(target.as_str(), "bfgs" | "lbfgs") {
         eprintln!("--constraint için bfgs veya lbfgs seçin");
         std::process::exit(2);
@@ -491,6 +516,18 @@ fn real_main() {
                 }
             }
         }
+        "logcombine" | "logexpand" | "simplify" if target!="simplify" || assumptions!=Default::default() => {
+            let expr = rustmath_core::mathlist_to_expr(&ast).unwrap_or_else(|e| {
+                eprintln!("Hata: {e}");
+                std::process::exit(2)
+            });
+            let transform = match target.as_str() {
+                "logcombine" => rustmath_core::combine_logs,
+                "logexpand" => rustmath_core::expand_logs,
+                _ => rustmath_core::simplify_with_assumptions,
+            };
+            println!("{}", expr_to_latex(&transform(&expr,&assumptions)));
+        }
         "simplify" => {
             let rep = analyze_mathlist(&ast, &vars);
             if let Some(expr) = rep.expr {
@@ -558,6 +595,13 @@ fn real_main() {
                 eprintln!("Hata: İfade ayrıştırılamadı: {e}");
                 std::process::exit(2);
             });
+            if let Some(time) = at {
+                match rustmath_core::inverse_laplace_at(&expr, &from_v, &to_v, time, &vars) {
+                    Ok(v) => println!("{v}"),
+                    Err(e) => { eprintln!("Hata: {e}"); std::process::exit(2); }
+                }
+                return;
+            }
             let result = match target.as_str() {
                 "laplace" => rustmath_core::laplace(&expr, &from_v, &to_v),
                 "ilaplace" => rustmath_core::inverse_laplace(&expr, &from_v, &to_v),
@@ -570,6 +614,9 @@ fn real_main() {
                 Ok(res) => println!("{}", expr_to_latex(&res)),
                 Err(e) => {
                     eprintln!("Hata: {e}");
+                    if target == "ilaplace" {
+                        eprintln!("Sayısal ters dönüşüm için --at <t> ile pozitif bir zaman verin.");
+                    }
                     std::process::exit(2);
                 }
             }

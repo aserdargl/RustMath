@@ -1306,6 +1306,10 @@ pub fn polynomial_roots_complex<T: Copy + Into<Complex>>(coeffs: &[T]) -> Vec<Co
     let mut p: Vec<Complex> = c[lead_zeros..].to_vec();
     let d = p.len() - 1;
 
+    if d == 0 {
+        // For a monomial every root was deflated above.
+        return roots;
+    }
     if d == 1 {
         roots.push(-p[0] / p[1]);
         finalize_roots(&mut roots, &c, is_real_poly);

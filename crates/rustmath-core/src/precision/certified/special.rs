@@ -173,7 +173,7 @@ pub(super) fn zeta(x: &I, s: &Z) -> Option<I> {
 }
 
 /// `x` as an integer when the enclosure is exactly one.
-fn as_integer(x: &I, s: &Z) -> Option<i64> {
+pub(super) fn as_integer(x: &I, s: &Z) -> Option<i64> {
     if x.0 != x.1 {
         return None;
     }
