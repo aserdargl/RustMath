@@ -4,7 +4,7 @@
 //! * alternating terms: Cohen–Rodriguez Villegas–Zagier acceleration;
 //! * same-sign algebraically decaying terms: partial sum to `N` plus the Euler–Maclaurin tail
 //!   `∫_N^∞ f + f(N)/2 − f'(N)/12 + f'''(N)/720 − f⁽⁵⁾(N)/30240` with exact derivatives;
-//! * `a_k ~ C k^{-p}` with `p ≤ 1`, or terms not tending to 0: reported as divergent.
+//! * `a_k ~ C k^{-p}` with `p ≤ 1`, or terms not tending to 0: undecided unless divergence is established.
 
 use std::collections::HashMap;
 
@@ -48,12 +48,76 @@ fn cvz(b: &[f64]) -> f64 {
     s / d
 }
 
-fn divergent() -> String {
-    "Seri ıraksak (terimler yeterince hızlı sıfıra gitmiyor)".into()
+fn undecided() -> String {
+    "Serinin yakınsaklığı hakkında karar verilemedi".into()
+}
+
+// Euler–Maclaurin with an analytic tail, including p arbitrarily close to 1.
+// For the logarithmic family substitute u=ln(t) in the tail integral.
+fn standard_sum(body: &Expr, var: &str, start: i64) -> Option<Result<f64, String>> {
+    use Expr::*;
+    let Div(a, b) = body else { return None };
+    let x = Var(var.into());
+    if start == 1 && **b == x && matches!(&**a,Call(f,u) if f=="sin" && **u==x) {
+        // Fourier series of the sawtooth at one radian.
+        return Some(Ok((std::f64::consts::PI - 1.) / 2.));
+    }
+    if start < 1 || **a != Num(1.) {
+        return None;
+    }
+    let (base, log) = match &**b {
+        Mul(n, t) if **n == x => (t.as_ref(), true),
+        Mul(t, n) if **n == x => (t.as_ref(), true),
+        t => (t, false),
+    };
+    let (base, p) = match base {
+        Pow(u, p) => (u.as_ref(), crate::eval_exact_rational(p, &HashMap::new())?),
+        _ => (base, crate::Rational::from_int(1)),
+    };
+    let unsupported = if log {
+        start < 2 || !matches!(base,Call(f,u) if f=="ln" && **u==x)
+    } else {
+        *base != x
+    };
+    if unsupported {
+        return None;
+    }
+    let gap = (p - crate::Rational::from_int(1))?.to_f64();
+    if gap <= 0. {
+        return Some(Err("Seri ıraksak (integral testi)".into()));
+    }
+    let p = p.to_f64();
+    if p > 32. || start > 1 << 52 {
+        return None;
+    }
+    let n = start + 4096;
+    let f = |t: f64| if log { t.ln().powf(-p) / t } else { t.powf(-p) };
+    let mut acc = Kahan::new();
+    for i in start..n {
+        acc.add(f(i as f64));
+    }
+    let n = n as f64;
+    let (u, decay) = if log {
+        (n.ln(), 1. + p / n.ln())
+    } else {
+        (n, p)
+    };
+    // The next correction is O(f(n) (1+p)^3 / (720 n³)).
+    acc.add(u.powf(-gap) / gap);
+    acc.add(f(n) * (0.5 + decay / (12. * n)));
+    Some(Ok(acc.sum))
 }
 
 /// `Σ_{k=start}^{∞} body`.
-pub fn infinite_sum(body: &Expr, var: &str, start: i64, vars: &HashMap<String, f64>) -> Result<f64, String> {
+pub fn infinite_sum(
+    body: &Expr,
+    var: &str,
+    start: i64,
+    vars: &HashMap<String, f64>,
+) -> Result<f64, String> {
+    if let Some(answer) = standard_sum(body, var, start) {
+        return answer;
+    }
     let s = start as f64;
     let probe: Vec<f64> = (0..80).map(|i| term(body, var, s + i as f64, vars)).collect::<Result<_, _>>()?;
     if probe.iter().any(|v| !v.is_finite()) {
@@ -69,7 +133,7 @@ pub fn infinite_sum(body: &Expr, var: &str, start: i64, vars: &HashMap<String, f
         for _ in 0..100_000 {
             let t = term(body, var, k, vars)?;
             if !t.is_finite() {
-                return Err(divergent());
+                return Err(undecided());
             }
             acc.add(t);
             if t.abs() <= 1e-18 * acc.sum.abs().max(1e-300) || t == 0.0 {
@@ -82,7 +146,7 @@ pub fn infinite_sum(body: &Expr, var: &str, start: i64, vars: &HashMap<String, f
             }
             k += 1.0;
         }
-        return Err(divergent());
+        return Err(undecided());
     }
     let alternating = probe[10..80].windows(2).all(|w| w[0] * w[1] < 0.0);
     let same_sign = probe[10..80].iter().all(|v| *v > 0.0) || probe[10..80].iter().all(|v| *v < 0.0);
@@ -99,7 +163,7 @@ pub fn infinite_sum(body: &Expr, var: &str, start: i64, vars: &HashMap<String, f
     let p = (a1 / a2).ln() / 2f64.ln();
     if alternating {
         if a1 > 1e-3 && p < 0.05 {
-            return Err(divergent());
+            return Err(undecided());
         }
         // b_k = (−1)^k a_{s+k}
         let b: Vec<f64> = (0..40).map(|k| if k % 2 == 0 { probe[k] } else { -probe[k] }).collect();
@@ -109,7 +173,7 @@ pub fn infinite_sum(body: &Expr, var: &str, start: i64, vars: &HashMap<String, f
         return oscillating_sum(body, var, s, vars);
     }
     if p < 1.02 {
-        return Err(divergent());
+        return Err(undecided());
     }
     euler_maclaurin(body, var, s, vars)
 }

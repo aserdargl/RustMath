@@ -28,6 +28,14 @@ pub(super) fn definite_integrate_with_error_impl(
         return Ok((-v, e, anti));
     }
 
+    if lower.is_finite()
+        && upper.is_finite()
+        && let Some(v) = integrate_affine_kernel(expr, var, lower, upper)
+        && v.is_finite()
+    {
+        return Ok((v, 8. * f64::EPSILON * v.abs(), None));
+    }
+
     // An interior pole can hide from sampling (`1/x` on [-1, 2] has F(2) − F(−1) = ln 2), so on a
     // finite interval the convergence-checked rule decides whether the integral exists at all.
     let checked = if lower.is_finite() && upper.is_finite() {
@@ -439,7 +447,7 @@ fn tanh_sinh_finite(
                 {
                     pair += v;
                 } else {
-                    return Err("İntegral yakınsamıyor veya aralıkta tekillik var".into());
+                    return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
                 }
             }
             if x_lo > a {
@@ -449,7 +457,7 @@ fn tanh_sinh_finite(
                 {
                     pair += v;
                 } else {
-                    return Err("İntegral yakınsamıyor veya aralıkta tekillik var".into());
+                    return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
                 }
             }
             let term = w * pair;
@@ -466,7 +474,7 @@ fn tanh_sinh_finite(
         }
         let est = sum * h * half;
         if !est.is_finite() {
-            return Err("İntegral yakınsamıyor".into());
+            return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
         }
         let err = (est - prev_est).abs();
         if level >= 3 && err <= 1e-9 * (1.0 + est.abs()) {
@@ -475,7 +483,7 @@ fn tanh_sinh_finite(
         prev_est = est;
     }
 
-    Err("İntegral yakınsamıyor veya aralıkta tekillik var".into())
+    Err("İntegralin yakınsaklığı hakkında karar verilemedi".into())
 }
 
 /// Exp-Sinh double-exponential quadrature on `[origin, +∞)` (`dir = +1.0`)
@@ -528,7 +536,7 @@ fn exp_sinh_semi_infinite(
                 Ok(v) if v.is_finite() => {
                     let term = w * v;
                     if !term.is_finite() {
-                        return Err("Genelleştirilmiş integral yakınsamıyor".into());
+                        return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
                     }
                     sum += term;
                     if term.abs() <= 1e-16 * sum.abs().max(1.0) {
@@ -546,7 +554,7 @@ fn exp_sinh_semi_infinite(
                     if es > 1e12 || tiny_streak > 0 || es > 600.0 {
                         break;
                     }
-                    return Err("Genelleştirilmiş integral yakınsamıyor".into());
+                    return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
                 }
             }
             k += step_k;
@@ -572,7 +580,7 @@ fn exp_sinh_semi_infinite(
                 Ok(v) if v.is_finite() => {
                     let term = w * v;
                     if !term.is_finite() {
-                        return Err("Genelleştirilmiş integral yakınsamıyor".into());
+                        return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
                     }
                     sum += term;
                     if term.abs() <= 1e-16 * sum.abs().max(1.0) {
@@ -584,27 +592,27 @@ fn exp_sinh_semi_infinite(
                         tiny_streak = 0;
                     }
                 }
-                _ => return Err("Genelleştirilmiş integral yakınsamıyor".into()),
+                _ => return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into()),
             }
             k += step_k;
         }
 
         let est = sum * h;
         if !est.is_finite() {
-            return Err("Genelleştirilmiş integral yakınsamıyor".into());
+            return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
         }
         let err = (est - prev_est).abs();
         if level >= 3 && err <= 1e-8 * (1.0 + est.abs()) {
             return Ok((est, err));
         }
         if level >= 5 && err > prev_err * 100.0 && err > 1.0 {
-            return Err("Genelleştirilmiş integral yakınsamıyor".into());
+            return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
         }
         prev_est = est;
         prev_err = err;
     }
 
-    Err("Genelleştirilmiş integral yakınsamıyor".into())
+    Err("İntegralin yakınsaklığı hakkında karar verilemedi".into())
 }
 
 /// 15-point Gauss-Kronrod (G7-K15) quadrature on `[a, b]`.
@@ -695,4 +703,53 @@ fn adaptive_gauss_kronrod(
     let (v1, e1) = adaptive_gauss_kronrod(expr, var, a, mid, base_vars, tol * 0.5, depth - 1)?;
     let (v2, e2) = adaptive_gauss_kronrod(expr, var, mid, b, base_vars, tol * 0.5, depth - 1)?;
     Ok((v1 + v2, e1 + e2))
+}
+
+/// Analytic integrals that can alias a fixed quadrature grid or have a
+/// non-smooth interior point. Split the real power at its zero explicitly.
+fn integrate_affine_kernel(e: &Expr, x: &str, lo: f64, hi: f64) -> Option<f64> {
+    use Expr::*;
+    if let Call(f, u) = e
+        && matches!(f.as_str(), "sin" | "cos")
+    {
+        let (a, b) = as_linear_in(u, x)?;
+        if a == 0. {
+            return None;
+        }
+        let middle = a * (lo / 2. + hi / 2.) + b;
+        let value = if f == "sin" {
+            middle.sin()
+        } else {
+            middle.cos()
+        };
+        return Some(2. * value * (a * (hi - lo) / 2.).sin() / a);
+    }
+    let Pow(base, p) = e else { return None };
+    let r = crate::eval_exact_rational(p, &HashMap::new())?;
+    let q = (r + crate::Rational::from_int(1))?.to_f64();
+    if q <= 0. || q >= 1. {
+        return None;
+    }
+    let (u, abs) = match &**base {
+        Abs(a) => (a.as_ref(), true),
+        Call(f, a) if f == "abs" => (a.as_ref(), true),
+        a => (a, false),
+    };
+    let (a, b) = as_linear_in(u, x)?;
+    if a == 0. {
+        return None;
+    }
+    let (l, h) = (a * lo + b, a * hi + b);
+    if l.min(h) > 0. || l.max(h) < 0. || (!abs && l.min(h) < 0. && r.den % 2 == 0) {
+        return None;
+    }
+    let primitive = |t: f64| {
+        let sign = if t < 0. && (abs || r.num % 2 == 0) {
+            -1.
+        } else {
+            1.
+        };
+        sign * t.abs().powf(q) / q
+    };
+    Some((primitive(h) - primitive(l)) / a)
 }

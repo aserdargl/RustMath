@@ -72,7 +72,7 @@ pub(crate) fn integrate(
         stack.push((a, mid, panel(&mut sample, a, mid)?, depth + 1));
     }
     if !value.is_finite() || error > ACCEPT_TOLERANCE * total {
-        return Err("İntegral yakınsamadı; aralıkta tekillik olabilir veya integral ıraksak".into());
+        return Err("İntegralin yakınsaklığı hakkında karar verilemedi".into());
     }
     Ok((value, error))
 }
