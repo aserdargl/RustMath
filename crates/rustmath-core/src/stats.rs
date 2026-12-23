@@ -92,27 +92,39 @@ pub fn linear_regression(xs: &[f64], ys: &[f64]) -> Option<LinearRegressionResul
     if xs.len() != ys.len() || xs.len() < 2 {
         return None;
     }
-    let mx = mean(xs)?;
-    let my = mean(ys)?;
+    // Work in units of the largest observations to keep second moments in range.
+    let scale = |v: &[f64]| v.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    let sx = scale(xs);
+    let sy = scale(ys);
+    if sx == 0.0 || !xs.iter().chain(ys).all(|v| v.is_finite()) {
+        return None;
+    }
+    let sy = if sy == 0.0 { 1.0 } else { sy };
+    let mx = xs.iter().map(|x| x / sx).sum::<f64>() / xs.len() as f64;
+    let my = ys.iter().map(|y| y / sy).sum::<f64>() / ys.len() as f64;
     let mut sxx = 0.0;
     let mut sxy = 0.0;
     let mut syy = 0.0;
     for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let dx = x - mx;
-        let dy = y - my;
+        let dx = x / sx - mx;
+        let dy = y / sy - my;
         sxx += dx * dx;
         sxy += dx * dy;
         syy += dy * dy;
     }
-    if sxx < 1e-15 {
+    if sxx == 0.0 {
         return None;
     }
     let slope = sxy / sxx;
-    let intercept = my - slope * mx;
-    let r_squared = if syy < 1e-15 {
+    let intercept = (my - slope * mx) * sy;
+    let slope = slope * sy / sx;
+    if !slope.is_finite() || !intercept.is_finite() {
+        return None;
+    }
+    let r_squared = if syy == 0.0 {
         1.0
     } else {
-        (sxy * sxy) / (sxx * syy)
+        (sxy / sxx.sqrt() / syy.sqrt()).powi(2).min(1.0)
     };
     Some(LinearRegressionResult {
         slope,

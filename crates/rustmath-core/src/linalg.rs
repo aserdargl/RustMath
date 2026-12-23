@@ -275,10 +275,7 @@ impl Matrix {
                     continue;
                 }
                 for c in lead..self.cols {
-                    let change = factor * m[rank][c];
-                    let left = m[row][c] - change;
-                    // Cancellation down to rounding level is an exact zero.
-                    m[row][c] = if left.abs() <= 4.0 * f64::EPSILON * change.abs() { 0.0 } else { left };
+                    m[row][c] -= factor * m[rank][c];
                 }
                 m[row][lead] = 0.0;
             }
@@ -327,21 +324,7 @@ impl Matrix {
             }
         }
 
-        // Compare entries free of their units before calling one a rounding residue.
-        let row_size: Vec<f64> = self
-            .data
-            .iter()
-            .map(|row| row.iter().map(|v| v.abs()).fold(0.0, f64::max))
-            .collect();
-        let relative = |r: usize, c: usize| aug[r][n + c].abs() * row_size[c];
-        let mut inv = vec![vec![0.0; n]; n];
-        for r in 0..n {
-            let largest = (0..n).map(|c| relative(r, c)).fold(0.0, f64::max);
-            for c in 0..n {
-                let v = aug[r][n + c];
-                inv[r][c] = if relative(r, c) < 1e-15 * largest { 0.0 } else { v };
-            }
-        }
+        let inv = aug.into_iter().map(|row| row[n..].to_vec()).collect();
         Ok(Self {
             rows: n,
             cols: n,
@@ -394,9 +377,7 @@ impl Matrix {
             }
         }
 
-        // Next to the largest unknown, an entry this small is a rounding residue.
-        let largest = aug.iter().map(|row| row[n].abs()).fold(0.0, f64::max);
-        Ok(aug.iter().map(|row| if row[n].abs() < 1e-15 * largest { 0.0 } else { row[n] }).collect())
+        Ok(aug.iter().map(|row| row[n]).collect())
     }
 
     /// Compute eigenvalues: closed form for 1×1 and 2×2 (including complex pairs), otherwise
@@ -479,9 +460,6 @@ impl Matrix {
                 if norm > 1e-10 {
                     for x in &mut v {
                         *x /= norm;
-                        if x.abs() < 1e-10 {
-                            *x = 0.0;
-                        }
                     }
                     out.push((l, v));
                 }
@@ -762,8 +740,6 @@ impl Matrix {
             }
             x[i] = sum;
         }
-        let largest = x.iter().map(|v| v.abs()).fold(0.0, f64::max);
-        x.iter_mut().filter(|v| v.abs() < 1e-13 * largest).for_each(|v| *v = 0.0);
         Ok(x)
     }
 
@@ -1210,7 +1186,7 @@ fn hessenberg_eigenvalues(mut h: Vec<Vec<f64>>) -> Option<Vec<Complex>> {
             low -= 1;
         }
         if low == n {
-            blocks.push(vec![Complex::from_real(h[n][n] + total_shift).cleaned()]);
+            blocks.push(vec![Complex::from_real(h[n][n] + total_shift)]);
             active -= 1;
             iterations = 0;
             continue;
@@ -1331,14 +1307,14 @@ fn eigenvalues_2x2(a: f64, b: f64, c: f64, d: f64) -> Vec<Complex> {
     if disc >= 0.0 {
         let s = disc.sqrt();
         vec![
-            Complex::from_real(0.5 * (tr + s)).cleaned(),
-            Complex::from_real(0.5 * (tr - s)).cleaned(),
+            Complex::from_real(0.5 * (tr + s)),
+            Complex::from_real(0.5 * (tr - s)),
         ]
     } else {
         let s = (-disc).sqrt();
         vec![
-            Complex::new(0.5 * tr, 0.5 * s).cleaned(),
-            Complex::new(0.5 * tr, -0.5 * s).cleaned(),
+            Complex::new(0.5 * tr, 0.5 * s),
+            Complex::new(0.5 * tr, -0.5 * s),
         ]
     }
 }
@@ -1515,6 +1491,14 @@ impl BigRationalMatrix {
     }
 }
 
+const OVERFLOW: &str = "Normal biçim hesaplanırken tam sayı taşması";
+
+fn eliminate(value: i128, q: i128, pivot: i128) -> Result<i128, String> {
+    value
+        .checked_sub(q.checked_mul(pivot).ok_or(OVERFLOW)?)
+        .ok_or_else(|| OVERFLOW.into())
+}
+
 /// Row-style Hermite Normal Form (HNF) over `ℤ` for an integer matrix.
 pub fn hermite_normal_form(mat: &[Vec<i128>]) -> Result<Vec<Vec<i128>>, String> {
     if mat.is_empty() || mat[0].is_empty() || mat.iter().any(|r| r.len() != mat[0].len()) {
@@ -1532,13 +1516,13 @@ pub fn hermite_normal_form(mat: &[Vec<i128>]) -> Result<Vec<Vec<i128>>, String> 
         // Euclidean reduction on column `col` among rows >= `row`
         while let Some((piv_r, _)) = (row..m)
             .filter(|&r| a[r][col] != 0)
-            .map(|r| (r, a[r][col].abs()))
+            .map(|r| (r, a[r][col].unsigned_abs()))
             .min_by_key(|&(_, v)| v)
         {
             a.swap(row, piv_r);
             if a[row][col] < 0 {
                 for c in 0..n {
-                    a[row][c] = -a[row][c];
+                    a[row][c] = a[row][c].checked_neg().ok_or(OVERFLOW)?;
                 }
             }
             let piv = a[row][col];
@@ -1548,7 +1532,7 @@ pub fn hermite_normal_form(mat: &[Vec<i128>]) -> Result<Vec<Vec<i128>>, String> 
                     let q = a[r][col].div_euclid(piv);
                     if q != 0 {
                         for c in 0..n {
-                            a[r][c] -= q * a[row][c];
+                            a[r][c] = eliminate(a[r][c], q, a[row][c])?;
                         }
                     }
                     if a[r][col] != 0 {
@@ -1566,7 +1550,7 @@ pub fn hermite_normal_form(mat: &[Vec<i128>]) -> Result<Vec<Vec<i128>>, String> 
                 let q = a[r][col].div_euclid(piv);
                 if q != 0 {
                     for c in 0..n {
-                        a[r][c] -= q * a[row][c];
+                        a[r][c] = eliminate(a[r][c], q, a[row][c])?;
                     }
                 }
             }
@@ -1606,7 +1590,7 @@ pub fn smith_normal_form(
             for i in k..m {
                 for j in k..n {
                     if s[i][j] != 0 {
-                        let abs_v = s[i][j].abs();
+                        let abs_v = s[i][j].checked_abs().ok_or(OVERFLOW)?;
                         if best.is_none_or(|(_, _, bv)| abs_v < bv) {
                             best = Some((i, j, abs_v));
                         }
@@ -1630,10 +1614,10 @@ pub fn smith_normal_form(
             }
             if s[k][k] < 0 {
                 for c in 0..n {
-                    s[k][c] = -s[k][c];
+                    s[k][c] = s[k][c].checked_neg().ok_or(OVERFLOW)?;
                 }
                 for c in 0..m {
-                    u[k][c] = -u[k][c];
+                    u[k][c] = u[k][c].checked_neg().ok_or(OVERFLOW)?;
                 }
             }
 
@@ -1645,10 +1629,10 @@ pub fn smith_normal_form(
                     let q = s[i][k].div_euclid(piv);
                     if q != 0 {
                         for c in 0..n {
-                            s[i][c] -= q * s[k][c];
+                            s[i][c] = eliminate(s[i][c], q, s[k][c])?;
                         }
                         for c in 0..m {
-                            u[i][c] -= q * u[k][c];
+                            u[i][c] = eliminate(u[i][c], q, u[k][c])?;
                         }
                     }
                     if s[i][k] != 0 {
@@ -1662,10 +1646,10 @@ pub fn smith_normal_form(
                     let q = s[k][j].div_euclid(piv);
                     if q != 0 {
                         for r in 0..m {
-                            s[r][j] -= q * s[r][k];
+                            s[r][j] = eliminate(s[r][j], q, s[r][k])?;
                         }
                         for r in 0..n {
-                            v[r][j] -= q * v[r][k];
+                            v[r][j] = eliminate(v[r][j], q, v[r][k])?;
                         }
                     }
                     if s[k][j] != 0 {
@@ -1689,10 +1673,10 @@ pub fn smith_normal_form(
             if let Some(j) = bad_col {
                 // Add column j to column k
                 for r in 0..m {
-                    s[r][k] += s[r][j];
+                    s[r][k] = s[r][k].checked_add(s[r][j]).ok_or(OVERFLOW)?;
                 }
                 for r in 0..n {
-                    v[r][k] += v[r][j];
+                    v[r][k] = v[r][k].checked_add(v[r][j]).ok_or(OVERFLOW)?;
                 }
                 continue;
             }
