@@ -37,6 +37,8 @@ int32_t rm_restore_studio_session(RustMathEngine* engine, const char* json);
 
 // Memory helpers
 void rm_free_str(char* s);
+// Null requests return the operation catalog. Release the JSON result with rm_free_str.
+char* rm_engineering(const char* request);
 void rm_free_image(RmImage img);
 
 // Sheets

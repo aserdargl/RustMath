@@ -111,6 +111,7 @@ fn compile_tools(out: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-changed=cpp/worksheet_controls.h");
+    println!("cargo:rerun-if-changed=cpp/engineering_panel.h");
     println!("cargo:rerun-if-changed=cpp/math_canvas.h");
     println!("cargo:rerun-if-changed=cpp/lean_editor.h");
     println!("cargo:rerun-if-env-changed=RUSTMATH_QT_SDK");

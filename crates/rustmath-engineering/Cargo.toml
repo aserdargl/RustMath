@@ -1,0 +1,17 @@
+[package]
+name = "rustmath-engineering"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Sparse, tensor, optimization, graph and geometry tools for RustMath"
+
+[dependencies]
+rustmath-core = { path = "../rustmath-core" }
+microlp = "0.9"
+sprs = { version = "0.11.4", default-features = false }
+ndarray = "0.17"
+petgraph = { version = "0.8", default-features = false, features = ["std"] }
+spade = "2.15"
+parry3d-f64 = "0.17.6"

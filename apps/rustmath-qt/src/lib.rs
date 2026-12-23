@@ -4,6 +4,7 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 
 mod symbolic;
+mod engineering;
 
 use rustmath_core::{
     analyze_mathlist, curl, differentiate, divergence, eval, eval_interval,

@@ -27,6 +27,10 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
 
 ---
 
+## Engineering in Qt
+
+Open **Mühendislik** in the left panel. Pick one of 17 operations across six areas, edit the example and select **Hesapla**. Separate values with spaces and rows with semicolons. The UI uses one-based indexing and the Rust API uses zero-based indexing. Copy the selected result or insert up to 256 elements as a new independent equation using **Yeni satıra ekle**.
+
 ## What RustMath Does
 
 * **Structural Math AST & Parsing (`rustmath-core`)**
@@ -75,6 +79,7 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
 |---|---|---|
 | **`rustmath-core`** | Headless math AST, parsers, exporters, codegen, CAS, exact/big arithmetic, algebra, numerics, Lean 4 translator | `serde` |
 | **`rustmath-layout`** | TeX-inspired 2D layout, `hit_test`, OpenType `MATH`, SVG / PNG / PDF / HTML renderers | `rustmath-core`, `ttf-parser`, `tiny-skia`, `flate2` |
+| [`rustmath-engineering`](crates/rustmath-engineering/README.md) | Sparse linear systems, tensors, LP/MILP, computational geometry, graph algorithms and local differential geometry | `rustmath-core`, sprs, ndarray, microlp, spade, parry3d-f64, petgraph |
 | **`rustmath-editor`** | Word-style structural WYSIWYG formula editor (`MathEditor`) | `rustmath-core` |
 | **`rustmath-plot`** | Numeric sampling for 2D curves and 3D surfaces/fields (optional `carbonplot` feature) | `rustmath-core`, `serde_json` |
 | **`rustmath-lean`** | Runs local Lean 4 / Mathlib (`elan`/`lean`/`lake`) on generated Lean code | `rustmath-core`, `serde_json` |

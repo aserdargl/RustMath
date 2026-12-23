@@ -11,6 +11,7 @@ description = "Native C++ Qt 6 Widgets frontend for RustMath powered by rustmath
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+rustmath-engineering = { path = "../../crates/rustmath-engineering" }
 rustmath-core = { path = "../../crates/rustmath-core" }
 rustmath-plot = { path = "../../crates/rustmath-plot" }
 rustmath-layout = { path = "../../crates/rustmath-layout" }

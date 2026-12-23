@@ -27,6 +27,10 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
 
 ---
 
+## Masaüstünde mühendislik
+
+Sol panelde **Mühendislik** bölümünü açın. Altı alandaki 17 işlemden birini seçin, örnek girdileri düzenleyin ve **Hesapla** düğmesine basın. Değerleri boşlukla, satırları noktalı virgülle ayırın. Arayüzde numaralandırma 1’den, Rust API’sinde 0’dan başlar. Çıktıyı **Kopyala** ile alabilir veya 256 elemana kadar **Yeni satıra ekle** ile bağımsız bir sayı ya da matris olarak kaydedebilirsiniz.
+
 ## Kütüphane Ne İşe Yarar?
 
 * **Yapısal Formül Ağacı ve Ayrıştırma (`rustmath-core`)**
@@ -75,6 +79,7 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
 |---|---|---|
 | **`rustmath-core`** | Arayüz ve I/O bağımsız matematik AST, ayrıştırıcılar, dışa aktarım, kod üretimi, CAS, kesin/büyük sayı aritmetiği, sayısal yöntemler, Lean 4 çevirici | `serde` |
 | **`rustmath-layout`** | TeX esinli 2D dizgi, `hit_test`, OpenType `MATH`, SVG / PNG / PDF / HTML çıktı | `rustmath-core`, `ttf-parser`, `tiny-skia`, `flate2` |
+| [`rustmath-engineering`](crates/rustmath-engineering/README.tr.md) | Seyrek doğrusal sistemler, tensörler, LP/MILP, hesaplamalı geometri, graf algoritmaları ve yerel diferansiyel geometri | `rustmath-core`, sprs, ndarray, microlp, spade, parry3d-f64, petgraph |
 | **`rustmath-editor`** | Word benzeri yapısal formül düzenleme (`MathEditor`) | `rustmath-core` |
 | **`rustmath-plot`** | 2D eğri ve 3D yüzey/alan örnekleme (opsiyonel `carbonplot` özelliği) | `rustmath-core`, `serde_json` |
 | **`rustmath-lean`** | Kurulu Lean 4 / Mathlib (`elan`/`lean`/`lake`) ile kod denetleme | `rustmath-core`, `serde_json` |

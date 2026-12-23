@@ -2,6 +2,7 @@
 #include "math_canvas.h"
 #include "lean_editor.h"
 #include "worksheet_controls.h"
+#include "engineering_panel.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -1555,7 +1556,7 @@ private:
         if (equationsOnly_) {
             const QString key="rustMath/sections/"+title;
             startOpen=settings_->value(key+"/open",startOpen).toBool();
-            const int initial=title=="Available inputs" ? 88 : title=="Paper" ? 250 : 112;
+            const int initial=title=="Available inputs" ? 88 : title=="Paper" ? 250 : title=="Mühendislik" ? 446 : 112;
             slot=new worksheet_controls::SectionBody(content,settings_,key+"/height",1200,initial);
             if (precedingSection_) precedingSection_->resizeAt(toggle);
             precedingSection_=slot;
@@ -1970,6 +1971,13 @@ private:
         varsSecLay->addWidget(varsContainer_);
 
         lay->addWidget(makeCollapsibleSection("Available inputs", true, varsSecBody));
+
+        auto* engineering = new worksheet_controls::EngineeringPanel([this](const QString& formula) {
+            rm_add_row_after(engine_,rm_active_row(engine_),formula.toUtf8().constData());
+            clearCasBox();
+            refreshAfterEdit();
+        }, [] { return new DatenburgCombo(); });
+        lay->addWidget(makeCollapsibleSection("Mühendislik", false, engineering));
 
         // --- PAPER (strict 2-col QGridLayout: Gap, Mode, Zoom) ---
         auto* paperSecBody = new QWidget();
