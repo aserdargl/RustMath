@@ -315,6 +315,70 @@ fn homogeneous_expr(g: &UniPoly, x: &str, y: &str) -> Expr {
     acc.unwrap_or(Expr::Num(0.0))
 }
 
+/// Sparse identities checked by multiplying the proposed factors over Q.
+fn sparse_factors(p: &MultiPoly) -> Option<(Expr, Expr)> {
+    let accept = |a: MultiPoly, b: MultiPoly| {
+        (a.mul(&b).as_ref() == Some(p)).then(|| (a.to_expr(), b.to_expr()))
+    };
+    if p.terms.len() == 2 {
+        // A²-B², including monomials in several variables.
+        let root = |positive: bool| {
+            let (m, c) = p.terms.iter().find(|(_, c)| (c.num > 0) == positive)?;
+            if m.values().any(|n| n % 2 != 0) {
+                return None;
+            }
+            let q = Rational::new(c.num.checked_abs()?.isqrt(), c.den.isqrt())?;
+            let mono = m.iter().map(|(v, n)| (v.clone(), n / 2)).collect();
+            Some(MultiPoly {
+                terms: BTreeMap::from([(mono, q)]),
+            })
+        };
+        let (a, b) = (root(true)?, root(false)?);
+        return accept(a.add(&b)?, a.sub(&b)?);
+    }
+    if p.terms.len() != 4 {
+        return None;
+    }
+    let vars: BTreeSet<_> = p.terms.keys().flat_map(|m| m.keys()).collect();
+    if vars.len() == 3 {
+        // a³+b³+c³-3abc = (a+b+c)(a²+b²+c²-ab-ac-bc).
+        let mut sum = MultiPoly::zero();
+        let mut squares = MultiPoly::zero();
+        let mut pairs = MultiPoly::zero();
+        for name in &vars {
+            let v = MultiPoly::var(name);
+            pairs = pairs.add(&sum.mul(&v)?)?;
+            sum = sum.add(&v)?;
+            squares = squares.add(&v.mul(&v)?)?;
+        }
+        if let Some(result) = accept(sum, squares.sub(&pairs)?) {
+            return Some(result);
+        }
+    }
+    // Group terms containing a chosen variable and compare primitive parts.
+    for name in vars {
+        let (left, right) = p
+            .terms
+            .clone()
+            .into_iter()
+            .partition(|(m, _)| m.contains_key(name));
+        let (a, b) = (MultiPoly { terms: left }, MultiPoly { terms: right });
+        if a.terms.len() != 2 {
+            continue;
+        }
+        let (ma, mb) = (mono_gcd(&a), mono_gcd(&b));
+        let (ca, cb) = (*a.terms.values().next()?, *b.terms.values().next()?);
+        let common = divide_out(&a, &ma, ca)?;
+        if common == divide_out(&b, &mb, cb)? {
+            let outside = MultiPoly {
+                terms: BTreeMap::from([(ma, ca), (mb, cb)]),
+            };
+            return accept(outside, common);
+        }
+    }
+    None
+}
+
 /// Complete factorization of a polynomial or rational expression over ℚ.
 /// Rational expressions are first brought to lowest terms.
 pub fn factor_full(e: &Expr) -> Option<Expr> {
@@ -344,6 +408,12 @@ pub fn factor_full(e: &Expr) -> Option<Expr> {
     let rest_vars: BTreeSet<String> = rest.terms.keys().flat_map(|m| m.keys().cloned()).collect();
     let rest_expr = rest.to_expr();
     let mut content = c;
+    if rest_vars.len() >= 2
+        && let Some((a, b)) = sparse_factors(&rest)
+    {
+        parts.extend([(a, 1), (b, 1)]);
+        return Some(product_expr(content, parts));
+    }
     match rest_vars.len() {
         0 => {}
         1 => {
