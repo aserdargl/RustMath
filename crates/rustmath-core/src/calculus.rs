@@ -217,12 +217,55 @@ fn exact_expr(value: crate::BigRational) -> Expr {
     if value.num.is_negative() { Expr::Neg(Box::new(result)) } else { result }
 }
 
+/// Invert (exp(x)-1)/x as a formal power series with constant term 1.
+/// This extends the function only for the local series calculation.
+fn bernoulli_series(e: &Expr, var: &str, order: usize) -> Option<Expr> {
+    use crate::{BigInt, BigRational};
+    let Expr::Div(u, v) = e else { return None };
+    let Expr::Sub(exp, c) = &**v else { return None };
+    if !matches!(&**u,Expr::Var(x) if x==var)
+        || **c != Expr::Num(1.)
+        || !(matches!(&**exp,Expr::Call(f,a) if f=="exp" && a==u)
+            || matches!(&**exp,Expr::Pow(b,a) if matches!(&**b,Expr::Var(v) if v=="e") && a==u))
+    {
+        return None;
+    }
+    let mut fact = BigInt::one();
+    let mut q = vec![BigRational::from_int(BigInt::one())];
+    let mut d = Vec::new();
+    let mut out = Expr::Num(1.);
+    for n in 1..=order {
+        fact = fact * BigInt::from_u128(n as u128 + 1);
+        d.push(BigRational::new(BigInt::one(), fact.clone())?);
+        let mut coeff = BigRational::from_int(BigInt::zero());
+        for (a, b) in d.iter().zip(q.iter().rev()) {
+            coeff = coeff - a.clone() * b.clone();
+        }
+        q.push(coeff.clone());
+        if !coeff.is_zero() {
+            let power = if n == 1 {
+                *u.clone()
+            } else {
+                Expr::Pow(u.clone(), Box::new(Expr::Num(n as f64)))
+            };
+            let term = Expr::Mul(Box::new(exact_expr(coeff)), Box::new(power));
+            out = Expr::Add(Box::new(out), Box::new(term));
+        }
+    }
+    Some(out)
+}
+
 /// Compute the Taylor series polynomial of `expr` around `var = center` up to `order`.
 pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Result<Expr, String> {
     let mut cur = match expr {
         Expr::Equation(_, rhs) => rhs.as_ref().clone(),
         other => other.clone(),
     };
+    if center == 0.
+        && let Some(poly) = bernoulli_series(&cur, var, order)
+    {
+        return Ok(poly);
+    }
     let mut env = HashMap::new();
     env.insert(var.to_string(), center);
 
@@ -490,9 +533,36 @@ pub fn symbolic_limit_exact(expr: &Expr, var: &str, point: LimitPoint) -> LimitR
         Expr::Equation(_, rhs) => rhs.as_ref(),
         other => other,
     };
-    let jump = matches!(target, Expr::Piecewise(_) | Expr::Compare(..));
-    if !jump && let Some(result) = limits::exact_limit(target, var, point) {
+    if point == LimitPoint::PosInfinity
+        && let Some(result) = growth::positive_infinity(target, var)
+    {
         return result;
+    }
+    let mut names = BTreeSet::new();
+    collect_vars(target, &mut names);
+    let parameters = names
+        .iter()
+        .any(|v| v != var && !matches!(v.as_str(), "pi" | "e" | "π"));
+    if matches!(
+        point,
+        LimitPoint::Finite(0.) | LimitPoint::Left(0.) | LimitPoint::Right(0.)
+    ) && let Expr::Div(top, bottom) = target
+        && let Expr::Sub(power, one) = &**top
+        && **one == Expr::Num(1.)
+        && let Expr::Pow(base, p) = &**power
+        && p == bottom
+        && matches!(&**p,Expr::Var(v) if v==var)
+        && matches!(&**base,Expr::Var(v) if v!=var && v!="e")
+    {
+        return LimitResult::Symbolic(Expr::Call("ln".into(), base.clone()));
+    }
+    if let Some(result) = limits::exact_limit(target, var, point)
+        && (!parameters || !matches!(result, LimitResult::Undefined(_)))
+    {
+        return result;
+    }
+    if parameters || limits::has_jump(target) {
+        return LimitResult::Undefined("Limit hakkında karar verilemedi".into());
     }
     numeric_limit(expr, var, point)
 }
@@ -503,26 +573,6 @@ fn numeric_limit(expr: &Expr, var: &str, point: LimitPoint) -> LimitResult {
         other => other,
     };
 
-    // At a jump the value at the point need not equal either side.
-    let discontinuous = match target {
-        Expr::Piecewise(_) | Expr::Compare(..) => true,
-        Expr::Call(name, _) => matches!(name.as_str(),
-            "floor" | "ceil" | "round" | "sign" | "sgn" | "heaviside" | "step" | "unit_step" | "H" | "rect"),
-        _ => false,
-    };
-    if discontinuous {
-        match point {
-            LimitPoint::Left(a) => return eval_onesided_limit_raw(target, var, a, -1.0),
-            LimitPoint::Right(a) => return eval_onesided_limit_raw(target, var, a, 1.0),
-            LimitPoint::Finite(a) => {
-                let left = eval_onesided_limit_raw(target, var, a, -1.0);
-                let right = eval_onesided_limit_raw(target, var, a, 1.0);
-                if left == right { return left; }
-                return LimitResult::Undefined("Sağ ve sol limitler farklı".into());
-            }
-            _ => {}
-        }
-    }
     match point {
         LimitPoint::Finite(a) => eval_finite_limit(target, var, a, 0),
         LimitPoint::Left(a) => eval_onesided_limit(target, var, a, -1.0),
@@ -591,7 +641,7 @@ fn sampled_limit_at_infinity(target: &Expr, var: &str, sign: f64) -> LimitResult
             return LimitResult::NegInfinity;
         }
     }
-    LimitResult::Undefined("Sonsuzda limit yakınsamadı".into())
+    LimitResult::Undefined("Limit hakkında karar verilemedi".into())
 }
 
 /// Limit from values at `10^(2^k)` for growing `k`. Each step doubles a logarithm, so slow
@@ -662,7 +712,7 @@ fn settled_limit(
             LimitResult::Undefined(_) | LimitResult::Symbolic(_) => true,
         };
         if !agrees {
-            return LimitResult::Undefined("Limit yok: değerler salınıyor".into());
+            return LimitResult::Undefined("Limit hakkında karar verilemedi".into());
         }
     }
     result
@@ -741,7 +791,7 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
             if i > j { return LimitResult::Finite(0.0); }
             let coefficient = p.coeffs[i].to_f64() / q.coeffs[j].to_f64();
             if i == j { return LimitResult::Finite(coefficient); }
-            if (j-i)%2 == 1 { return LimitResult::Undefined("Sağ ve sol limitler farklı".into()); }
+            if (j-i)%2 == 1 { return LimitResult::Undefined("İki taraflı limit hakkında karar verilemedi".into()); }
             return if coefficient > 0.0 { LimitResult::PosInfinity } else { LimitResult::NegInfinity };
         }
         let mut cur_n = num.as_ref().clone();
@@ -802,9 +852,9 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
                 && close(l,left_vals[1]) && close(r,right_vals[1]) {
                 return LimitResult::Finite(l.midpoint(r));
             }
-            return LimitResult::Undefined("Sağ ve sol limitler farklı".into());
+            return LimitResult::Undefined("İki taraflı limit hakkında karar verilemedi".into());
         }
-    LimitResult::Undefined("Limit mevcut değil".into())
+    LimitResult::Undefined("Limit hakkında karar verilemedi".into())
 }
 
 fn eval_onesided_limit(target: &Expr, var: &str, a: f64, dir: f64) -> LimitResult {
@@ -869,7 +919,7 @@ fn sampled_onesided_limit(target: &Expr, var: &str, a: f64, dir: f64) -> LimitRe
             return LimitResult::NegInfinity;
         }
     }
-    LimitResult::Undefined("Tek taraflı limit mevcut değil".into())
+    LimitResult::Undefined("Limit hakkında karar verilemedi".into())
 }
 
 fn taylor_fraction_limit(num: &Expr, den: &Expr, var: &str, a: f64) -> Option<f64> {
@@ -1047,6 +1097,7 @@ pub mod closed_form;
 mod iterated;
 pub(crate) use iterated::polynomial_definite;
 mod limits;
+mod growth;
 mod integration;
 mod integration_radical;
 mod integration_rational;

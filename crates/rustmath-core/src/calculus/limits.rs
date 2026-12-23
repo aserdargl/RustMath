@@ -669,10 +669,7 @@ fn lim_pow(a: &Expr, b: &Expr, d: u32) -> Lim {
 
 fn lim_call(f: &str, a: &Expr, d: u32) -> Lim {
     let la = lim0(a, d);
-    let discontinuous = matches!(
-        f,
-        "floor" | "ceil" | "round" | "sign" | "sgn" | "heaviside" | "step" | "unit_step" | "H" | "rect" | "frac"
-    );
+    let discontinuous = jump_call(f);
     match la {
         Lim::Fin(v) => {
             let value = Expr::Call(f.into(), Box::new(v.clone()));
@@ -748,14 +745,17 @@ fn to_result(l: Lim) -> Option<LimitResult> {
         Lim::Fin(v) => Some(LimitResult::Symbolic(simplify(&v))),
         Lim::PInf => Some(LimitResult::PosInfinity),
         Lim::NInf => Some(LimitResult::NegInfinity),
-        Lim::Bounded => Some(LimitResult::Undefined("Limit mevcut değil (fonksiyon salınım yapıyor)".into())),
+        Lim::Bounded => Some(LimitResult::Undefined(
+            "Salınım nedeniyle limit hakkında karar verilemedi".into(),
+        )),
         Lim::Unknown => None,
     }
 }
 
-fn same(a: &Lim, b: &Lim) -> bool {
+fn same(a: &Lim, b: &Lim, jump: bool) -> bool {
     match (a, b) {
         (Lim::Fin(x), Lim::Fin(y)) => match (num(x), num(y)) {
+            (Some(x), Some(y)) if jump => x == y,
             (Some(x), Some(y)) => (x - y).abs() <= 1e-12 * (1.0 + x.abs()),
             _ => simplify(&Expr::Sub(Box::new(x.clone()), Box::new(y.clone()))) == Expr::Num(0.0),
         },
@@ -791,7 +791,15 @@ fn exact_limit_inner(expr: &Expr, var: &str, point: LimitPoint) -> Option<LimitR
         if a == 0.0 { step } else { add(Expr::Num(a), step) }
     };
     let on_side = |rep: Expr, finite_point: bool| -> (Expr, Lim) {
-        let e = simplify(&substitute(expr, var, &rep));
+        let shifted = substitute(expr, var, &rep);
+        let e = if finite_point && has_jump(expr) {
+            let Some(local) = local_branch(&shifted) else {
+                return (shifted, Lim::Unknown);
+            };
+            simplify(&local)
+        } else {
+            simplify(&shifted)
+        };
         WORK.with(|w| w.set(0));
         let mut l = lim0(&e, 0);
         if finite_point && let Lim::Fin(v) = &l && !plausible(&e, v) {
@@ -817,7 +825,7 @@ fn exact_limit_inner(expr: &Expr, var: &str, point: LimitPoint) -> Option<LimitR
                     if matches!(right, Lim::Unknown) || matches!(left, Lim::Unknown) {
                         return None;
                     }
-                    if same(&right, &left) {
+                    if same(&right, &left, has_jump(expr)) {
                         to_result(right)
                     } else if matches!((&right, &left), (Lim::Bounded, _) | (_, Lim::Bounded)) {
                         to_result(Lim::Bounded)
@@ -830,3 +838,145 @@ fn exact_limit_inner(expr: &Expr, var: &str, point: LimitPoint) -> Option<LimitR
     }
 }
 
+fn jump_call(f: &str) -> bool {
+    matches!(
+        f,
+        "floor"
+            | "ceil"
+            | "round"
+            | "sign"
+            | "sgn"
+            | "heaviside"
+            | "step"
+            | "unit_step"
+            | "H"
+            | "rect"
+            | "frac"
+            | "abs"
+    )
+}
+
+pub(super) fn has_jump(e: &Expr) -> bool {
+    if matches!(e, Expr::Piecewise(_) | Expr::Compare(..) | Expr::Abs(_))
+        || matches!(e,Expr::Call(f,_) if jump_call(f))
+    {
+        return true;
+    }
+    let mut found = false;
+    e.map_children(&mut |child| {
+        found |= has_jump(child);
+        Expr::Num(0.)
+    });
+    found
+}
+
+// Sign on the punctured right neighbourhood after shifting. Do not infer a
+// branch from the value at the centre, or from a fixed sampling distance.
+fn local_sign(e: &Expr) -> Option<f64> {
+    if let Some(p) = crate::poly::UniPoly::from_expr(e, S) {
+        return Some(
+            p.coeffs
+                .iter()
+                .find(|c| !c.is_zero())
+                .map_or(0., |c| c.num.signum() as f64),
+        );
+    }
+    let (c, _) = lead(e)?;
+    let v = num(&c)?;
+    (v != 0.).then_some(v.signum())
+}
+
+fn condition(c: &crate::cas::Condition) -> Option<bool> {
+    use crate::cas::{CmpOp::*, Condition::*};
+    Some(match c {
+        Always => true,
+        And(a, b) => condition(a)? && condition(b)?,
+        Or(a, b) => condition(a)? || condition(b)?,
+        Compare(a, op, b) => {
+            let sign = local_sign(&Expr::Sub(
+                Box::new(local_branch(a)?),
+                Box::new(local_branch(b)?),
+            ))?;
+            match op {
+                Lt => sign < 0.,
+                Le => sign <= 0.,
+                Gt => sign > 0.,
+                Ge => sign >= 0.,
+                Eq => sign == 0.,
+                Ne => sign != 0.,
+            }
+        }
+    })
+}
+
+fn local_branch(e: &Expr) -> Option<Expr> {
+    use Expr::*;
+    match e {
+        Piecewise(branches) => {
+            for (v, c) in branches {
+                if condition(c)? {
+                    return local_branch(v);
+                }
+            }
+            return None;
+        }
+        Compare(a, op, b) => {
+            return Some(Num(
+                if condition(&crate::cas::Condition::Compare(a.clone(), *op, b.clone()))? {
+                    1.
+                } else {
+                    0.
+                },
+            ));
+        }
+        _ => {}
+    }
+    let mut valid = true;
+    let mapped = e.map_children(&mut |a| {
+        local_branch(a).unwrap_or_else(|| {
+            valid = false;
+            Num(0.)
+        })
+    });
+    if !valid {
+        return None;
+    }
+    match &mapped {
+        Abs(a) => Some(if local_sign(a)? < 0. {
+            neg(*a.clone())
+        } else {
+            *a.clone()
+        }),
+        Call(f, a) if jump_call(f) => {
+            if !contains_var_calc(a, S) {
+                return num(&mapped).map(Num);
+            }
+            if f == "abs" {
+                return local_branch(&Abs(a.clone()));
+            }
+            if matches!(
+                f.as_str(),
+                "sign" | "sgn" | "heaviside" | "step" | "unit_step" | "H"
+            ) {
+                return num(&Call(f.clone(), Box::new(Num(local_sign(a)?)))).map(Num);
+            }
+            let Lim::Fin(v) = lim0(a, 0) else { return None };
+            let center = num(&v)?;
+            let delta = Expr::Sub(a.clone(), Box::new(v));
+            let offset = if center.fract() == 0. {
+                local_sign(&delta)?
+            } else {
+                0.
+            };
+            let floor = center.floor() - if offset < 0. { 1. } else { 0. };
+            match f.as_str() {
+                "floor" => Some(Num(floor)),
+                "ceil" => Some(Num(center.ceil() + if offset > 0. { 1. } else { 0. })),
+                "frac" => Some(Sub(a.clone(), Box::new(Num(floor)))),
+                "round" if center.fract().abs() != 0.5 => Some(Num(center.round())),
+                _ => None,
+            }
+        }
+        _ => Some(mapped),
+    }
+}
