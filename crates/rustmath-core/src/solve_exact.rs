@@ -1187,7 +1187,23 @@ fn abs_breakpoints(e: &Expr, var: &str, out: &mut Vec<Value>) {
 }
 
 /// Solve `lhs op rhs` for rational functions and absolute values by a sign chart.
-pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> Result<String, String> {
+pub fn solve_inequality_chart(
+    lhs: &Expr,
+    op: CmpOp,
+    rhs: &Expr,
+    var: &str,
+) -> Result<String, String> {
+    inequality_chart(lhs, op, rhs, var, None)
+}
+
+pub(crate) fn inequality_chart(
+    lhs: &Expr,
+    op: CmpOp,
+    rhs: &Expr,
+    var: &str,
+    mut intervals: Option<&mut Vec<crate::sets::Interval>>,
+) -> Result<String, String> {
+    use crate::sets::Interval;
     let f = simplify(&Expr::Sub(Box::new(lhs.clone()), Box::new(rhs.clone())));
     let mut critical: Vec<Value> = Vec::new();
     let mut poles: Vec<f64> = Vec::new();
@@ -1202,6 +1218,9 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
         let mut bps = Vec::new();
         abs_breakpoints(&f, var, &mut bps);
         if bps.is_empty() {
+            if intervals.is_some() {
+                return Err("Küme koşulu için karar verilemedi".into());
+            }
             return general_chart(&f, op, var);
         }
         critical.extend(bps.iter().cloned());
@@ -1264,6 +1283,14 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
             }
         }
         if !attached {
+            if let Some(out) = intervals.as_deref_mut() {
+                out.push(Interval {
+                    lo: c.v,
+                    hi: c.v,
+                    lo_closed: true,
+                    hi_closed: true,
+                });
+            }
             points.push(c.latex.clone());
         }
     }
@@ -1280,6 +1307,18 @@ pub fn solve_inequality_chart(lhs: &Expr, op: CmpOp, rhs: &Expr, var: &str) -> R
             continue;
         }
         merged.push(p);
+    }
+    if let Some(out) = intervals {
+        out.extend(
+            merged
+                .iter()
+                .map(|&(lo, _, lo_closed, hi, _, hi_closed)| Interval {
+                    lo,
+                    lo_closed,
+                    hi,
+                    hi_closed,
+                }),
+        );
     }
     let mut parts: Vec<String> = merged
         .iter()

@@ -177,7 +177,15 @@ fn value(list: &MathList, vars: &HashMap<String, f64>) -> Result<f64, String> {
         "-∞" | "−∞" => return Ok(f64::NEG_INFINITY),
         _ => {}
     }
-    eval(&mathlist_to_expr(list)?, vars)
+    let expr = mathlist_to_expr(list)?;
+    // An integer just above 2^53 can round back to the last safe endpoint.
+    if let Some(q) = crate::eval_exact_rational(&expr, &HashMap::new())
+        && q.is_integer()
+        && q.num.unsigned_abs() > 1 << 53
+    {
+        return Err("Tam sayı uç noktası güvenli aralığın dışında".into());
+    }
+    eval(&expr, vars)
 }
 
 /// Split a list at top-level commas.
@@ -198,6 +206,23 @@ enum Operand {
     Integers { min: Option<f64> },
 }
 
+// All integers in this closed range have an exact binary64 representation.
+fn index_range(
+    start: f64,
+    end: f64,
+    budget: usize,
+) -> Result<std::ops::RangeInclusive<i64>, String> {
+    const MAX: f64 = (1_u64 << 53) as f64;
+    if start.abs() > MAX || end.abs() > MAX || !start.is_finite() || !end.is_finite() {
+        return Err("Tam sayı indisi güvenli aralığın dışında".into());
+    }
+    let (lo, hi) = (start as i64, end as i64);
+    if hi - lo >= budget as i64 {
+        return Err("Tam sayı yineleme sınırı aşıldı".into());
+    }
+    Ok(lo..=hi)
+}
+
 fn integers_in(min: Option<f64>, s: &IntervalSet) -> Result<IntervalSet, String> {
     let mut parts = Vec::new();
     for p in &s.parts {
@@ -205,16 +230,15 @@ fn integers_in(min: Option<f64>, s: &IntervalSet) -> Result<IntervalSet, String>
         if !lo.is_finite() || !p.hi.is_finite() {
             return Err("ℕ/ℤ ile sınırsız bir kümenin kesişimi sonsuz bir tam sayı kümesidir; sınırlı bir aralıkla kesiştirin".into());
         }
-        if p.hi - lo > 100_000.0 {
-            return Err("Tam sayı kümesi en fazla 100000 eleman gösterebilir".into());
+        if lo > p.hi {
+            continue;
         }
-        let mut k = lo.ceil();
-        while k <= p.hi {
+        for index in index_range(lo.ceil(), p.hi.floor(), 100_000 - parts.len())? {
+            let k = index as f64;
             let probe = IntervalSet::from_parts(vec![*p]);
             if probe.contains(k) && min.is_none_or(|m| k >= m) {
                 parts.push(Interval { lo: k, lo_closed: true, hi: k, hi_closed: true });
             }
-            k += 1.0;
         }
     }
     Ok(IntervalSet::from_parts(parts))
@@ -252,6 +276,36 @@ fn operand_any(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Re
     operand_set(nodes, i, vars).map(Operand::Set)
 }
 
+fn brace_set(body: &MathList, vars: &HashMap<String, f64>) -> Result<IntervalSet, String> {
+    use crate::cas::Expr;
+    let mut parts = Vec::new();
+    if let Some(i) = body.nodes.iter().position(
+        |n| matches!(n,Node::Symbol{display,..} if matches!(display.as_str(),"∣"|"|"|":")),
+    ) {
+        let Expr::Var(var) = mathlist_to_expr(&MathList::from_nodes(body.nodes[..i].to_vec()))?
+        else {
+            return Err("Küme koşulundan önce tek değişken bekleniyor".into());
+        };
+        let Expr::Compare(l, op, r) =
+            mathlist_to_expr(&MathList::from_nodes(body.nodes[i + 1..].to_vec()))?
+        else {
+            return Err("Küme koşulu bir eşitsizlik olmalı".into());
+        };
+        crate::solve_exact::inequality_chart(&l, op, &r, &var, Some(&mut parts))?;
+    } else {
+        for item in split_commas(body).iter().filter(|m| !m.nodes.is_empty()) {
+            let v = value(item, vars)?;
+            parts.push(Interval {
+                lo: v,
+                hi: v,
+                lo_closed: true,
+                hi_closed: true,
+            });
+        }
+    }
+    Ok(IntervalSet::from_parts(parts))
+}
+
 /// Parse one operand starting at `nodes[*i]`.
 fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Result<IntervalSet, String> {
     let node = nodes.get(*i).ok_or("Küme ifadesinde işlenen eksik")?;
@@ -274,14 +328,10 @@ fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Re
                 hi_closed: closed,
             }]))
         }
-        Node::Delimiter { kind: DelimiterKind::Brace, body } => {
-            let mut parts = Vec::new();
-            for item in split_commas(body).iter().filter(|m| !m.nodes.is_empty()) {
-                let v = value(item, vars)?;
-                parts.push(Interval { lo: v, lo_closed: true, hi: v, hi_closed: true });
-            }
-            Ok(IntervalSet::from_parts(parts))
-        }
+        Node::Delimiter {
+            kind: DelimiterKind::Brace,
+            body,
+        } => brace_set(body, vars),
         Node::Symbol { display, .. } if display == "{" => {
             // Flat `\{ a, b \}`: gather up to the matching `\}`.
             let mut depth = 1;
@@ -303,12 +353,7 @@ fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Re
                 return Err("Kapatılmamış küme parantezi \\{".into());
             }
             let body = MathList::from_nodes(nodes[start..*i - 1].to_vec());
-            let mut parts = Vec::new();
-            for item in split_commas(&body).iter().filter(|m| !m.nodes.is_empty()) {
-                let v = value(item, vars)?;
-                parts.push(Interval { lo: v, lo_closed: true, hi: v, hi_closed: true });
-            }
-            Ok(IntervalSet::from_parts(parts))
+            brace_set(&body, vars)
         }
         Node::Styled { body, .. } if crate::export::to_unicode_plain(body).trim() == "R" => Ok(IntervalSet::reals()),
         Node::Symbol { display, .. } if display == "∅" => Ok(IntervalSet::empty()),
@@ -319,21 +364,17 @@ fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Re
             let lower_text = crate::export::to_unicode_plain(lower);
             let (var, start) = lower_text.split_once('=').ok_or("Alt sınır k=1 biçiminde olmalı")?;
             let var = var.trim().to_string();
-            let start = eval(&mathlist_to_expr(&crate::parse_auto(start.trim()))?, vars)?;
+            let start = value(&crate::parse_auto(start.trim()), vars)?;
             let end = value(upper, vars)?;
             if start.fract() != 0.0 || end.fract() != 0.0 {
                 return Err("⋃/⋂ indisleri tam sayı olmalı".into());
             }
-            if end - start > 10_000.0 {
-                return Err("⋃/⋂ en fazla 10000 terim destekler".into());
-            }
             let body_start = *i;
             let mut acc: Option<IntervalSet> = None;
-            let mut k = start;
             let mut body_end = body_start;
-            while k <= end {
+            for k in index_range(start, end, 10_000)? {
                 let mut local = vars.clone();
-                local.insert(var.clone(), k);
+                local.insert(var.clone(), k as f64);
                 let mut j = body_start;
                 let term = operand(nodes, &mut j, &local)?;
                 body_end = j;
@@ -342,7 +383,6 @@ fn operand_set(nodes: &[Node], i: &mut usize, vars: &HashMap<String, f64>) -> Re
                     (Some(a), BigOpKind::BigCup) => a.union(&term),
                     (Some(a), _) => a.intersection(&term),
                 });
-                k += 1.0;
             }
             if body_end == body_start {
                 // Empty index range: skip the body.
