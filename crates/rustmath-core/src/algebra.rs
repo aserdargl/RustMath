@@ -435,6 +435,14 @@ pub fn factor_full(e: &Expr) -> Option<Expr> {
         && !homogeneous_pair
         && let Some((a, b)) = sparse_factors(&rest).or_else(|| kronecker::split(&rest, &rest_vars))
     {
+        // The split may hand one factor 3 and the other 1/3. Collect both in the content.
+        let mut primitive = |e: &Expr| -> Option<Expr> {
+            let q = MultiPoly::from_expr(e)?;
+            let k = rational_content(&q)?;
+            content = rmul(content, k)?;
+            Some(divide_out(&q, &Monomial::new(), k)?.to_expr())
+        };
+        let (a, b) = (primitive(&a)?, primitive(&b)?);
         let (a, b) = (factor_full(&a)?, factor_full(&b)?);
         let (a, b) = match (a, b) {
             (Expr::Neg(a), Expr::Neg(b)) => (*a, *b),

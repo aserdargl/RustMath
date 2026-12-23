@@ -313,3 +313,18 @@ fn sign_conditions_and_transform() {
         );
     }
 }
+
+#[test]
+fn split_factors_keep_no_stray_constants() {
+    // xy-3x-2y+6 = (x-2)(y-3), not 3(x-2)(1/3)(y-3).
+    for (s, want) in [
+        ("x y-3x-2y+6", r"\left(x - 2\right) \cdot \left(y - 3\right)"),
+        ("-x y+3x+2y-6", r"-\left(x - 2\right) \cdot \left(y - 3\right)"),
+        (
+            "2x y-6x-4y+12",
+            r"2 \cdot \left(x - 2\right) \cdot \left(y - 3\right)",
+        ),
+    ] {
+        assert_eq!(expr_to_latex(&factor(s)), want);
+    }
+}
