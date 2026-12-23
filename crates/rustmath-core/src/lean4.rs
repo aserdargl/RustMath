@@ -1049,6 +1049,15 @@ fn expr_to_lean_inline(expr: &crate::cas::Expr) -> String {
     to_lean4(&crate::cas::expr_to_mathlist(expr))
 }
 
+/// A side condition, spelled out so that Lean does not see an unreduced function application.
+fn side_goal(term: &Option<String>, relation: &str) -> String {
+    let tactic = "first | assumption | positivity";
+    match term {
+        Some(term) => format!("(show {term} {relation} by {tactic})"),
+        None => format!("(by {tactic})"),
+    }
+}
+
 pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Option<String> {
     use crate::cas::Expr;
     if !expr_contains_var(expr, var) {
@@ -1074,14 +1083,16 @@ pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Op
             build_has_deriv_at_proof(b, var)?
         )),
         Expr::Div(a, b) if !expr_contains_var(b, var) => {
-            let c = expr_to_lean_inline(b);
+            let c = crate::symbolic_proof::constant_term(b).unwrap_or_else(|| expr_to_lean_inline(b));
             Some(format!(
                 "({}).div_const ({c} : ℝ)",
                 build_has_deriv_at_proof(a, var)?
             ))
         }
-        Expr::Div(a,b) => Some(format!("({}).div ({}) (by first | assumption | positivity)",
-            build_has_deriv_at_proof(a,var)?,build_has_deriv_at_proof(b,var)?)),
+        Expr::Div(a, b) => {
+            let side = side_goal(&crate::symbolic_proof::constant_term(b), "≠ 0");
+            Some(format!("({}).div ({}) {side}", build_has_deriv_at_proof(a, var)?, build_has_deriv_at_proof(b, var)?))
+        }
         Expr::Pow(base, exp) => {
             if let Expr::Num(n) = exp.as_ref()
                 && *n >= 1.0 && (n - n.round()).abs() < 1e-12 && *n <= 32.0 {
@@ -1098,8 +1109,17 @@ pub(crate) fn build_has_deriv_at_proof(expr: &crate::cas::Expr, var: &str) -> Op
                 "exp" => Some(format!("({pu}).exp")),
                 "sinh" | "cosh" => Some(format!("({pu}).{name}")),
                 "arctan" => Some(format!("({pu}).arctan")),
-                "sqrt" => Some(format!("({pu}).sqrt (by positivity)")),
-                "ln" => Some(format!("({pu}).log (by positivity)")),
+                "sqrt" | "ln" => {
+                    let rule = if name == "ln" { "log" } else { "sqrt" };
+                    let side = side_goal(&crate::symbolic_proof::constant_term(u), "≠ 0");
+                    Some(format!("({pu}).{rule} {side}"))
+                }
+                "tan" => {
+                    let cos = Expr::Call("cos".into(), u.clone());
+                    let side = side_goal(&crate::symbolic_proof::constant_term(&cos), "≠ 0");
+                    let inner = crate::symbolic_proof::constant_term(u)?;
+                    Some(format!("(HasDerivAt.comp (h₂ := Real.tan) (h := fun {var} : ℝ => {inner}) {var} (Real.hasDerivAt_tan {side}) ({pu}))"))
+                }
                 _ => None,
             }
         }

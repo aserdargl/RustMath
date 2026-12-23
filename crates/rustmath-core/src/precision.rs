@@ -84,6 +84,14 @@ pub(crate) fn exact_expression(source: &str) -> Result<Expr, String> {
     mathlist_to_expr(&list)
 }
 
+/// Parse an equation with the general parser, keeping decimal literals exact.
+pub(crate) fn exact_equation(source: &str) -> Result<(MathList, Expr), String> {
+    let mut list = parse_auto(source);
+    preserve_literals(&mut list)?;
+    let expr = mathlist_to_expr(&list)?;
+    Ok((list, expr))
+}
+
 /// Evaluate with a requested number of fractional decimal places. Exact rational
 /// subtrees are evaluated first. Transcendentals use extra working digits.
 pub fn evaluate_decimal(

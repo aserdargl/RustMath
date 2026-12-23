@@ -36,7 +36,7 @@ fn examples() -> String {
 fn proofs_are_constructive() {
     let text = examples();
     assert!(!text.contains("sorry"));
-    assert_eq!(text.matches("HasDerivAt").count(), 2);
+    assert_eq!(text.matches("HasDerivAt (fun").count(), 2);
 }
 #[test]
 #[ignore = "requires Lean and Mathlib"]

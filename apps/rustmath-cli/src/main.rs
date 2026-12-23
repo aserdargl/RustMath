@@ -27,7 +27,7 @@ fn print_usage() {
            Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
            Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf (--math-font path.ttf) | json\n\
            CAS & Analiz: decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | mellin | hankel (--order ν) | pdsolve (--ic \"u(x,0)=...\") | ode-series (--point 0 --order 6) | limit | taylor | gradient | sets | matrix | closed | factor | expand | apart | together | collect\n\
-                         steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-integrate (--conditional) | lean4-limit --point 0 | lean4-definite --point 0,1\n\
+                         steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-dsolve (--ic \"y(0)=1\") | lean4-integrate (--conditional) | lean4-limit --point 0 | lean4-definite --point 0,1\n\
          \n\
            risch            Temel integral, temel olmama kanıtı veya karar verilememe nedeni (--wrt x)\n\
          Seçenekler:\n\
@@ -1033,6 +1033,17 @@ fn real_main() {
             };
             let verify = if conditional {rustmath_lean::verify_conditional} else {rustmath_lean::verify_symbolic};
             let (proof, result) = verify(&input, &wrt, operation)
+                .unwrap_or_else(|error| {
+                    eprintln!("Hata: {error}");
+                    std::process::exit(2);
+                });
+            println!("{}", serde_json::json!({"hypotheses":proof.hypotheses,"latex":proof.result_latex,"theorem":proof.theorem,"result":result}));
+            if !result.verified { std::process::exit(3); }
+        }
+        "lean4-dsolve" => {
+            let var = dsolve_var.as_deref().or_else(|| wrt_explicit.then_some(wrt.as_str()));
+            let conditions: Vec<_> = ics_raw.iter().map(String::as_str).collect();
+            let (proof, result) = rustmath_lean::verify_ode(&input, var, &conditions)
                 .unwrap_or_else(|error| {
                     eprintln!("Hata: {error}");
                     std::process::exit(2);

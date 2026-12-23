@@ -1,0 +1,154 @@
+//! Theorems stating that a solution found by `dsolve` satisfies its equation.
+use super::{CLOSE, Domain, Relation, SymbolicProof, canonical, derivative_step, real, variable};
+use crate::calculus::{products, substitute_many};
+use crate::cas::canonical_deriv_var;
+use crate::ode::{canonicalize_derivs, max_deriv_order};
+use crate::{Expr, differentiate, dsolve, eval, expr_to_latex, infer_ode_func_and_var, simplify};
+use std::collections::HashMap;
+
+const INITIAL: &str = "first\n      | (norm_num; done)\n      | (norm_num; ring1)\n      | (norm_num [Real.exp_ne_zero, Real.tan_eq_sin_div_cos]; done)\n      | (norm_num [← Real.exp_add]; done)\n      | (field_simp; done)\n      | (field_simp; ring1)\n      | (ring_nf; norm_num [← Real.exp_add]; done)\n      | (ring_nf; norm_num [Real.sq_sqrt]; done)\n      | fail \"RustMath: goal not proved\"";
+
+/// Solve a scalar ODE and state in Lean that the answer satisfies it.
+///
+/// The theorem gives each derivative of the solution, the equation with those derivatives
+/// substituted, and every initial condition. Domain restrictions are returned as `hypotheses`.
+/// It does not claim that the solution is unique or that the family contains every solution.
+pub fn ode_proof(source: &str, var: Option<&str>, ics: &[&str]) -> Result<SymbolicProof, String> {
+    let (list, equation) = crate::precision::exact_equation(source)?;
+    let (mut func, inferred) = infer_ode_func_and_var(&list, &equation);
+    let var = var.unwrap_or(&inferred);
+    if !variable(var) {
+        return Err("Geçersiz gerçel değişken adı".into());
+    }
+
+    let mut numeric = Vec::new();
+    let mut exact = Vec::new();
+    for raw in ics {
+        let (name, x0, order, value) = crate::parse_ic(raw, None)?;
+        if numeric.is_empty() && func == "y" {
+            func = name.clone();
+        }
+        if name != func {
+            return Err(format!("Başlangıç koşulu '{func}' fonksiyonuna ait değil: {raw}"));
+        }
+        numeric.push((x0, order, value));
+        // `parse_ic` rounds to f64; the theorem has to state the numbers as written.
+        let (left, right) = raw.split_once('=').ok_or("Geçersiz başlangıç koşulu")?;
+        let left = left.trim();
+        let open = left.rfind('(').ok_or("Geçersiz başlangıç koşulu")?;
+        let number = |s: &str| crate::precision::exact_equation(s).map(|(_, e)| canonical(&e));
+        exact.push((number(&left[open + 1..left.len() - 1])?, order, number(right)?));
+    }
+
+    let solution = dsolve(&equation, &func, var, &numeric)?;
+    let y = solution
+        .rhs()
+        .ok_or("Örtük çözümler için Lean ispatı desteklenmiyor")?;
+    let equation = canonicalize_derivs(&products(&equation, &[var]), &func);
+    let order = ics_order(&exact).max(max_deriv_order(&equation, &func));
+
+    let mut domain = Domain {
+        conditional: true,
+        differentiating: true,
+        ..Default::default()
+    };
+    domain.names.insert(var.into());
+    let mut derivatives = vec![canonical(y)];
+    let mut texts = vec![real(&derivatives[0], &mut domain)?];
+    for _ in 0..order {
+        let next = canonical(&simplify(&differentiate(&derivatives[derivatives.len() - 1], var)?));
+        texts.push(real(&next, &mut domain)?);
+        derivatives.push(next);
+    }
+
+    let mut claims = Vec::new();
+    let mut proofs = Vec::new();
+    for (k, pair) in texts.windows(2).enumerate() {
+        let term = crate::lean4::build_has_deriv_at_proof(&derivatives[k], var)
+            .ok_or("Çözümün türevi için Lean ispatı desteklenmiyor")?;
+        claims.push(format!("HasDerivAt (fun {var} : ℝ => {}) {} {var}", pair[0], pair[1]));
+        proofs.push(derivative_step(&pair[0], &term, var));
+    }
+
+    let names: Vec<_> = (0..=order).map(|k| canonical_deriv_var(&func, k)).collect();
+    let bindings: Vec<_> = names.iter().map(String::as_str).zip(&derivatives).collect();
+    let zero = Expr::Num(0.0);
+    let (left, right) = match &equation {
+        Expr::Equation(a, b) => (&**a, &**b),
+        other => (other, &zero),
+    };
+    let mut side = |e: &Expr| real(&canonical(&substitute_many(e, &bindings)), &mut domain);
+    claims.push(format!("{} = {}", side(left)?, side(right)?));
+    proofs.push(CLOSE.into());
+
+    for (x0, k, value) in &exact {
+        let mut constant = Domain { conditional: false, ..Default::default() };
+        let (x0, value) = (real(x0, &mut constant)?, real(value, &mut constant)?);
+        if !constant.names.is_empty() {
+            return Err("Başlangıç koşulları sabit sayı olmalı".into());
+        }
+        claims.push(format!("(fun {var} : ℝ => {}) {x0} = {value}", texts[*k]));
+        proofs.push(INITIAL.into());
+    }
+
+    let points: Vec<f64> = numeric.iter().map(|ic| ic.0).collect();
+    satisfiable(&domain, var, &points)?;
+
+    let hypotheses: Vec<_> = domain.conditions.iter().cloned().collect();
+    let binders: String = domain
+        .names
+        .iter()
+        .map(|x| format!(" ({x} : ℝ)"))
+        .chain(hypotheses.iter().enumerate().map(|(i, h)| format!(" (h{i} : {h})")))
+        .collect();
+    let bullets: String = proofs.iter().map(|p| format!("  · {}\n", p.replace("\n  ", "\n    "))).collect();
+    let theorem = format!(
+        "{}\nopen Real\n\ntheorem rustmath_ode{binders} :\n    {} := by\n{}  refine ⟨{}⟩\n{bullets}",
+        super::IMPORTS,
+        claims.join(" ∧\n    "),
+        domain.haves(),
+        vec!["?_"; claims.len()].join(", "),
+    );
+    Ok(SymbolicProof {
+        result_latex: expr_to_latex(&solution.solution),
+        theorem,
+        hypotheses,
+    })
+}
+
+fn ics_order(ics: &[(Expr, usize, Expr)]) -> usize {
+    ics.iter().map(|ic| ic.1).max().unwrap_or(0)
+}
+
+/// Contradictory hypotheses would make any theorem true. Require a point that meets them all,
+/// and require every initial point to lie where the solution is differentiable.
+fn satisfiable(domain: &Domain, var: &str, initial: &[f64]) -> Result<(), String> {
+    let holds = |x: f64, seed: f64| {
+        let env: HashMap<String, f64> = domain
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.clone(), if name == var { x } else { seed + 0.37 * i as f64 }))
+            .collect();
+        domain.checks.iter().all(|(e, relation)| {
+            eval(e, &env).is_ok_and(|v| {
+                v.is_finite()
+                    && match relation {
+                        Relation::NonZero => v.abs() > 1e-9,
+                        Relation::Positive => v > 1e-9,
+                        Relation::NonNegative => v >= 0.0,
+                    }
+            })
+        })
+    };
+    let seeds = [0.61, 2.3, 7.9, -0.83, -3.1, -9.7];
+    if let Some(x) = initial.iter().find(|x| !seeds.iter().any(|s| holds(**x, *s))) {
+        return Err(format!("Çözüm {var} = {x} başlangıç noktasında türevlenebilir değil"));
+    }
+    let points = [0.31, 1.27, 3.7, 11.3, -0.43, -1.9, -4.1, -12.7];
+    if points.iter().any(|x| seeds.iter().any(|s| holds(*x, *s))) {
+        Ok(())
+    } else {
+        Err("Tanım koşullarını sağlayan bir nokta bulunamadı".into())
+    }
+}

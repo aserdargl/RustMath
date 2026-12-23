@@ -33,4 +33,4 @@ jobs:
       - name: Check generated proofs and negative cases
         env:
           RUSTMATH_LEAN_MODE: stdin
-        run: cargo test --locked -p rustmath-lean --test symbolic --test verify -- --include-ignored --test-threads=1
+        run: cargo test --locked -p rustmath-lean --test symbolic --test ode --test verify -- --include-ignored --test-threads=1

@@ -68,3 +68,13 @@ pub fn verify_conditional(source:&str,var:&str,operation:rustmath_core::Symbolic
     let result=verify_lean4_code(&proof.theorem);
     Ok((proof,result))
 }
+
+/// Solve an ODE and check in Lean that the solution satisfies the equation and its initial
+/// conditions. Callers must present the returned hypotheses. Uniqueness is not checked.
+pub fn verify_ode(source: &str, var: Option<&str>, ics: &[&str])
+    -> Result<(rustmath_core::SymbolicProof, Lean4VerifyResult), String>
+{
+    let proof = rustmath_core::ode_proof(source, var, ics)?;
+    let result = verify_lean4_code(&proof.theorem);
+    Ok((proof, result))
+}

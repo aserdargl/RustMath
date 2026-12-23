@@ -374,7 +374,7 @@ fn normalize_residual(equation: &Expr, func: &str) -> Expr {
     canonicalize_derivs(&raw, func)
 }
 
-fn canonicalize_derivs(expr: &Expr, func: &str) -> Expr {
+pub(crate) fn canonicalize_derivs(expr: &Expr, func: &str) -> Expr {
     match expr {
         Expr::Var(name) => {
             let (base, ord) = split_deriv_var(name);
@@ -429,7 +429,7 @@ fn canonicalize_derivs(expr: &Expr, func: &str) -> Expr {
     }
 }
 
-fn max_deriv_order(expr: &Expr, func: &str) -> usize {
+pub(crate) fn max_deriv_order(expr: &Expr, func: &str) -> usize {
     let mut vars = BTreeSet::new();
     collect_vars(expr, &mut vars);
     vars.iter()

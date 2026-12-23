@@ -85,6 +85,8 @@ kabul kapısından geçer.
 - **Yapıldı (5):** değişken katsayılı lineer PDE'ler: Sturm–Liouville serileri (Bessel, küresel, Legendre, Hermite, Laguerre,
   Chebyshev, Euler), zamana bağlı katsayılar, Black–Scholes ve OU, kutupsal Laplace, kaynaklı karakteristikler. `--at` kesin çözümü
   noktada hesaplar; kapalı form yoksa iki şemayla denetlenmiş, `SAYISAL` etiketli değer verir.
+- **Yapıldı (6):** açık skaler ODE çözümlerinin Lean 4 ispatı (`--to lean4-dsolve`): türevler, denklem ve başlangıç koşulları.
+- **Kalan (Lean):** örtük çözümler, lineer sistemler, özel fonksiyonlu çözümler, teklik.
 - **Kalan:** ısı/dalgada homojen olmayan sınır koşulları, genel Kirchhoff başlangıç verisi, silindirik halkada özfonksiyonlar, genel
   Robin spektrumları, değişken katsayılı genel operatörlerde kapalı form (sayısal değer yalnız sonlu aralıkta).
 

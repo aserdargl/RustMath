@@ -2,7 +2,12 @@
 use crate::{
     Expr, differentiate, expand, expr_to_latex, factor_expr, simplify, symbolic_integrate,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod notation;
+mod ode;
+use notation::{canonical, nonnegative, positive};
+pub use ode::ode_proof;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolicOperation {
@@ -56,10 +61,67 @@ pub(crate) fn variable(name: &str) -> bool {
 struct Domain {
     names: BTreeSet<String>,
     conditions: BTreeSet<String>,
+    /// Side conditions Lean can prove itself; they become `have` lines, not hypotheses.
+    /// Maps each statement to its proof.
+    facts: BTreeMap<String, String>,
+    /// The same conditions in evaluable form.
+    checks: Vec<(Expr, Relation)>,
     conditional: bool,
     differentiating: bool,
 }
+#[derive(Clone, Copy)]
+enum Relation {
+    NonZero,
+    Positive,
+    NonNegative,
+}
 impl Domain {
+    fn haves(&self) -> String {
+        self.facts
+            .iter()
+            .enumerate()
+            .map(|(i, (fact, proof))| format!("  have p{i} : {fact} := by {proof}\n"))
+            .collect()
+    }
+    fn nonzero(&mut self, e: &Expr) -> Result<(), String> {
+        match e {
+            Expr::Pow(base, n) if matches!(&**n, Expr::Num(n) if *n >= 1.0) => {
+                return self.nonzero(base);
+            }
+            Expr::Mul(a, b) => {
+                self.nonzero(a)?;
+                return self.nonzero(b);
+            }
+            _ => {}
+        }
+        match crate::eval_exact_big_rational(&simplify(e), &Default::default()) {
+            Some(r) if r.is_zero() => return Err("Sıfır payda".into()),
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        let predicate = format!("{} ≠ 0", real(e, self)?);
+        if positive(e) {
+            self.facts.insert(predicate, "positivity".into());
+            return Ok(());
+        }
+        // Differentiation expands `(x - c)^2` in denominators. That needs no new hypothesis.
+        let root = self.checks.iter().find_map(|(base, relation)| {
+            let square = Expr::Pow(Box::new(base.clone()), Box::new(Expr::Num(2.0)));
+            let gap = expand(&Expr::Sub(Box::new(e.clone()), Box::new(square)));
+            (matches!(relation, Relation::NonZero) && matches!(simplify(&gap), Expr::Num(0.0)))
+                .then(|| base.clone())
+        });
+        if let Some(root) = root {
+            let (whole, root) = (real(e, self)?, real(&root, self)?);
+            let proof = format!(
+                "rw [show {whole} = {root} ^ 2 by ring]; exact pow_ne_zero 2 (by assumption)"
+            );
+            self.facts.insert(predicate, proof);
+            return Ok(());
+        }
+        self.checks.push((e.clone(), Relation::NonZero));
+        self.require(predicate)
+    }
     fn require(&mut self, predicate: String) -> Result<(), String> {
         if !self.conditional {
             return Err(format!("Ek tanım koşulu gerekli: {predicate}"));
@@ -78,6 +140,12 @@ fn real(e: &Expr, domain: &mut Domain) -> Result<String, String> {
             v.clone()
         }
         Var(v) if v == "pi" || v == "π" => "Real.pi".into(),
+        Var(v) if v == "e" => "(Real.exp 1)".into(),
+        Call(f, a) if f == "tan" => {
+            let arg = real(a, domain)?;
+            domain.nonzero(&Call("cos".into(), a.clone()))?;
+            format!("(Real.tan {arg})")
+        }
         Piecewise(branches) => {
             let Some(((fallback, crate::cas::Condition::Always), rest)) = branches.split_last()
             else {
@@ -114,11 +182,7 @@ fn real(e: &Expr, domain: &mut Domain) -> Result<String, String> {
                 Mul(..) => "*",
                 _ => {
                     let den = real(b, domain)?;
-                    match crate::eval_exact_big_rational(&simplify(b), &Default::default()) {
-                        Some(r) if r.is_zero() => return Err("Sıfır payda".into()),
-                        Some(_) => (),
-                        None => domain.require(format!("{den} ≠ 0"))?,
-                    }
+                    domain.nonzero(b)?;
                     return Ok(format!("({} / {den})", real(a, domain)?));
                 }
             };
@@ -136,7 +200,14 @@ fn real(e: &Expr, domain: &mut Domain) -> Result<String, String> {
                     return Err("Tanım kümesi dışında".into());
                 }
             } else {
-                domain.require(format!("0 {} {arg}", if strict { "<" } else { "≤" }))?;
+                let predicate = format!("0 {} {arg}", if strict { "<" } else { "≤" });
+                if positive(a) || (!strict && nonnegative(a)) {
+                    domain.facts.insert(predicate, "positivity".into());
+                } else {
+                    let relation = if strict { Relation::Positive } else { Relation::NonNegative };
+                    domain.checks.push(((**a).clone(), relation));
+                    domain.require(predicate)?;
+                }
             }
             let function = if f == "ln" { "log" } else { "sqrt" };
             format!("(Real.{function} {arg})")
@@ -185,7 +256,7 @@ fn build(
     if !variable(var) {
         return Err("Geçersiz gerçel değişken adı".into());
     }
-    let input = crate::precision::exact_expression(source)?;
+    let input = canonical(&crate::precision::exact_expression(source)?);
     let mut domain = Domain {
         conditional,
         differentiating: matches!(op, Derivative | Integral),
@@ -200,6 +271,8 @@ fn build(
         Derivative => differentiate(&input, var)?,
         Integral => symbolic_integrate(&input, var)?,
     };
+    let displayed = expr_to_latex(&output);
+    let output = canonical(&output);
     let rhs = real(&output, &mut domain)?;
     let (claim, proof) = if matches!(op, Derivative | Integral) {
         domain.names.insert(var.into());
@@ -212,7 +285,7 @@ fn build(
             .ok_or("Türev ispatı desteklenmiyor")?;
         (
             format!("HasDerivAt (fun {var} : ℝ => {f}) {value} {var}"),
-            format!("convert {term} using 1 <;> ring"),
+            derivative_step(f, &term, var),
         )
     } else {
         (
@@ -220,7 +293,7 @@ fn build(
             "first | rfl | exact Real.sin_sq_add_cos_sq _ | exact Real.exp_log (by assumption) | exact Real.log_exp _ | ring1 | field_simp <;> ring".into(),
         )
     };
-    let hypotheses: Vec<_> = domain.conditions.into_iter().collect();
+    let hypotheses: Vec<_> = domain.conditions.iter().cloned().collect();
     let assumptions = hypotheses
         .iter()
         .enumerate()
@@ -232,13 +305,28 @@ fn build(
         .map(|x| format!(" ({x} : ℝ)"))
         .collect::<String>();
     let theorem = format!(
-        "import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp\nimport Mathlib.Analysis.SpecialFunctions.Log.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Sqrt\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv\nimport Mathlib.Tactic.Positivity\nimport Mathlib.Tactic.FieldSimp\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring\n\nopen Real\n\ntheorem rustmath_symbolic{binders}{assumptions} :\n    {claim} := by\n  {proof}\n"
+        "{IMPORTS}\nopen Real\n\ntheorem rustmath_symbolic{binders}{assumptions} :\n    {claim} := by\n{}  {proof}\n",
+        domain.haves()
     );
     Ok(SymbolicProof {
-        result_latex: expr_to_latex(&output),
+        result_latex: displayed,
         theorem,
         hypotheses,
     })
+}
+
+const IMPORTS: &str = "import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp\nimport Mathlib.Analysis.SpecialFunctions.Log.Deriv\nimport Mathlib.Analysis.SpecialFunctions.Sqrt\nimport Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv\nimport Mathlib.Tactic.Positivity\nimport Mathlib.Tactic.FieldSimp\nimport Mathlib.Tactic.Convert\nimport Mathlib.Tactic.Ring\nimport Mathlib.Analysis.Real.Pi.Bounds\n";
+
+/// Closes the algebraic goal left after the derivative rules or the substitution into an equation.
+const CLOSE: &str = "first\n      | ring1\n      | (field_simp; done)\n      | (field_simp; ring1)\n      | (ring_nf; done)\n      | (ring_nf; simp only [Real.sin_sq]; ring1)\n      | (ring_nf; norm_num [Real.sq_sqrt]; done)\n      | (ring_nf; norm_num [Real.sq_sqrt]; ring1)\n      | (field_simp; ring_nf; norm_num [Real.sq_sqrt]; done)\n      | (simp only [Real.tan_eq_sin_div_cos]; field_simp; done)\n      | (simp only [Real.tan_eq_sin_div_cos]; field_simp; ring_nf; simp only [Real.sin_sq]; ring1)\n      | (simp only [Real.tan_eq_sin_div_cos]; field_simp; ring_nf; norm_num [Real.sin_sq]; done)\n      | fail \"RustMath: goal not proved\"";
+
+const CONTINUOUS: &str = "first | fun_prop | fun_prop (disch := intros; positivity)";
+
+fn derivative_step(f: &str, term: &str, var: &str) -> String {
+    format!(
+        "refine HasDerivAt.congr_deriv (f := fun {var} : ℝ => {f}) ({term}) ?_\n    try simp only [Pi.add_apply, Pi.sub_apply, Pi.mul_apply, Pi.div_apply, Pi.neg_apply, Pi.pow_apply]\n    all_goals {CLOSE}"
+    )
+    .replace("\n    ", "\n  ")
 }
 
 pub(crate) fn constant_term(e: &Expr) -> Option<String> {
@@ -269,7 +357,7 @@ fn calculus_claim(
     if !variable(var) {
         return Err("Invalid variable".into());
     }
-    let input = crate::precision::exact_expression(source)?;
+    let input = canonical(&crate::precision::exact_expression(source)?);
     let mut domain = Domain::default();
     let f = real(&input, &mut domain)?;
     if domain.names.iter().any(|x| x != var) || matches!(input, Expr::Piecewise(_)) {
@@ -277,7 +365,7 @@ fn calculus_claim(
     }
     let at = |e: &Expr, n: i32| crate::calculus::substitute(e, var, &Expr::Num(n as f64));
     let (result, claim) = if let Some(b) = b {
-        let primitive = symbolic_integrate(&input, var)?;
+        let primitive = canonical(&symbolic_integrate(&input, var)?);
         let p = real(&primitive, &mut domain)?;
         let deriv = crate::lean4::build_has_deriv_at_proof(&primitive, var)
             .ok_or("Unsupported primitive")?;
@@ -286,7 +374,7 @@ fn calculus_claim(
         (
             result,
             format!(
-                "(∫ {var} in ({a}:ℝ)..({b}:ℝ), {f}) = {rhs} := by\n  apply intervalIntegral.integral_eq_sub_of_hasDerivAt (f := fun {var} : ℝ => {p}) (f' := fun {var} : ℝ => {f})\n  · intro {var} _\n    convert {deriv} using 1 <;> ring\n  · exact (show Continuous (fun {var} : ℝ => {f}) by fun_prop).intervalIntegrable _ _"
+                "(∫ {var} in ({a}:ℝ)..({b}:ℝ), {f}) = {rhs} := by\n  apply intervalIntegral.integral_eq_sub_of_hasDerivAt (f := fun {var} : ℝ => {p}) (f' := fun {var} : ℝ => {f})\n  · intro {var} _\n    convert {deriv} using 1 <;> ring\n  · exact (show Continuous (fun {var} : ℝ => {f}) by {CONTINUOUS}).intervalIntegrable _ _"
             ),
         )
     } else {
@@ -295,7 +383,7 @@ fn calculus_claim(
         (
             result,
             format!(
-                "Filter.Tendsto (fun {var} : ℝ => {f}) (nhds ({a}:ℝ)) (nhds {rhs}) := by\n  exact (show Continuous (fun {var} : ℝ => {f}) by fun_prop).continuousAt"
+                "Filter.Tendsto (fun {var} : ℝ => {f}) (nhds ({a}:ℝ)) (nhds {rhs}) := by\n  exact (show Continuous (fun {var} : ℝ => {f}) by {CONTINUOUS}).continuousAt"
             ),
         )
     };
