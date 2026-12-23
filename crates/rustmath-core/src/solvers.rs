@@ -25,7 +25,7 @@ fn checked_vector(v: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
 /// **adaptive Dormand-Prince 5(4) (RK45)** Runge-Kutta method (the same family as MATLAB `ode45`
 /// and `scipy.integrate.solve_ivp(method='RK45')`).
 pub fn solve_ode_rk45<F>(
-    mut f: F,
+    f: F,
     t0: f64,
     t1: f64,
     y0: &[f64],
@@ -34,6 +34,24 @@ pub fn solve_ode_rk45<F>(
     max_steps: usize,
 ) -> Result<OdeSolution, String>
 where
+    F: FnMut(f64, &[f64]) -> Vec<f64>,
+{
+    rk45(f, t0, t1, y0, rtol, atol, max_steps, |_, _, _, _, _| Ok(()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rk45<F, G>(
+    mut f: F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+    mut accepted_step: G,
+) -> Result<OdeSolution, String>
+where
+    G: FnMut(f64, f64, &[f64], &[f64], [&[f64]; 7]) -> Result<(), String>,
     F: FnMut(f64, &[f64]) -> Vec<f64>,
 {
     let n = y0.len();
@@ -165,6 +183,7 @@ where
             return Err("ODE adımı istenen toleransa ulaşamadı".into());
         }
         if err <= 1.0 {
+            accepted_step(t, h, &y, &y_next, [&k1, &k2, &k3, &k4, &k5, &k6, &k7])?;
             t += h;
             y.copy_from_slice(&y_next);
             k1 = k7; // FSAL (First Same As Last)
@@ -689,7 +708,7 @@ pub struct OdeEvent {
 #[allow(clippy::too_many_arguments)]
 pub fn solve_ode_rk45_with_events<F, E>(
     f: F,
-    mut event_fn: E,
+    event_fn: E,
     t0: f64,
     t1: f64,
     y0: &[f64],
@@ -701,44 +720,123 @@ where
     F: FnMut(f64, &[f64]) -> Vec<f64>,
     E: FnMut(f64, &[f64]) -> f64,
 {
-    let sol = solve_ode_rk45(f, t0, t1, y0, rtol, atol, max_steps)?;
+    solve_ode_rk45_with_directed_events(
+        f,
+        event_fn,
+        EventDirection::Any,
+        t0,
+        t1,
+        y0,
+        rtol,
+        atol,
+        max_steps,
+    )
+}
+
+/// Crossing direction in order of integration (including backward solves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventDirection {
+    Any,
+    Rising,
+    Falling,
+}
+
+/// Shampine's quartic continuous extension for Dormand–Prince 5(4).
+/// The endpoint values and slopes determine the cubic Hermite part.
+fn dense_value(x: f64, h: f64, a: &[f64], b: &[f64], k: [&[f64]; 7]) -> Vec<f64> {
+    const D: [f64; 7] = [
+        -12715105075. / 11282082432.,
+        0.,
+        87487479700. / 32700410799.,
+        -10690763975. / 1880347072.,
+        701980252875. / 199316789632.,
+        -1453857185. / 822651844.,
+        69997945. / 29380423.,
+    ];
+    (0..a.len())
+        .map(|i| {
+            let delta = b[i] - a[i];
+            let left = h * k[0][i] - delta;
+            let right = delta - h * k[6][i] - left;
+            let quartic = h * D.iter().zip(k).map(|(d, stage)| d * stage[i]).sum::<f64>();
+            a[i] + x * (delta + (1. - x) * (left + x * (right + (1. - x) * quartic)))
+        })
+        .collect()
+}
+
+/// Locate at most one bracketed crossing per accepted step.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_ode_rk45_with_directed_events<F, E>(
+    f: F,
+    mut event_fn: E,
+    direction: EventDirection,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    max_steps: usize,
+) -> Result<(OdeSolution, Vec<OdeEvent>), String>
+where
+    F: FnMut(f64, &[f64]) -> Vec<f64>,
+    E: FnMut(f64, &[f64]) -> f64,
+{
     let mut events = Vec::new();
-    if sol.ts.len() < 2 {
-        return Ok((sol, events));
-    }
-    let mut prev_e = event_fn(sol.ts[0], &sol.ys[0]);
-    for idx in 1..sol.ts.len() {
-        let cur_e = event_fn(sol.ts[idx], &sol.ys[idx]);
-        if prev_e * cur_e <= 0.0 && (prev_e.abs() > 1e-15 || cur_e.abs() > 1e-15) {
-            // Linear/bisection interpolation on the step
-            let mut a_t = sol.ts[idx - 1];
-            let mut b_t = sol.ts[idx];
-            let a_y = &sol.ys[idx - 1];
-            let b_y = &sol.ys[idx];
-            let mut fa = prev_e;
-            let mut mid_t = 0.5 * (a_t + b_t);
-            let mut mid_y = vec![0.0; y0.len()];
-            for _ in 0..32 {
-                mid_t = 0.5 * (a_t + b_t);
-                let alpha = (mid_t - sol.ts[idx - 1]) / (sol.ts[idx] - sol.ts[idx - 1]);
-                for j in 0..y0.len() {
-                    mid_y[j] = a_y[j] + alpha * (b_y[j] - a_y[j]);
-                }
-                let fm = event_fn(mid_t, &mid_y);
-                if fm.abs() < 1e-12 || (b_t - a_t).abs() < 1e-12 {
+    let mut event = |t, y: &[f64]| {
+        let v = event_fn(t, y);
+        v.is_finite()
+            .then_some(v)
+            .ok_or_else(|| "Olay fonksiyonu sonlu değil".to_string())
+    };
+    let mut previous = None;
+    let sol = rk45(f, t0, t1, y0, rtol, atol, max_steps, |t, h, a, b, k| {
+        let first = previous.is_none();
+        let left = match previous {
+            Some(v) => v,
+            None => event(t, a)?,
+        };
+        let right = event(t + h, b)?;
+        previous = Some(right);
+        if (left == 0. && !first)
+            || (left == right)
+            || (left != 0. && right != 0. && left.is_sign_positive() == right.is_sign_positive())
+            || (direction == EventDirection::Rising && left > right)
+            || (direction == EventDirection::Falling && left < right)
+        {
+            return Ok(());
+        }
+        let hit = if left == 0. {
+            OdeEvent { t, y: a.to_vec() }
+        } else if right == 0. {
+            OdeEvent {
+                t: t + h,
+                y: b.to_vec(),
+            }
+        } else {
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..56 {
+                let x = (lo + hi) * 0.5;
+                let v = event(t + x * h, &dense_value(x, h, a, b, k))?;
+                if v == 0. {
+                    lo = x;
+                    hi = x;
                     break;
                 }
-                if fa * fm <= 0.0 {
-                    b_t = mid_t;
+                if v.is_sign_positive() == left.is_sign_positive() {
+                    lo = x;
                 } else {
-                    a_t = mid_t;
-                    fa = fm;
+                    hi = x;
                 }
             }
-            events.push(OdeEvent { t: mid_t, y: mid_y });
-        }
-        prev_e = cur_e;
-    }
+            let x = (lo + hi) * 0.5;
+            OdeEvent {
+                t: t + x * h,
+                y: dense_value(x, h, a, b, k),
+            }
+        };
+        events.push(hit);
+        Ok(())
+    })?;
     Ok((sol, events))
 }
 
