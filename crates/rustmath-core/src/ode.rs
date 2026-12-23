@@ -40,6 +40,7 @@ use crate::poly::{rational_to_expr, UniPoly};
 use crate::rational::Rational;
 
 mod oscillator;
+mod reductions;
 pub mod series;
 mod special;
 pub mod systems;
@@ -125,6 +126,7 @@ pub fn dsolve(
         }
 
         let residual = normalize_residual(&crate::calculus::products(equation, &[var]), func);
+        let residual = reductions::differentials(residual, func, var)?;
         let order = max_deriv_order(&residual, func);
         if order == 0 {
             return Err(format!(
@@ -135,6 +137,16 @@ pub fn dsolve(
         // Track the most informative domain/IC error in case a method finds the general solution
         // but the requested initial condition is invalid (e.g. singular point x0 = 0).
         let mut ic_error: Option<String> = None;
+
+        if let Some(result) = reductions::delayed(&residual, func, var, order, ics) {
+            return result;
+        }
+        if order == 1
+            && let Some(solution) =
+                reductions::affine_argument(&residual, func, var, ics, &mut ic_error)
+        {
+            return Ok(solution);
+        }
 
         // 1. First-order methods (try in textbook order)
         if order == 1
@@ -214,7 +226,9 @@ pub fn infer_ode_func_and_var(ast: &MathList, expr: &Expr) -> (String, String) {
     }
     let func = func.unwrap_or_else(|| "y".to_string());
 
-    let var = if let Some((_, v)) = found_leibniz {
+    let var = if vars.contains("dx") && vars.contains("dy") {
+        "x".to_string()
+    } else if let Some((_, v)) = found_leibniz {
         v
     } else {
         let mut free: Vec<String> = vars
@@ -2429,6 +2443,19 @@ fn try_first_order_linear(
         return None;
     }
 
+    if let Some(y) = reductions::quadratic_factor(&a1, &a0, &neg_q, var) {
+        return finalize_explicit_candidate(
+            residual,
+            &y,
+            func,
+            var,
+            1,
+            &[const_name(0)],
+            ics,
+            "Doğrusal denklem (karekök integrasyon çarpanı)",
+            ic_error,
+        );
+    }
     let p_x = simplify_ode_expr(&Expr::Div(Box::new(a0), Box::new(a1.clone())));
     let q_x = simplify_ode_expr(&Expr::Div(
         Box::new(neg_clean(neg_q)),
