@@ -149,6 +149,23 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 ```
 
+### Cebir ve analiz örnekleri
+
+| Komut satırı girdisi | Sonuç |
+| --- | --- |
+| `--to simplify "(a+b)^2-a^2-2ab-b^2"` | `0` |
+| `--to factor "ab+ac+db+dc"` | `(a+d)(b+c)` |
+| `--to limit --point inf "sqrt(x^2+3x)-x"` | `3/2` |
+| `--to sets "\{x \mid x^2<4\}"` | `(-2,2)` |
+| `--to steps-solve "sqrt(x+3)=x-3"` | Sağ tarafın işareti denetlendikten sonra `x=6` |
+| `--to dsolve "y''+4y=delta(x-1)"` | Homojen çözüme `heaviside(x-1) sin(2(x-1))/2` eklenir |
+
+`simplify`, `expand` ve `factor` düz metinde `parser::parse_algebra` kullanır. Bu komutlar `a`–`d` ve `x`–`z` aralığındaki bitişik harfleri çarpan olarak okur. Çalışma kâğıtlarının değişken adı kuralları korunur. Farklı ortamlarda aynı ifadeyi kullanmak için çarpma işaretini açıkça yazın.
+
+Limit hesabı sağ ve sol dalları ayrı inceler. Pozitif sonsuzda kuvvet, üstel, faktöriyel ve iç içe logaritmaların büyüme hızlarını karşılaştırır. `(a^x-1)/x → ln(a)` gerçel sayılarda `a>0` koşuluyla geçerlidir. `x/(e^x-1)` için sıfırdaki sürekli uzantının Taylor serisi alınır. `sin(t)/t` ve `ln(t)` için Laplace formülleri gerçel `s>0` bölgesinde geçerlidir.
+
+`solvers::solve_ode_rk45_with_directed_events` artan ve azalan geçişleri integrasyon yönüne göre süzer. Dördüncü dereceden ara değer polinomu ile kabul edilen her adımda en fazla bir geçiş bulunur. Aynı adımın içindeki birden fazla geçiş gözden kaçabilir.
+
 ### CarbonPlot ve indirilebilir paketler
 
 Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.2.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.

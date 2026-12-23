@@ -149,6 +149,23 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 ```
 
+### Textbook algebra and calculus
+
+| CLI input | Result |
+| --- | --- |
+| `--to simplify "(a+b)^2-a^2-2ab-b^2"` | `0` |
+| `--to factor "ab+ac+db+dc"` | `(a+d)(b+c)` |
+| `--to limit --point inf "sqrt(x^2+3x)-x"` | `3/2` |
+| `--to sets "\{x \mid x^2<4\}"` | `(-2,2)` |
+| `--to steps-solve "sqrt(x+3)=x-3"` | `x=6` after checking the sign of the right side |
+| `--to dsolve "y''+4y=delta(x-1)"` | The homogeneous solution plus `heaviside(x-1) sin(2(x-1))/2` |
+
+The plain-text algebra commands `simplify`, `expand` and `factor` use `parser::parse_algebra`. They read adjacent letters from `a`–`d` and `x`–`z` as factors. Worksheets retain their identifier rules. Use explicit multiplication for portable input.
+
+Limits use one-sided branches and compare powers, exponentials, factorials and iterated logarithms at positive infinity. The real formula `(a^x-1)/x → ln(a)` requires `a>0`. The Taylor series for `x/(e^x-1)` uses the removable extension at zero. The Laplace formulas for `sin(t)/t` and `ln(t)` apply for real `s>0`.
+
+`solvers::solve_ode_rk45_with_directed_events` filters rising and falling crossings in integration order. It uses quartic dense output and locates at most one bracketed crossing per accepted step. Multiple crossings inside a step can be missed.
+
 ### CarbonPlot and downloadable bundles
 
 In this source tree, the optional `carbonplot` feature of `rustmath-plot` uses [CarbonPlot v0.2.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) to prepare 2D charts and 3D scenes. Run `cargo test --locked -p rustmath-plot --features carbonplot` to exercise both paths.

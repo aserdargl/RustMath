@@ -13,6 +13,15 @@ kabul kapısından geçer.
 4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
 5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
 
+## 24 Aralık 2026 — Matematik çekirdeği
+
+- **Limitler.** Parçalı ifadeler, taban ve tavan, işaret ve mutlak değer için tek taraflı dallar özyinelemeli seçilir. Pozitif sonsuzda baskın terimler `x^(ax) exp(bx) x^c ln(x)^d ln(ln x)^e` sırasıyla karşılaştırılır. Eşit mertebede iptal olursa diğer yöntemler denenir. Monik kök farklarında ilk düzeltme kesir olarak korunur. `a>0` için `(a^x-1)/x` sıfırda `ln(a)` verir.
+- **Toplam ve integral.** `sin(n)/n` toplamı Fourier serisinden, `1/n^p` ve `1/(n ln^p n)` kuyrukları integral ve Euler–Maclaurin düzeltmesinden hesaplanır. Logaritmalı seriye en erken `n=2` ile başlanır. Sonlu aralıkta doğrusal argümanlı sinüs ve kosinüs doğrudan hesaplanır. İntegrallenebilir gerçel kuvvetler iç tekillikte ikiye ayrılır.
+- **Sayısal yöntemler.** Doğrusal çözümde küçük bileşenler korunur. Regresyonun merkezî momentleri ölçeklenir. Hermite ve Smith işlemleri tam sayı taşmasında hata döndürür. RK45 olayları için Dormand–Prince ara değerleri, yön süzgeci ve ortak uç denetimi eklendi.
+- **Cebir ve kümeler.** Çarpanlar üslerden önce ayrılır. Seyrek polinomların çarpanları tam aritmetik ile geri çarpılarak sınanır. `\{x \mid x^2<4\}` ve `\{x : x^2<4\}` eşitsizlik tablosunu kullanır. Tam sayı kesişimi 100 000, indisli birleşim ve kesişim 10 000 adımla sınırlıdır.
+- **Diferansiyel denklemler.** `(x²+k)y′+xy=q` için `k>0` ve sabit `q` durumunda karekök çarpanı, `y′=f(ax+by+c)` için ayrılabilir denkleme dönüşüm, `M dx+N dy=0` biçimi ve sabit katsayılı denklemlerde gecikmeli birim basamak ve darbe desteği eklendi. Çözüm, mevcut integral ve ters Laplace kurallarının kapsamına bağlıdır.
+- **Seri, dönüşüm ve denklemler.** `x/(exp(x)-1)` için biçimsel seri bölmesi, `sin(t)/t` ve `ln(t)` için Laplace dönüşümü eklendi. Mutlak değer, karekök ve logaritma denklemlerinden elde edilen birinci ve ikinci dereceden polinomların rasyonel kökleri işaret koşullarından geçirilir.
+
 ## WP11 — Cebir çekirdeği
 - Kübik için kesin Cardano (Δ>0 kök ifadesi, Δ<0 trigonometrik biçim), dördüncü derece için Ferrari.
 - ℚ üzerinde çarpanlara ayırma: kare-serbest ayrışım + rasyonel kök + Kronecker (derece ≤ 8), çok değişkenli
