@@ -501,6 +501,13 @@ fn real_main() {
                 .and_then(|expr| rustmath_core::eval_exact_big_rational(expr, &HashMap::new()))
             {
                 println!("{}", exact);
+            } else if vars.is_empty()
+                && let Some(sum) = rep
+                    .expr
+                    .as_ref()
+                    .and_then(rustmath_core::series::symbolic_sum_latex)
+            {
+                println!("{sum}");
             } else if let Some(val) = rep.numeric_value {
                 let a = val.abs();
                 if val.is_finite() && val != 0.0 && (a >= 1e21 || a < 1e-7) {
@@ -598,7 +605,7 @@ fn real_main() {
             let rep = analyze_mathlist(&ast, &vars);
             if let Some(expr) = rep.expr {
                 match symbolic_integrate(&expr, &wrt) {
-                    Ok(anti) => println!("{} + C", expr_to_latex(&rustmath_core::tidy::tidy(&anti))),
+                    Ok(anti) => println!("{}", rustmath_core::calculus::primitive_latex(&anti)),
                     Err(e) => {
                         eprintln!("Hata: {}", e);
                         std::process::exit(2);
@@ -864,6 +871,10 @@ fn real_main() {
                 eprintln!("Hata: İfade ayrıştırılamadı.");
                 std::process::exit(2);
             };
+            if let Some(sum) = rustmath_core::series::symbolic_sum_latex(&expr) {
+                println!("{sum}");
+                return;
+            }
             match rustmath_core::calculus::closed_form::closed_form(&expr) {
                 Some(cf) if cf.recognised => println!("{}  (sayısal tanıma, 1e-12 göreli doğrulukla; ≈ {})", cf.latex, cf.value),
                 Some(cf) => println!("{}  (≈ {})", cf.latex, cf.value),

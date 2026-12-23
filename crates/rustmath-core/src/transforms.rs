@@ -1311,10 +1311,11 @@ fn laplace_expr(expr: &Expr, t: &str, s: &str, depth: usize) -> Result<Expr, Str
     // Differentiate Gamma(alpha+1)/s^(alpha+1) at alpha=0.
     if let Expr::Call(f, u) = &e
         && f == "ln"
-        && matches!(&**u,Expr::Var(v) if v==t)
+        && let Some((scale, Expr::Num(0.))) = extract_linear(u, t)
+        && crate::eval(&scale, &Default::default()).is_ok_and(|k| k > 0. && k.is_finite())
     {
         let z = Expr::Var(s.into());
-        let log = Expr::Call("ln".into(), Box::new(z.clone()));
+        let log = Expr::Call("ln".into(), Box::new(simplify(&div_e(z.clone(), scale))));
         return Ok(neg_e(div_e(add_e(log, Expr::Var("γ".into())), z)));
     }
 

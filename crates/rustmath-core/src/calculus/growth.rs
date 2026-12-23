@@ -135,7 +135,8 @@ pub(super) fn positive_infinity(e: &Expr, x: &str) -> Option<LimitResult> {
     }
     // (x^n + c x^(n-1) + ... )^(1/n) - x = c/n + O(1/x).
     if let Sub(a, b) = e
-        && matches!(&**b,Var(v) if v==x)
+        && let Some(line) = UniPoly::from_expr(b, x)
+        && line.degree() == 1
     {
         let (body, n) = match &**a {
             Call(f, u) if f == "sqrt" || f == "cbrt" => (u, if f == "sqrt" { 2 } else { 3 }),
@@ -149,8 +150,13 @@ pub(super) fn positive_infinity(e: &Expr, x: &str) -> Option<LimitResult> {
             _ => return None,
         };
         let p = UniPoly::from_expr(body, x)?;
-        if p.degree() == n && p.leading_coeff() == Q::from_int(1) {
-            let c = (p.coeffs[n - 1] / Q::from_int(n as i128))?;
+        let k = line.leading_coeff();
+        if p.degree() == n
+            && (n % 2 == 1 || k.num > 0)
+            && p.leading_coeff() == k.pow_i32(n as i32)?
+        {
+            let derivative = (Q::from_int(n as i128) * k.pow_i32(n as i32 - 1)?)?;
+            let c = ((p.coeffs[n - 1] / derivative)? - line.coeffs[0])?;
             return Some(LimitResult::Symbolic(rational_to_expr(c)));
         }
     }
@@ -164,4 +170,193 @@ pub(super) fn positive_infinity(e: &Expr, x: &str) -> Option<LimitResult> {
     } else {
         LimitResult::NegInfinity
     })
+}
+
+// Compare log(a^P/b^Q) coefficient by coefficient. Compare rational
+// bases with a common exponent exactly, without computing either power.
+fn exponential_ratio(a: &Expr, b: &Expr, x: &str, negative: bool) -> Option<LimitResult> {
+    use Expr::*;
+    let parts = |v: &Expr| match v {
+        Pow(base, p) => {
+            let base = if matches!(&**base,Var(v) if v=="e") {
+                None
+            } else {
+                Some(eval_exact_rational(base, &HashMap::new()).filter(|q| q.num > 0)?)
+            };
+            Some((base, UniPoly::from_expr(p, x)?))
+        }
+        Call(f, p) if f == "exp" => Some((None, UniPoly::from_expr(p, x)?)),
+        _ => None,
+    };
+    let ((u, p), (v, q)) = (parts(a)?, parts(b)?);
+    let one = Q::from_int(1);
+    for i in (0..=p.degree().max(q.degree())).rev() {
+        let c = p.coeffs.get(i).copied().unwrap_or(Q::from_int(0));
+        let d = q.coeffs.get(i).copied().unwrap_or(Q::from_int(0));
+        let sign = if u == v {
+            (c - d)?.signum()
+                * match u {
+                    None => 1,
+                    Some(k) => (k - one)?.signum(),
+                }
+        } else if c == d && c.is_zero() {
+            0
+        } else {
+            let (u, v) = (u?, v?);
+            if c == d {
+                c.signum() * (u - v)?.signum()
+            } else {
+                let power = |k: Q, n: Q, m: Q| {
+                    let j = n.num.checked_mul(m.den)?;
+                    if j.unsigned_abs() > 128 {
+                        return None;
+                    }
+                    k.pow_i32(j as i32)
+                };
+                (power(u, c, d)? - power(v, d, c)?)?.signum()
+            }
+        };
+        if sign != 0 {
+            if i == 0 {
+                return None;
+            }
+            return Some(if (sign > 0) ^ (negative && i % 2 == 1) {
+                LimitResult::PosInfinity
+            } else {
+                LimitResult::Symbolic(Num(0.))
+            });
+        }
+    }
+    Some(LimitResult::Symbolic(Num(1.)))
+}
+
+// Rational functions are continuous and monotone on a sufficiently small
+// punctured half-interval. Their order determines whether a phase escapes
+// and whether the envelope vanishes. No sampling of a periodic function.
+fn rational_order(e: &Expr, x: &str, point: super::LimitPoint) -> Option<i64> {
+    use super::LimitPoint::*;
+    use Expr::*;
+    let at = match point {
+        Finite(a) | Left(a) | Right(a) => Some(Q::from_f64_exact(a)?),
+        _ => None,
+    };
+    if let Some(mut p) = UniPoly::from_expr(e, x) {
+        if p.is_zero() {
+            return None;
+        }
+        let Some(a) = at else {
+            return Some(p.degree() as i64);
+        };
+        let mut k = 0;
+        while p.eval_rational(a)?.is_zero() {
+            k -= 1;
+            p = p.derivative()?;
+        }
+        return Some(k);
+    }
+    let ord = |u| rational_order(u, x, point);
+    match e {
+        Mul(a, b) => ord(a)?.checked_add(ord(b)?),
+        Div(a, b) => ord(a)?.checked_sub(ord(b)?),
+        Neg(a) | Abs(a) => ord(a),
+        Pow(a, b) => {
+            let n = eval_exact_rational(b, &HashMap::new())?;
+            if n.den != 1 {
+                return None;
+            }
+            ord(a)?.checked_mul(i64::try_from(n.num).ok()?)
+        }
+        _ => None,
+    }
+}
+
+// Logarithms and real powers of eventually positive polynomials,
+// and exponentials of polynomials, are continuous on a tail.
+// Only the sign of the growth order is needed for squeezing.
+fn magnitude(e: &Expr, x: &str, point: super::LimitPoint) -> Option<i64> {
+    use super::LimitPoint::*;
+    use Expr::*;
+    if let Some(k) = rational_order(e, x, point) {
+        return Some(k);
+    }
+    if !matches!(point, PosInfinity | NegInfinity) {
+        return None;
+    }
+    let (f, u) = match e {
+        Call(f, u) => (f.as_str(), u),
+        Pow(a, u) if matches!(&**a,Var(v) if v=="e") => ("exp", u),
+        _ => return None,
+    };
+    let p = UniPoly::from_expr(u, x)?;
+    if p.degree() == 0 {
+        return None;
+    }
+    let positive = (p.leading_coeff().num > 0) ^ (point == NegInfinity && p.degree() % 2 == 1);
+    match f {
+        "exp" => Some(if positive { 1 } else { -1 }),
+        "ln" | "sqrt" if positive => Some(1),
+        "cbrt" | "sinh" | "cosh" => Some(1),
+        "arctan" | "tanh" => Some(0),
+        _ => None,
+    }
+}
+
+pub(super) fn structural(e: &Expr, x: &str, point: super::LimitPoint) -> Option<LimitResult> {
+    use super::LimitPoint::*;
+    use Expr::*;
+    let ord = |u| magnitude(u, x, point);
+    if let Div(a, b) = e {
+        if matches!(point, PosInfinity | NegInfinity)
+            && let Some(answer) = exponential_ratio(a, b, x, point == NegInfinity)
+        {
+            return Some(answer);
+        }
+        if let Add(u, v) | Sub(u, v) = &**a
+            && u == b
+            && ord(b)? > 0
+            && matches!(&**v,Call(f,t) if matches!(f.as_str(),"sin"|"cos") && ord(t).is_some())
+        {
+            return Some(LimitResult::Symbolic(Num(1.)));
+        }
+    }
+    let oscillates = |wave: &Expr, amplitude: i64| {
+        let Call(f, phase) = wave else {
+            return None;
+        };
+        if !matches!(f.as_str(), "sin" | "cos") || magnitude(phase, x, point)? <= 0 {
+            return None;
+        }
+        // Along phases pi/2+2k*pi and 3pi/2+2k*pi (shifted for cos),
+        // the two subsequences have opposite signs and nonzero magnitude.
+        Some(if amplitude < 0 {
+            LimitResult::Symbolic(Num(0.))
+        } else {
+            LimitResult::Undefined(
+                "Limit mevcut değil (salınım, iki alt dizinin limitleri farklı)".into(),
+            )
+        })
+    };
+    match e {
+        Mul(a, b) => {
+            for (amp, wave) in [(a, b), (b, a)] {
+                if let Some(k) = ord(amp) {
+                    if let Call(f, u) = &**wave
+                        && matches!(f.as_str(), "floor" | "ceil")
+                        && k < 0
+                        && let Div(c, d) = &**u
+                        && d == amp
+                        && !super::contains_var_calc(c, x)
+                    {
+                        return Some(LimitResult::Symbolic(*c.clone()));
+                    }
+                    if let Some(l) = oscillates(wave, k) {
+                        return Some(l);
+                    }
+                }
+            }
+            None
+        }
+        Div(a, b) => oscillates(a, ord(b)?.checked_neg()?),
+        _ => oscillates(e, 0),
+    }
 }

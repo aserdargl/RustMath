@@ -1207,7 +1207,20 @@ pub(crate) fn inequality_chart(
     let f = simplify(&Expr::Sub(Box::new(lhs.clone()), Box::new(rhs.clone())));
     let mut critical: Vec<Value> = Vec::new();
     let mut poles: Vec<f64> = Vec::new();
-    if let Some((p, q)) = poly_parts(&f, var) {
+    // A square root changes domain at zeros of its radicand. The squared
+    // equation supplies possible crossings only. Test the original inequality.
+    if let (Expr::Call(name, u), v) = (lhs, rhs)
+        && name == "sqrt"
+        && let Some(a) = UniPoly::from_expr(u, var)
+        && let Some(b) = UniPoly::from_expr(v, var)
+        && let Some(diff) = b.mul(&b).and_then(|s| s.sub(&a))
+        && a.degree() <= 2
+        && diff.degree() <= 2
+    {
+        critical.extend(real_roots(&a));
+        critical.extend(real_roots(&b));
+        critical.extend(real_roots(&diff));
+    } else if let Some((p, q)) = poly_parts(&f, var) {
         critical.extend(real_roots(&p));
         for r in real_roots(&q) {
             poles.push(r.v);

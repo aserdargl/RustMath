@@ -439,6 +439,19 @@ fn function_call(
     Ok(with_power(call, power))
 }
 
+fn function_script(name: &str, power: Option<Expr>, sub: Option<Expr>) -> Token {
+    // Only a script on the function name denotes an inverse. A power
+    // applied to an already delimited call still denotes a reciprocal.
+    if matches!(name, "sin" | "cos" | "tan")
+        && (matches!(&power, Some(Expr::Neg(n)) if **n == Expr::Num(1.0))
+            || power == Some(Expr::Num(-1.0)))
+    {
+        Token::Func(format!("arc{name}"), None, sub)
+    } else {
+        Token::Func(name.into(), power, sub)
+    }
+}
+
 fn next_is_paren_call(nodes: &[Node], i: usize) -> bool {
     match nodes.get(i + 1) {
         Some(Node::Delimiter { kind: DelimiterKind::Paren, .. }) => true,
@@ -894,8 +907,8 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                         } else {
                             None
                         };
-                        tokens.push(Token::Func(
-                            name.clone(),
+                        tokens.push(function_script(
+                            name,
                             sup.as_ref().map(mathlist_to_expr).transpose()?,
                             sub_expr,
                         ));

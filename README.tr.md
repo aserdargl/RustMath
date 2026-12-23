@@ -154,6 +154,10 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 | Komut satırı girdisi | Sonuç |
 | --- | --- |
 | `--to simplify "(a+b)^2-a^2-2ab-b^2"` | `0` |
+| `--to factor "x^4-y^4"` | `(x-y)(x+y)(x²+y²)` |
+| `--to closed "\sum_{n=1}^\infty\frac{\cos n}{n}"` | `-ln(2 sin(1/2))` |
+| `--to eval "\int_0^3\frac{1}{(x-1)^{2/3}}dx"` | `3(1+∛2)` |
+| `--to limit --point inf "sqrt(4x^2+x)-2x"` | `1/4` |
 | `--to factor "ab+ac+db+dc"` | `(a+d)(b+c)` |
 | `--to limit --point inf "sqrt(x^2+3x)-x"` | `3/2` |
 | `--to sets "\{x \mid x^2<4\}"` | `(-2,2)` |
@@ -162,7 +166,13 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 
 `simplify`, `expand` ve `factor` düz metinde `parser::parse_algebra` kullanır. Bu komutlar `a`–`d` ve `x`–`z` aralığındaki bitişik harfleri çarpan olarak okur. Çalışma kâğıtlarının değişken adı kuralları korunur. Farklı ortamlarda aynı ifadeyi kullanmak için çarpma işaretini açıkça yazın.
 
-Limit hesabı sağ ve sol dalları ayrı inceler. Pozitif sonsuzda kuvvet, üstel, faktöriyel ve iç içe logaritmaların büyüme hızlarını karşılaştırır. `(a^x-1)/x → ln(a)` gerçel sayılarda `a>0` koşuluyla geçerlidir. `x/(e^x-1)` için sıfırdaki sürekli uzantının Taylor serisi alınır. `sin(t)/t` ve `ln(t)` için Laplace formülleri gerçel `s>0` bölgesinde geçerlidir.
+Limit hesabı sağ ve sol dalları ayrı inceler ve işlem sayısını sınırlar. Pozitif `a,b` için `(a^x-b^x)/x` sıfırda `ln(a)-ln(b)` değerine yaklaşır. Faz sürekli olarak sonsuza giderken genlik sıfırdan uzak kalıyorsa iki alt diziyle limitin olmadığı gösterilebilir. Kanıt yetersizse `karar verilemedi` sonucu alınabilir.
+
+Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkarılmadan önce paydanın kökleri aranır. Yerel üs hesabında payın kökleri de dikkate alınır. Simetrik esas değer var olsa bile integrallenemeyen kutuplar `ıraksak` sonucunu verir. İntegrallenebilir tekilliklerde aralık bölünerek tanh-sinh yöntemi uygulanabilir. Belirsiz integralin yanındaki koşullar tanım kümesini korur.
+
+`eval` ve `closed` ile `0 ≤ p ≤ 8` için `k^p` toplamı 1’den simgesel bir negatif olmayan tam sayı `n`’ye kadar hesaplanabilir. 0 veya 1’den başlayan geometrik toplamda `r=1` ayrıca ele alınır. `sin(x)/x` gibi giderilebilir tekilliklerde yerel seriler bölünür. Gerçel `s>0` ve pozitif sayısal `c` için `ln(ct)` fonksiyonunun Laplace dönüşümü `(ln(c)-γ-ln(s))/s` olur.
+
+**Girdi kuralları.** `\sin^{-1}(x)`, `\cos^{-1}(x)` ve `\tan^{-1}(x)` artık ters fonksiyonu gösterir. Eski belgelerde çarpmaya göre ters için `1/\sin(x)` veya `(\sin(x))^{-1}` yazın. `\sin^2(x)` kare olarak kalır. `C` kulon anlamındadır. Santigrat için `degC` veya `°C` kullanın. Bileşik birimlerde ve kuvvetlerde sıcaklık birimi fark belirtir. Sıcaklık ölçümünü çarpmadan veya kuvvetini almadan önce K’ye dönüştürün. `W/(m*K)` gibi parantezli birimler desteklenir.
 
 `solvers::solve_ode_rk45_with_directed_events` artan ve azalan geçişleri integrasyon yönüne göre süzer. Dördüncü dereceden ara değer polinomu ile kabul edilen her adımda en fazla bir geçiş bulunur. Aynı adımın içindeki birden fazla geçiş gözden kaçabilir.
 

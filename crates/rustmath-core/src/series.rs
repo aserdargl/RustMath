@@ -56,8 +56,21 @@ fn undecided() -> String {
 // For the logarithmic family substitute u=ln(t) in the tail integral.
 fn standard_sum(body: &Expr, var: &str, start: i64) -> Option<Result<f64, String>> {
     use Expr::*;
-    let Div(a, b) = body else { return None };
     let x = Var(var.into());
+    // If sin(n) tended to zero, the addition formula for sin(n+1)
+    // would force cos(n) to zero too, contradicting sin²+cos²=1.
+    // The same proof works for any nonzero rational step, since it
+    // cannot be a multiple of pi.
+    if let Call(f, u) = body
+        && matches!(f.as_str(), "sin" | "cos")
+        && crate::poly::UniPoly::from_expr(u, var).is_some_and(|p| p.degree() == 1)
+    {
+        return Some(Err("Seri ıraksak (terimler sıfıra gitmiyor)".into()));
+    }
+    let Div(a, b) = body else { return None };
+    if start == 1 && **b == x && matches!(&**a,Call(f,u) if f=="cos" && **u==x) {
+        return Some(Ok(-(2. * 0.5_f64.sin()).ln()));
+    }
     if start == 1 && **b == x && matches!(&**a,Call(f,u) if f=="sin" && **u==x) {
         // Fourier series of the sawtooth at one radian.
         return Some(Ok((std::f64::consts::PI - 1.) / 2.));
@@ -240,4 +253,100 @@ fn oscillating_sum(body: &Expr, var: &str, s: f64, vars: &HashMap<String, f64>) 
         }
     }
     Err(undecided.into())
+}
+
+/// Exact finite sums for a symbolic nonnegative integer upper bound.
+/// Keep the condition in the displayed result instead of changing the
+/// evaluation domain of the discrete operator.
+pub fn symbolic_sum_latex(e: &Expr) -> Option<String> {
+    use crate::Rational as Q;
+    use crate::poly::UniPoly as P;
+    use Expr::*;
+    let Sum {
+        var,
+        start,
+        end,
+        body,
+    } = e
+    else {
+        return None;
+    };
+    let Var(n) = &**end else {
+        return None;
+    };
+    if n == var || matches!(n.as_str(), "e" | "π" | "pi") {
+        return None;
+    }
+    let x = Var(var.clone());
+    let int = Q::from_int;
+    let value = if let Pow(r, k) = &**body
+        && **k == x
+        && let Var(r) = &**r
+        && r != var
+        && matches!(&**start, Num(0.) | Num(1.))
+    {
+        let count = if **start == Num(0.) {
+            format!("{n}+1")
+        } else {
+            n.clone()
+        };
+        let first = if **start == Num(0.) { "1" } else { r };
+        format!(
+            r"\begin{{cases}}{count}&{r}=1\\\frac{{{first}-{r}^{{{n}+1}}}}{{1-{r}}}&{r}\ne 1\end{{cases}}"
+        )
+    } else {
+        if **start != Num(1.) {
+            return None;
+        }
+        let p = P::from_expr(body, var)?;
+        if p.degree() > 8 {
+            return None;
+        }
+        // Solve S(n)-S(n-1)=p(n) from highest degree down, S(0)=0.
+        let prev = P::from_coeffs(vec![int(-1), int(1)]);
+        let mut rem = p;
+        let mut sum = P::zero();
+        for k in (1..=rem.degree() + 1).rev() {
+            if rem.is_zero() {
+                break;
+            }
+            if rem.degree() != k - 1 {
+                continue;
+            }
+            let term = P::var().pow(k as u32)?;
+            let scale = (rem.leading_coeff() / int(k as i128))?;
+            sum = sum.add(&term.scale(scale)?)?;
+            rem = rem.sub(&term.sub(&prev.pow(k as u32)?)?.scale(scale)?)?;
+        }
+        if !rem.is_zero() {
+            return None;
+        }
+        crate::expr_to_latex(&sum.to_expr(n))
+    };
+    Some(format!(r"{value},\quad {n}\in\mathbb{{Z}}_{{\ge 0}}"))
+}
+
+pub(crate) fn fourier_latex(e: &Expr) -> Option<&'static str> {
+    use Expr::*;
+    let Sum {
+        var,
+        start,
+        end,
+        body,
+    } = e
+    else {
+        return None;
+    };
+    let Div(a, b) = &**body else {
+        return None;
+    };
+    if **start == Num(1.)
+        && **end == Num(f64::INFINITY)
+        && **b == Var(var.clone())
+        && matches!(&**a,Call(f,u) if f=="cos" && u==b)
+    {
+        Some(r"-\ln\left(2\sin\left(\frac{1}{2}\right)\right)")
+    } else {
+        None
+    }
 }

@@ -294,6 +294,9 @@ fn call_series(f: &str, u: &Series) -> Option<Series> {
 
 /// Series in `s` of sums, products, quotients, constant powers and analytic functions.
 fn series(e: &Expr) -> Option<Series> {
+    if !spend(1) {
+        return None;
+    }
     if !contains_var_calc(e, S) {
         return num(e).map(|_| Series::constant(e.clone()));
     }
@@ -336,10 +339,52 @@ thread_local! {
     static WORK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 /// Upper bound on sub-limit evaluations per limit; beyond it the engine gives up (`Unknown`).
-const WORK_BUDGET: u32 = 4000;
+const WORK_BUDGET: u32 = 2400;
+
+pub(super) fn within_budget(expr: &Expr) -> bool {
+    // A short tower of integer powers can still request a huge dense
+    // polynomial. Bound the product of degrees on every expansion path.
+    fn visit(e: &Expr, left: &mut usize, depth: usize, degrees: usize) -> bool {
+        use Expr::*;
+        if depth > 40 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        match e {
+            Pow(a, b) if matches!(&**b, Num(n) if (2.0..=24.0).contains(n) && n.fract()==0.) => {
+                let Num(n) = **b else {
+                    return false;
+                };
+                let slots = degrees / n as usize;
+                slots > 0 && visit(a, left, depth + 1, slots)
+            }
+            Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
+                visit(a, left, depth + 1, degrees) && visit(b, left, depth + 1, degrees)
+            }
+            Call(_, a) | Neg(a) | Abs(a) | Factorial(a) => visit(a, left, depth + 1, degrees),
+            CallMulti(_, args) => args.iter().all(|a| visit(a, left, depth + 1, degrees)),
+            _ => {
+                let mut fits = true;
+                e.map_children(&mut |child| {
+                    fits = fits && visit(child, left, depth + 1, degrees);
+                    Num(0.)
+                });
+                fits
+            }
+        }
+    }
+    visit(expr, &mut 192, 0, 512)
+}
+
+fn spend(cost: u32) -> bool {
+    WORK.with(|w| {
+        w.set(w.get().saturating_add(cost));
+        w.get() <= WORK_BUDGET
+    })
+}
 
 fn lim0(e: &Expr, depth: u32) -> Lim {
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || !spend(1) || !within_budget(e) {
         return Lim::Unknown;
     }
     if !contains_var_calc(e, S) {
@@ -348,13 +393,6 @@ fn lim0(e: &Expr, depth: u32) -> Lim {
     let key = format!("{e:?}");
     if let Some(hit) = MEMO.with(|m| m.borrow().get(&key).cloned()) {
         return hit;
-    }
-    let spent = WORK.with(|w| {
-        w.set(w.get() + 1);
-        w.get()
-    });
-    if spent > WORK_BUDGET {
-        return Lim::Unknown;
     }
     let result = lim0_uncached(e, depth);
     if !matches!(result, Lim::Unknown) {
@@ -561,13 +599,19 @@ fn exp_factor(e: &Expr, d: u32) -> Option<(f64, i8)> {
 fn d_reciprocal(e: &Expr) -> Option<Expr> {
     const X: &str = "__lim_X";
     let in_x = simplify(&substitute(e, S, &div(one(), Expr::Var(X.into()))));
+    if !within_budget(&in_x) || !spend(30) {
+        return None;
+    }
     let de = differentiate(&in_x, X).ok()?;
+    if !within_budget(&de) {
+        return None;
+    }
     Some(simplify(&substitute(&simplify(&de), X, &div(one(), s()))))
 }
 
 /// Resolve `a/b` of type `0/0` or `∞/∞`.
 fn lhopital(a: &Expr, b: &Expr, d: u32) -> Lim {
-    if d > MAX_DEPTH {
+    if d > MAX_DEPTH || !spend(120) || !within_budget(a) || !within_budget(b) {
         return Lim::Unknown;
     }
     // Exponential growth or decay beats any power of s.
@@ -607,7 +651,10 @@ fn lhopital(a: &Expr, b: &Expr, d: u32) -> Lim {
     }
     // The ratio f'/g' is the same for any parametrisation of the approach; differentiate
     // in s first, then in X = 1/s (natural for limits at infinity).
-    if let (Ok(da), Ok(db)) = (differentiate(a, S), differentiate(b, S)) {
+    if let (Ok(da), Ok(db)) = (differentiate(a, S), differentiate(b, S))
+        && within_budget(&da)
+        && within_budget(&db)
+    {
         let r = lim_div(&simplify(&da), &simplify(&db), d + 3);
         if !matches!(r, Lim::Unknown) {
             return r;
@@ -800,8 +847,10 @@ fn exact_limit_inner(expr: &Expr, var: &str, point: LimitPoint) -> Option<LimitR
         } else {
             simplify(&shifted)
         };
-        WORK.with(|w| w.set(0));
         let mut l = lim0(&e, 0);
+        if WORK.with(|w| w.get() > WORK_BUDGET) {
+            return (e, Lim::Unknown);
+        }
         if finite_point && let Lim::Fin(v) = &l && !plausible(&e, v) {
             l = Lim::Unknown;
         }

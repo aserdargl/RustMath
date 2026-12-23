@@ -217,6 +217,8 @@ fn exact_expr(value: crate::BigRational) -> Expr {
     if value.num.is_negative() { Expr::Neg(Box::new(result)) } else { result }
 }
 
+mod removable;
+
 /// Invert (exp(x)-1)/x as a formal power series with constant term 1.
 /// This extends the function only for the local series calculation.
 fn bernoulli_series(e: &Expr, var: &str, order: usize) -> Option<Expr> {
@@ -264,6 +266,9 @@ pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Resul
     if center == 0.
         && let Some(poly) = bernoulli_series(&cur, var, order)
     {
+        return Ok(poly);
+    }
+    if let Some(poly) = removable::quotient(&cur, var, center, order) {
         return Ok(poly);
     }
     let mut env = HashMap::new();
@@ -490,6 +495,20 @@ fn exponential_limit(target: &Expr, var: &str) -> Option<LimitResult> {
         _ => return None,
     };
     let Expr::Div(n, d) = fraction.as_ref() else { return None };
+    if d == exponent
+        && matches!(&**d,Expr::Var(v) if v==var)
+        && matches!(&**n,Expr::Var(v) if v!=var)
+    {
+        let power = if sign > 0 {
+            n.clone()
+        } else {
+            Box::new(Expr::Neg(n.clone()))
+        };
+        return Some(LimitResult::Symbolic(Expr::Pow(
+            Box::new(Expr::Var("e".into())),
+            power,
+        )));
+    }
     let n = UniPoly::from_expr(n, var)?;
     let d = UniPoly::from_expr(d, var)?;
     let v = UniPoly::from_expr(exponent, var)?;
@@ -533,6 +552,17 @@ pub fn symbolic_limit_exact(expr: &Expr, var: &str, point: LimitPoint) -> LimitR
         Expr::Equation(_, rhs) => rhs.as_ref(),
         other => other,
     };
+    if !limits::within_budget(target) {
+        return LimitResult::Undefined("İşlem sınırında limit hakkında karar verilemedi".into());
+    }
+    if let Some(value) = growth::structural(target, var, point) {
+        return value;
+    }
+    if matches!(point, LimitPoint::PosInfinity | LimitPoint::NegInfinity)
+        && let Some(value) = exponential_limit(target, var)
+    {
+        return value;
+    }
     if point == LimitPoint::PosInfinity
         && let Some(result) = growth::positive_infinity(target, var)
     {
@@ -548,13 +578,24 @@ pub fn symbolic_limit_exact(expr: &Expr, var: &str, point: LimitPoint) -> LimitR
         LimitPoint::Finite(0.) | LimitPoint::Left(0.) | LimitPoint::Right(0.)
     ) && let Expr::Div(top, bottom) = target
         && let Expr::Sub(power, one) = &**top
-        && **one == Expr::Num(1.)
         && let Expr::Pow(base, p) = &**power
         && p == bottom
         && matches!(&**p,Expr::Var(v) if v==var)
         && matches!(&**base,Expr::Var(v) if v!=var && v!="e")
     {
-        return LimitResult::Symbolic(Expr::Call("ln".into(), base.clone()));
+        let log = Expr::Call("ln".into(), base.clone());
+        if **one == Expr::Num(1.) {
+            return LimitResult::Symbolic(log);
+        }
+        if let Expr::Pow(b, q) = &**one
+            && q == p
+            && matches!(&**b,Expr::Var(v) if v!=var)
+        {
+            return LimitResult::Symbolic(Expr::Sub(
+                Box::new(log),
+                Box::new(Expr::Call("ln".into(), b.clone())),
+            ));
+        }
     }
     if let Some(result) = limits::exact_limit(target, var, point)
         && (!parameters || !matches!(result, LimitResult::Undefined(_)))
@@ -597,9 +638,6 @@ fn numeric_limit(expr: &Expr, var: &str, point: LimitPoint) -> LimitResult {
                 let odd = (p.degree() - q.degree()) % 2 == 1;
                 let negative = (ratio < 0.0) ^ (point == LimitPoint::NegInfinity && odd);
                 return if negative { LimitResult::NegInfinity } else { LimitResult::PosInfinity };
-            }
-            if let Some(result) = exponential_limit(target, var) {
-                return result;
             }
             let sign = if point == LimitPoint::PosInfinity { 1.0 } else { -1.0 };
             let at = |x: f64| eval(target, &HashMap::from([(var.to_string(), x)])).ok();
@@ -797,6 +835,9 @@ fn eval_finite_limit(target: &Expr, var: &str, a: f64, depth: u8) -> LimitResult
         let mut cur_n = num.as_ref().clone();
         let mut cur_d = den.as_ref().clone();
         for _ in 0..6 {
+            if !limits::within_budget(&cur_n) || !limits::within_budget(&cur_d) {
+                break;
+            }
             let nv = eval(&cur_n, &env).ok();
             let dv = eval(&cur_d, &env).ok();
             let is_zero_zero = matches!((nv, dv), (Some(n), Some(d)) if n == 0.0 && d == 0.0);
@@ -928,6 +969,9 @@ fn taylor_fraction_limit(num: &Expr, den: &Expr, var: &str, a: f64) -> Option<f6
     let mut cn = num.clone();
     let mut cd = den.clone();
     for _ in 0..8 {
+        if !limits::within_budget(&cn) || !limits::within_budget(&cd) {
+            return None;
+        }
         let nv = eval(&cn, &env).ok()?;
         let dv = eval(&cd, &env).ok()?;
         if !nv.is_finite() || !dv.is_finite() {
@@ -1024,6 +1068,29 @@ pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
             crate::RischOutcome::Undecided { .. } => Err(original),
         }
     })
+}
+
+/// Display additive Risch domain guards as restrictions. Keep the
+/// guarded expression intact for evaluation, substitution and documents.
+pub fn primitive_latex(anti: &Expr) -> String {
+    let mut body = anti;
+    let mut restrictions = Vec::new();
+    while let Expr::Add(a, b) = body {
+        let Expr::Div(z, d) = &**b else {
+            break;
+        };
+        if **z != Expr::Num(0.) {
+            break;
+        }
+        restrictions.push(format!(r"{}\ne 0", expr_to_latex(d)));
+        body = a;
+    }
+    let value = expr_to_latex(&crate::tidy::tidy(body));
+    if restrictions.is_empty() {
+        format!("{value} + C")
+    } else {
+        format!(r"{value} + C,\quad {}", restrictions.join(", "))
+    }
 }
 
 fn on_big_stack<T: Send>(expr: &Expr, var: &str, f: fn(&Expr, &str) -> Result<T, String>) -> Result<T, String> {

@@ -182,6 +182,13 @@ fn by_antiderivative(body: &Expr, var: &str, lo: &Expr, hi: &Expr, numeric: f64)
 /// numeric expression (sums, products, improper integrals) by constant recognition.
 pub fn closed_form(expr: &Expr) -> Option<ClosedForm> {
     let numeric = eval(expr, &HashMap::new()).ok().filter(|v| v.is_finite())?;
+    if let Some(latex) = crate::series::fourier_latex(expr) {
+        return Some(ClosedForm {
+            latex: latex.into(),
+            value: numeric,
+            recognised: false,
+        });
+    }
     if let Expr::Integral { var, lower, upper, body } = expr
         && let Some(cf) = by_antiderivative(body, var, lower, upper, numeric)
     {

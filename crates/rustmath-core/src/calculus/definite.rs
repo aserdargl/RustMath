@@ -1,4 +1,6 @@
 use super::*;
+#[path = "singularities.rs"]
+mod singularities;
 use std::f64::consts::FRAC_PI_2;
 
 /// Evaluate a definite or improper integral `∫_lower^upper expr d(var)` with estimated error bound.
@@ -19,13 +21,17 @@ pub(super) fn definite_integrate_with_error_impl(
     if lower.is_infinite() && upper.is_infinite() && lower.signum() == upper.signum() {
         return Err("Geçersiz sonsuz integral sınırları".into());
     }
-    if lower.is_finite() && upper.is_finite() && (upper - lower).abs() < 1e-15 {
+    if lower.is_finite() && upper.is_finite() && upper == lower {
         return Ok((0.0, 0.0, None));
     }
     if lower > upper {
         let (v, e, anti) =
             definite_integrate_with_error_impl(expr, var, upper, lower, base_vars)?;
         return Ok((-v, e, anti));
+    }
+
+    if let Some((v, error)) = singularities::check(expr, var, lower, upper, base_vars)? {
+        return Ok((v, error, None));
     }
 
     if lower.is_finite()
@@ -724,8 +730,16 @@ fn integrate_affine_kernel(e: &Expr, x: &str, lo: f64, hi: f64) -> Option<f64> {
         };
         return Some(2. * value * (a * (hi - lo) / 2.).sin() / a);
     }
-    let Pow(base, p) = e else { return None };
-    let r = crate::eval_exact_rational(p, &HashMap::new())?;
+    let (base, r) = match e {
+        Pow(base, p) => (base, crate::eval_exact_rational(p, &HashMap::new())?),
+        Div(one, d) if **one == Num(1.) => {
+            let Pow(base, p) = &**d else {
+                return None;
+            };
+            (base, -crate::eval_exact_rational(p, &HashMap::new())?)
+        }
+        _ => return None,
+    };
     let q = (r + crate::Rational::from_int(1))?.to_f64();
     if q <= 0. || q >= 1. {
         return None;

@@ -867,7 +867,30 @@ fn restricted_roots(
     use crate::poly::UniPoly;
     use Expr::*;
     let sq = |a: &Expr| Pow(Box::new(a.clone()), Box::new(Num(2.)));
+    let guard;
     let (a, b, guards, rule) = match (lhs, rhs) {
+        (Abs(u), Abs(v)) => (
+            sq(u),
+            sq(v),
+            vec![],
+            "İki mutlak değer eşitse kareleri eşittir.",
+        ),
+        (Add(l, r), w) if matches!((&**l,&**r),(Call(f,_),Call(g,_)) if f=="sqrt" && g=="sqrt") => {
+            let (Call(_, u), Call(_, v)) = (&**l, &**r) else {
+                return None;
+            };
+            guard = Sub(Box::new(sq(w)), Box::new(Add(u.clone(), v.clone())));
+            (
+                sq(&guard),
+                Mul(Box::new(Num(4.)), Box::new(Mul(u.clone(), v.clone()))),
+                vec![(w, false), (&**u, false), (&**v, false), (&guard, false)],
+                "İki kez kare alırken sağ taraf ve kök içleri negatif olamaz. Ara adımda çapraz terimin işaretini koru.",
+            )
+        }
+        (Add(l, r), Num(0.)) if matches!((&**l,&**r),(Call(f,_),Call(g,_)) if f=="ln" && g=="ln") =>
+        {
+            return restricted_roots(lhs, &Call("ln".into(), Box::new(Num(1.))), x, steps);
+        }
         (Abs(u), v) => (
             sq(u),
             sq(v),
@@ -929,7 +952,47 @@ fn restricted_roots(
             valid.push(format!("{x} = {}", r.to_latex()));
         }
     }
-    if rest.degree() > 0 {
+    if rest.degree() == 2 {
+        // For an irrational quadratic root, reduce each sign condition
+        // modulo the quadratic and compare A+B sqrt(D) by squaring.
+        let (c, b, a) = (rest.coeffs[0], rest.coeffs[1], rest.coeffs[2]);
+        let four = crate::Rational::from_int(4);
+        let disc = ((b * b)? - ((four * a)? * c)?)?;
+        if disc.num > 0 {
+            let labels = crate::algebra::polynomial_roots_exact(&rest)?;
+            if labels.len() != 2 {
+                return None;
+            }
+            for ((label, _), sign) in labels.into_iter().zip([-a.signum(), a.signum()]) {
+                let mut allowed = true;
+                for (g, strict) in &guards {
+                    let rem = g.div_rem(&rest)?.1;
+                    let coeff = |i: usize| {
+                        rem.coeffs
+                            .get(i)
+                            .copied()
+                            .unwrap_or(crate::Rational::from_int(0))
+                    };
+                    let k = (coeff(1) / (a + a)?)?;
+                    let u = (coeff(0) - (k * b)?)?;
+                    let v = (k * crate::Rational::from_int(sign))?;
+                    let s = if u.is_zero() {
+                        v.signum()
+                    } else if v.is_zero() || u.signum() == v.signum() {
+                        u.signum()
+                    } else {
+                        u.signum() * ((u * u)? - ((v * v)? * disc)?)?.signum()
+                    };
+                    allowed &= s > 0 || (!**strict && s == 0);
+                }
+                if allowed {
+                    valid.push(format!("{x} = {label}"));
+                }
+            }
+        } else if disc.is_zero() {
+            return None;
+        }
+    } else if rest.degree() > 0 {
         return None;
     }
     push_step(

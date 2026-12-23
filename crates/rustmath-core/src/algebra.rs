@@ -257,7 +257,19 @@ fn rational_content(p: &MultiPoly) -> Option<Rational> {
         g = gcd_i(g, c.num);
         l = l.checked_mul(c.den / gcd_i(l, c.den))?;
     }
-    let lead = p.terms.iter().max_by_key(|(m, _)| (m.values().sum::<u32>(), (*m).clone()))?.1;
+    let vars: BTreeSet<_> = p.terms.keys().flat_map(|m| m.keys()).collect();
+    let lead = p
+        .terms
+        .iter()
+        .max_by_key(|(m, _)| {
+            (
+                m.values().sum::<u32>(),
+                vars.iter()
+                    .map(|v| m.get(*v).copied().unwrap_or(0))
+                    .collect::<Vec<_>>(),
+            )
+        })?
+        .1;
     Rational::new(if lead.num < 0 { -g } else { g }, l)
 }
 
@@ -314,6 +326,8 @@ fn homogeneous_expr(g: &UniPoly, x: &str, y: &str) -> Expr {
     }
     acc.unwrap_or(Expr::Num(0.0))
 }
+
+mod kronecker;
 
 /// Sparse identities checked by multiplying the proposed factors over Q.
 fn sparse_factors(p: &MultiPoly) -> Option<(Expr, Expr)> {
@@ -408,11 +422,27 @@ pub fn factor_full(e: &Expr) -> Option<Expr> {
     let rest_vars: BTreeSet<String> = rest.terms.keys().flat_map(|m| m.keys().cloned()).collect();
     let rest_expr = rest.to_expr();
     let mut content = c;
+    // Homogeneous binary forms are cheaper and more complete via f(x,1).
+    let homogeneous_pair = rest_vars.len() == 2
+        && rest
+            .terms
+            .keys()
+            .map(|m| m.values().sum::<u32>())
+            .collect::<BTreeSet<_>>()
+            .len()
+            == 1;
     if rest_vars.len() >= 2
-        && let Some((a, b)) = sparse_factors(&rest)
+        && !homogeneous_pair
+        && let Some((a, b)) = sparse_factors(&rest).or_else(|| kronecker::split(&rest, &rest_vars))
     {
+        let (a, b) = (factor_full(&a)?, factor_full(&b)?);
+        let (a, b) = match (a, b) {
+            (Expr::Neg(a), Expr::Neg(b)) => (*a, *b),
+            pair => pair,
+        };
         parts.extend([(a, 1), (b, 1)]);
-        return Some(product_expr(content, parts));
+        let result = product_expr(content, parts);
+        return (MultiPoly::from_expr(&result)? == p).then_some(result);
     }
     match rest_vars.len() {
         0 => {}
@@ -444,7 +474,8 @@ pub fn factor_full(e: &Expr) -> Option<Expr> {
         }
         _ => parts.push((rest_expr, 1)),
     }
-    Some(product_expr(content, parts))
+    let result = product_expr(content, parts);
+    (MultiPoly::from_expr(&result)? == p).then_some(result)
 }
 
 /// Numerator/denominator of a rational expression.

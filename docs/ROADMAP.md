@@ -1,6 +1,6 @@
 # RustMath — Mükemmelliğe Yol Haritası
 
-Durum: WP1–WP19 çekirdekleri tamam; bütün testler, clippy ve probe grupları temiz. Her paketin altında
+WP1–WP19 çekirdekleri tamamlandı. Her paketin altında
 **Yapıldı** / **Kalan** satırları var. Bu belge kalan eksikleri iş paketlerine (WP) böler; her paket aynı
 kabul kapısından geçer.
 
@@ -12,6 +12,15 @@ kabul kapısından geçer.
    kök ↔ yerine koyma, ODE ↔ denkleme koyma, dönüşüm ↔ sayısal integral).
 4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
 5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
+
+## 24 Aralık 2026 — İkinci matematik turu
+
+- **Cebir.** İki değişkenli homojen polinomlar tek değişkene indirilir. Diğer küçük polinomlarda seyrek özdeşlikler ve karma tabanlı Kronecker dönüşümü kullanılır. Çarpım rasyonel katsayılarla doğrulanır. İşaret, toplam dereceye ve ardından alfabetik değişken sırasındaki üs vektörüne göre seçilir. Kronecker araması 64 katsayı, ortak kuvvet çıkarıldıktan sonra 16. derece ve 8192 seçimle sınırlıdır. Genel indirgenemezlik garantisi yoktur.
+- **Limitler.** Üstel oranlarda logaritmanın baskın katsayısı, kök farklarında ilk düzeltme hesaplanır. `x floor(1/x)` için sıkıştırma, sürekli ve sınırsız fazlı belirli sinüs ve kosinüs çarpımları için iki alt dizi kullanılır. İşlem, ağaç boyutu ve türev sınırları vardır. Genel Gruntz algoritması henüz yoktur.
+- **İntegraller.** Uç değer farkından önce payda kökleri ve negatif kuvvetler denetlenir. Rasyonel kökler ve kalan ikinci derece çarpanlar desteklenir. Ortak sıfırların mertebeleri hesaba katılır. Uygun parçalarda değişken tekilliğe taşınarak tanh-sinh uygulanır. Cebirsel kuyruklarda üs en az −1 ise integral ıraksaktır. Çözülemeyen paydalarda karar verilemeyebilir. Belirsiz integralin tanım koşulu hesap ağacında korunur ve komut satırında ayrı gösterilir.
+- **Seriler.** Kosinüs toplamında Fourier özdeşliği, sonlu polinom toplamında `S(n)-S(n-1)=p(n)` ve geometrik toplamda `r=1` dalı kullanılır. Sıfıra gitmediği kanıtlanan terimler ıraksama gerekçesiyle bildirilir. Giderilebilir bölüm için yeni Taylor yolu paydanın ilk sekiz derecesini tarar ve 30. dereceye kadar denetimli rasyonel aritmetik kullanır.
+- **Tanım kümeleri.** `sqrt(x)<x` için sınır adayları özgün eşitsizlikle sınanır. İki kök, iki mutlak değer veya iki logaritmalı denklemlerde işaret koşulları ikinci derece irrasyonel köklerde de denetlenir. `ln(ct)` dönüşümü pozitif sayısal `c` için desteklenir.
+- **Birimler ve gösterim.** Kulon `C`, santigrat `degC` veya `°C` ile yazılır. Bileşik sıcaklık birimleri fark ölçeğindedir. Negatif büyüklüğün gerçel karekökü reddedilir. Trigonometrik fonksiyonun üzerindeki `−1` ters fonksiyondur. Çarpmaya göre ters için `(\sin x)^{-1}` kullanılır.
 
 ## 24 Aralık 2026 — Matematik çekirdeği
 

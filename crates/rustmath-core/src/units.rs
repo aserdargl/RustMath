@@ -240,7 +240,11 @@ impl Quantity {
         }
         let p = exp.si_value;
         if self.dimension.is_dimensionless() {
-            return Ok(Self::dimensionless(self.si_value.powf(p)));
+            let value = self.si_value.powf(p);
+            return value
+                .is_finite()
+                .then(|| Self::dimensionless(value))
+                .ok_or_else(|| "Gerçel kuvvet tanımsız veya taşma oluştu".into());
         }
         if (p - p.round()).abs() > 1e-9 {
             return Err("Birimli büyüklük yalnızca tam sayı kuvvete yükseltilebilir".into());
@@ -388,7 +392,8 @@ pub fn lookup_atomic_unit(sym: &str) -> Option<UnitDef> {
         "MOhm" | "MΩ" => (ohm, 1e6, 0.0),
         // Temperature
         "K" => (Dimension::TEMPERATURE, 1.0, 0.0),
-        "C" | "degC" | "°C" => (Dimension::TEMPERATURE, 1.0, 273.15),
+        "C" => (Dimension::CURRENT.mul(Dimension::TIME), 1.0, 0.0),
+        "degC" | "°C" => (Dimension::TEMPERATURE, 1.0, 273.15),
         "F" | "degF" | "°F" => (Dimension::TEMPERATURE, 5.0 / 9.0, 273.15 - 32.0 * 5.0 / 9.0),
         // Amount / Volume / Angle
         "mol" => (Dimension::AMOUNT, 1.0, 0.0),
@@ -427,17 +432,7 @@ pub fn parse_unit(spec: &str) -> Result<UnitDef, String> {
         .replace('³', "^3")
         .replace(' ', "");
 
-    let mut dim = Dimension::DIMENSIONLESS;
-    let mut scale = 1.0_f64;
-
-    // Split on '/' -> first part is numerator, subsequent parts are denominators
-    let mut parts = normalized.split('/');
-    let num_part = parts.next().unwrap_or("");
-    apply_unit_factors(num_part, 1, &mut dim, &mut scale)?;
-    for den_part in parts {
-        apply_unit_factors(den_part, -1, &mut dim, &mut scale)?;
-    }
-
+    let (dim, scale) = unit_product(&normalized, 0)?;
     Ok(UnitDef {
         symbol: trimmed.to_string(),
         dimension: dim,
@@ -446,36 +441,82 @@ pub fn parse_unit(spec: &str) -> Result<UnitDef, String> {
     })
 }
 
-fn apply_unit_factors(
-    chunk: &str,
-    sign: i32,
-    dim: &mut Dimension,
-    scale: &mut f64,
-) -> Result<(), String> {
-    if chunk.is_empty() || chunk == "1" {
-        return Ok(());
+// Keep the established a/b*c = a/(b*c) unit notation. Grouped denominators
+// can themselves contain quotients. Bare scales in compounds denote differences.
+fn unit_product(mut s: &str, depth: usize) -> Result<(Dimension, f64), String> {
+    let invalid = || "Geçersiz bileşik birim".to_string();
+    if depth > 24 || s.is_empty() {
+        return Err(invalid());
     }
-    for factor in chunk.split('*') {
-        if factor.is_empty() || factor == "1" {
-            continue;
-        }
-        let (sym, exp) = if let Some((s, e)) = factor.split_once('^') {
-            let p: i32 = e
-                .parse()
-                .ok()
-                .filter(|p: &i32| p.abs() <= 1000)
-                .ok_or_else(|| format!("Geçersiz birim üssü: '{}'", factor))?;
-            (s, p)
+    let (mut dim, mut scale) = (Dimension::DIMENSIONLESS, 1.);
+    let mut sign = 1;
+    loop {
+        let (unit, factor) = if s.starts_with('(') {
+            let mut level = 0;
+            let end = s
+                .char_indices()
+                .find_map(|(i, c)| {
+                    match c {
+                        '(' => level += 1,
+                        ')' => level -= 1,
+                        _ => {}
+                    }
+                    (level == 0).then_some(i)
+                })
+                .ok_or_else(invalid)?;
+            let group = unit_product(&s[1..end], depth + 1)?;
+            s = &s[end + 1..];
+            group
         } else {
-            (factor, 1i32)
+            let end = s.find(['*', '/', '^']).unwrap_or(s.len());
+            let sym = &s[..end];
+            s = &s[end..];
+            if sym == "1" {
+                (Dimension::DIMENSIONLESS, 1.)
+            } else {
+                let u = lookup_atomic_unit(sym)
+                    .ok_or_else(|| format!("Bilinmeyen mühendislik birimi: '{sym}'"))?;
+                (u.dimension, u.to_si)
+            }
         };
-        let u = lookup_atomic_unit(sym)
-            .ok_or_else(|| format!("Bilinmeyen mühendislik birimi: '{}'", sym))?;
-        let total_exp = exp * sign;
-        *dim = dim.mul(u.dimension.pow(total_exp));
-        *scale *= u.to_si.powi(total_exp);
+        let mut power = sign;
+        if let Some(rest) = s.strip_prefix('^') {
+            let end = rest.find(['*', '/']).unwrap_or(rest.len());
+            power *= rest[..end]
+                .parse::<i32>()
+                .ok()
+                .filter(|n| n.unsigned_abs() <= 1000)
+                .ok_or_else(invalid)?;
+            s = &rest[end..];
+        }
+        let add = |a: i32, b: i32| {
+            b.checked_mul(power)
+                .and_then(|v| a.checked_add(v))
+                .ok_or_else(invalid)
+        };
+        dim = Dimension {
+            length: add(dim.length, unit.length)?,
+            mass: add(dim.mass, unit.mass)?,
+            time: add(dim.time, unit.time)?,
+            current: add(dim.current, unit.current)?,
+            temperature: add(dim.temperature, unit.temperature)?,
+            amount: add(dim.amount, unit.amount)?,
+            luminosity: add(dim.luminosity, unit.luminosity)?,
+        };
+        scale *= factor.powi(power);
+        if !scale.is_finite() || scale == 0. {
+            return Err(invalid());
+        }
+        if s.is_empty() {
+            return Ok((dim, scale));
+        }
+        match s.as_bytes()[0] {
+            b'/' => sign = -1,
+            b'*' => {}
+            _ => return Err(invalid()),
+        }
+        s = &s[1..];
     }
-    Ok(())
 }
 
 /// Evaluate a symbolic `Expr` with physical quantities (`HashMap<String, Quantity>`),
@@ -618,6 +659,9 @@ fn eval_quantity_node(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Q
         Expr::Call(name, arg) => {
             let q = eval_quantity(arg, vars)?;
             if name == "sqrt" {
+                if q.si_value < 0.0 || !q.si_value.is_finite() {
+                    return Err("Gerçel karekök için sonlu, negatif olmayan değer gerekir".into());
+                }
                 let d = q.dimension;
                 if d.mass % 2 != 0
                     || d.length % 2 != 0

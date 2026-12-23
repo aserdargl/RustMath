@@ -154,6 +154,10 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 | CLI input | Result |
 | --- | --- |
 | `--to simplify "(a+b)^2-a^2-2ab-b^2"` | `0` |
+| `--to factor "x^4-y^4"` | `(x-y)(x+y)(x²+y²)` |
+| `--to closed "\sum_{n=1}^\infty\frac{\cos n}{n}"` | `-ln(2 sin(1/2))` |
+| `--to eval "\int_0^3\frac{1}{(x-1)^{2/3}}dx"` | `3(1+∛2)` |
+| `--to limit --point inf "sqrt(4x^2+x)-2x"` | `1/4` |
 | `--to factor "ab+ac+db+dc"` | `(a+d)(b+c)` |
 | `--to limit --point inf "sqrt(x^2+3x)-x"` | `3/2` |
 | `--to sets "\{x \mid x^2<4\}"` | `(-2,2)` |
@@ -162,7 +166,13 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 
 The plain-text algebra commands `simplify`, `expand` and `factor` use `parser::parse_algebra`. They read adjacent letters from `a`–`d` and `x`–`z` as factors. Worksheets retain their identifier rules. Use explicit multiplication for portable input.
 
-Limits use one-sided branches and compare powers, exponentials, factorials and iterated logarithms at positive infinity. The real formula `(a^x-1)/x → ln(a)` requires `a>0`. The Taylor series for `x/(e^x-1)` uses the removable extension at zero. The Laplace formulas for `sin(t)/t` and `ln(t)` apply for real `s>0`.
+Limits use one-sided branches, growth comparisons and a work budget. For positive `a,b`, `(a^x-b^x)/x → ln(a)-ln(b)` at zero. The oscillation test uses two sequences for a continuous phase tending to infinity with a nonvanishing amplitude. Unresolved cases can return `karar verilemedi`.
+
+Definite integrals check denominator zeros before endpoint subtraction, including on infinite intervals. Local powers account for numerator zeros. A nonintegrable pole gives `ıraksak` even when a symmetric principal value exists. Integrable singularities can be split for tanh-sinh quadrature. A restriction printed after `+ C` preserves excluded points.
+
+`eval` and `closed` give finite sums of `k^p` from 1 to a symbolic nonnegative integer `n` for `0 ≤ p ≤ 8`. Geometric sums from 0 or 1 include `r=1`. Local series division handles removable quotients such as `sin(x)/x`. For real `s>0` and positive numeric `c`, the Laplace transform of `ln(ct)` is `(ln(c)-γ-ln(s))/s`.
+
+**Input conventions.** `\sin^{-1}(x)`, `\cos^{-1}(x)` and `\tan^{-1}(x)` now mean inverse functions. Write `1/\sin(x)` or `(\sin(x))^{-1}` for a reciprocal in older documents. `\sin^2(x)` remains a square. `C` means coulomb. Use `degC` or `°C` for Celsius. Bare temperature scales in compound units and powers denote differences. Convert a temperature reading to K before multiplying or raising it to a power. Grouped units such as `W/(m*K)` are supported.
 
 `solvers::solve_ode_rk45_with_directed_events` filters rising and falling crossings in integration order. It uses quartic dense output and locates at most one bracketed crossing per accepted step. Multiple crossings inside a step can be missed.
 
