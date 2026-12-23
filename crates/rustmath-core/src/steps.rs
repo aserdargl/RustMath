@@ -856,6 +856,102 @@ fn join_opposite_families(latex: &str, var: &str) -> Option<String> {
         .then(|| format!("{head}\\pm {b},\\quad {tail}"))
 }
 
+/// Clear a radical, absolute value or pair of logarithms only together
+/// with the real-domain restrictions. Require all factors to be accounted for.
+fn restricted_roots(
+    lhs: &Expr,
+    rhs: &Expr,
+    x: &str,
+    steps: &mut Vec<SolutionStep>,
+) -> Option<String> {
+    use crate::poly::UniPoly;
+    use Expr::*;
+    let sq = |a: &Expr| Pow(Box::new(a.clone()), Box::new(Num(2.)));
+    let (a, b, guards, rule) = match (lhs, rhs) {
+        (Abs(u), v) => (
+            sq(u),
+            sq(v),
+            vec![(v, false)],
+            "Mutlak değer için sağ taraf negatif olamaz.",
+        ),
+        (Call(f, u), v) if f == "sqrt" => (
+            *u.clone(),
+            sq(v),
+            vec![(v, false)],
+            "Karekök negatif olamaz. Sağ tarafın işaretini koruyarak kare al.",
+        ),
+        (Add(l, r), Call(f, w)) if f == "ln" => {
+            let (Call(g, u), Call(h, v)) = (&**l, &**r) else {
+                return None;
+            };
+            if g != "ln" || h != "ln" {
+                return None;
+            }
+            (
+                Mul(u.clone(), v.clone()),
+                *w.clone(),
+                vec![(&**u, true), (&**v, true), (&**w, true)],
+                "Logaritma içleri pozitifken toplamı çarpımın logaritmasına dönüştür.",
+            )
+        }
+        _ => return None,
+    };
+    let polynomial = UniPoly::from_expr(&Sub(Box::new(a), Box::new(b)), x)?;
+    if !(1..=2).contains(&polynomial.degree()) {
+        return None;
+    }
+    let guards = guards
+        .iter()
+        .map(|(g, strict)| Some((UniPoly::from_expr(g, x)?, strict)))
+        .collect::<Option<Vec<_>>>()?;
+    let roots = polynomial.rational_roots();
+    let mut rest = polynomial.clone();
+    let mut valid = Vec::new();
+    for r in roots {
+        let factor = UniPoly::from_coeffs(vec![-r, crate::Rational::from_int(1)]);
+        while rest.degree() > 0 {
+            let (q, rem) = rest.div_rem(&factor)?;
+            if !rem.is_zero() {
+                break;
+            }
+            rest = q;
+        }
+        let mut allowed = true;
+        for (g, strict) in &guards {
+            let value = g.eval_rational(r)?;
+            allowed &= if **strict {
+                value.num > 0
+            } else {
+                value.num >= 0
+            };
+        }
+        if allowed {
+            valid.push(format!("{x} = {}", r.to_latex()));
+        }
+    }
+    if rest.degree() > 0 {
+        return None;
+    }
+    push_step(
+        steps,
+        "Tanım kümesi",
+        rule,
+        format!("{} = 0", expr_to_latex(&polynomial.to_expr(x))),
+    );
+    let answer = if valid.is_empty() {
+        r"\emptyset".into()
+    } else {
+        valid.join(r",\quad ")
+    };
+    push_step(
+        steps,
+        "Kök kontrolü",
+        "Başlangıç denkleminin işaret koşullarını sağlamayan kökleri ele.",
+        answer.clone(),
+    );
+    Some(answer)
+}
+
 /// The solution before opposite families are joined.
 pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolution, String> {
     let mut steps = Vec::new();
@@ -871,6 +967,15 @@ pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolu
         format!("{} = {}", expr_to_latex(&lhs), expr_to_latex(&rhs)),
     );
 
+    if let Some(result_latex) = restricted_roots(&lhs, &rhs, var, &mut steps)
+        .or_else(|| restricted_roots(&rhs, &lhs, var, &mut steps))
+    {
+        return Ok(StepSolution {
+            title: format!("Adım Adım Denklem Çözümü ({var})"),
+            steps,
+            result_latex,
+        });
+    }
     let standard = simplify(&Expr::Sub(Box::new(lhs.clone()), Box::new(rhs.clone())));
     push_step(
         &mut steps,

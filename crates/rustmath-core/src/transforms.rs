@@ -1296,6 +1296,28 @@ fn laplace_expr(expr: &Expr, t: &str, s: &str, depth: usize) -> Result<Expr, Str
         return Ok(Expr::Num(0.0));
     }
 
+    // For real s>0 integrate the sine transform from s to infinity.
+    if let Expr::Div(a, b) = &e
+        && matches!(&**b,Expr::Var(v) if v==t)
+        && let Expr::Call(f, u) = &**a
+        && f == "sin"
+        && let Some((frequency, Expr::Num(0.))) = extract_linear(u, t)
+    {
+        return Ok(Expr::Call(
+            "arctan".into(),
+            Box::new(div_e(frequency, Expr::Var(s.into()))),
+        ));
+    }
+    // Differentiate Gamma(alpha+1)/s^(alpha+1) at alpha=0.
+    if let Expr::Call(f, u) = &e
+        && f == "ln"
+        && matches!(&**u,Expr::Var(v) if v==t)
+    {
+        let z = Expr::Var(s.into());
+        let log = Expr::Call("ln".into(), Box::new(z.clone()));
+        return Ok(neg_e(div_e(add_e(log, Expr::Var("γ".into())), z)));
+    }
+
     // Linearity: Add / Sub / Neg / scalar Div
     match &e {
         Expr::Neg(a) => return Ok(simplify(&neg_e(laplace_expr(a, t, s, depth + 1)?))),
