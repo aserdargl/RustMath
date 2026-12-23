@@ -241,11 +241,14 @@ rustmath-cli --to de --bounds x=-5,5 --starts 48 "(x^2-4)^2"
 rustmath-cli --to decimal --certified --digits 2 --rounding half-even "1.005+sin(1)/10^70"
 rustmath-cli --to lean4-limit --wrt speed --point 2 "speed^2+1"
 rustmath-cli --to lean4-definite --wrt x --point 0,2 "x^2"
+rustmath-cli --to lean4-dsolve --ic "y(0)=1" "y' = y^2"
 ```
 
 - `--math-font` SVG, PNG ve PDF için desteklenen aile adını veya OpenType MATH dosyasını alır. Rust tarafında `OpenTypeMathFont::from_family` veya `from_file` ve belge başına `SvgRenderCache::set_math_font` kullanın. Python editöründe `set_math_font(path)` ve `select_math_family(name)` bulunur. Qt mevcut Cambria tercihini korur.
 - BFGS ve L-BFGS ilk noktayı korur. Ek noktalar için tüm değişkenlere sonlu sınırlar verin. `--scale` değişkenleri sınır genişliğine veya başlangıç büyüklüğüne, kısıtları başlangıç gradyanına göre ölçekler. Python için `minimize_json(..., starts=[[1.0], [2.0]], scale=True, workers=2)` ek başlangıç noktaları alır. Kalıntı ve çarpanlar özgün birimlerde, durma ölçütleri ölçekli birimlerdedir. `report.trials` her denemeyi, `converged_range` yakınsayan amaç değerlerinin aralığını verir. `de` yalnızca kutu sınırlarıyla çalışır. Popülasyon en az 4, varsayılan 48, nesil sayısı 150, tohum 42. Bu yöntemler küresel optimum garantisi vermez.
 - Standart hesaplama varsayılandır. Rust ve WASM için `evaluate_decimal_certified`, Python için `evaluate_decimal(..., certified=True)` kullanılabilir. Tam sonuçlar dışında kapalı aralıklar dışa yuvarlanır. Üstel, logaritmik ve trigonometrik işlevlerde seri kalanları sınırlandırılır. İki uç aynı değere yuvarlanmazsa en fazla 256 ek basamak denenir. Desteklenmeyen ifadeler, çözülemeyen eşitlikler ve kaynak sınırları hata döndürür.
+- `lean4-dsolve` skaler bir diferansiyel denklemi çözer; açık çözümün, türevlerinin ve her `--ic` değerinin problemi sağladığını ispatlar. Tanım koşulları `hypotheses` alanında döner. İspat, çözümün tekliğini veya çözüm ailesinin eksiksizliğini kapsamaz. Örtük çözümler, lineer sistemler ve Airy, Bessel gibi özel fonksiyonlar 2 çıkış koduyla reddedilir.
+- `e^x` ve `--conditional` ile `tan` çevrilir. `1+x^2` gibi açıkça pozitif paydalar koşul gerektirmez.
 - Lean ayrıca sinh, cosh ve son dalı koşulsuz olan basit parçalı karşılaştırmaları çevirebilir. Limitler süreklilikle, belirli integraller ilkel fonksiyonla ispatlanır. Bu iki komut tek değişken ve tam sayı noktaları kullanır. Her zaman `result.verified` alanına bakın. [Mathlib iş akışı](.github/workflows/mathlib.yml) elle veya ilgili PR değişikliklerinde çalışır.
 
 ## Lisans
