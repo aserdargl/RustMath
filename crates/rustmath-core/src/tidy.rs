@@ -116,7 +116,10 @@ fn product(e: &Expr) -> Expr {
     let mut merged: Vec<(Expr, Expr)> = Vec::new();
     let mut divided: Vec<Expr> = Vec::new();
     for (b, k) in fs {
-        if as_num(&k).is_some_and(|v| v < 0.0) || as_num(&k).is_some_and(|v| v.fract() != 0.0) {
+        if as_num(&k).is_some_and(|v| v.fract() != 0.) && !vars_of(&b).is_empty() {
+            return e.clone();
+        }
+        if as_num(&k).is_some_and(|v| v < 0.0) {
             divided.push(b.clone());
         }
         if let Some(slot) = merged.iter_mut().find(|(mb, _)| *mb == b) {
@@ -127,7 +130,9 @@ fn product(e: &Expr) -> Expr {
     }
     // Keep the domain: a variable base that was divided by (or under a root) must not cancel
     // away completely (`x/x` stays, `x·x²/x⁴ = 1/x` is fine).
-    if merged.iter().any(|(b, k)| as_num(k) == Some(0.0) && divided.contains(b) && !vars_of(b).is_empty()) {
+    if merged.iter().any(|(b, k)| {
+        as_num(k).is_none_or(|n| n >= 0.) && divided.contains(b) && !vars_of(b).is_empty()
+    }) {
         return e.clone();
     }
     // tan: sin u / cos u
@@ -156,7 +161,7 @@ fn product(e: &Expr) -> Expr {
     }
     merged.retain(|(_, k)| as_num(k) != Some(0.0));
     if coef == 0.0 {
-        return num(0.0);
+        return simplify(e);
     }
     let (top, bottom): (Vec<_>, Vec<_>) = merged.into_iter().partition(|(_, k)| as_num(k).is_none_or(|v| v > 0.0));
     let join = |items: Vec<Expr>| -> Option<Expr> { items.into_iter().reduce(|a, b| Expr::Mul(Box::new(a), Box::new(b))) };

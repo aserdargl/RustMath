@@ -669,12 +669,20 @@ pub fn expand(expr: &Expr) -> Expr {
         Expr::Sub(a, b) => {
             let ea = expand(a);
             let eb = expand(b);
+            if ea == eb {
+                return crate::cas::simplify(&Expr::Sub(Box::new(ea), Box::new(eb)));
+            }
             let diff = Expr::Sub(Box::new(ea), Box::new(eb));
             MultiPoly::from_expr(&diff).map(|p| p.to_expr()).unwrap_or(diff)
         }
         Expr::Mul(a, b) => {
             let ea = expand(a);
             let eb = expand(b);
+            if matches!(&ea, Expr::Call(f, _) if f == "sqrt")
+                && matches!(&eb, Expr::Call(f, _) if f == "sqrt")
+            {
+                return crate::cas::simplify(&Expr::Mul(Box::new(ea), Box::new(eb)));
+            }
             distribute_mul(&ea, &eb)
         }
         Expr::Div(a, b) => Expr::Div(Box::new(expand(a)), Box::new(expand(b))),

@@ -67,7 +67,22 @@ fn parse_datenburg_formula_depth(input: &str, depth: usize) -> MathList {
     if depth >= MAX_PARSE_DEPTH {
         return MathList::new();
     }
+    parse_plain_products(input, depth, false)
+}
+
+/// Textbook algebra input. Split juxtaposed coefficient letters before attaching
+/// powers, without reinterpreting identifiers in worksheets or stored expressions.
+pub fn parse_algebra(input: &str) -> MathList {
+    if input.contains('\\') || input.contains("^{") || input.contains("_{") {
+        parse_auto(input)
+    } else {
+        parse_plain_products(input.trim(), 0, true)
+    }
+}
+
+fn parse_plain_products(input: &str, depth: usize, textbook: bool) -> MathList {
     let mut parser = FormulaParser::new_with_depth(input, depth);
+    parser.textbook_products = textbook;
     let mut out = parser.parse_equation();
     // Never silently drop unconsumed trailing characters
     parser.skip_ws();
@@ -989,6 +1004,7 @@ struct FormulaParser<'a> {
     depth: usize,
     in_abs: bool,
     errors: Vec<String>,
+    textbook_products: bool,
 }
 
 impl<'a> FormulaParser<'a> {
@@ -1003,6 +1019,7 @@ impl<'a> FormulaParser<'a> {
             depth,
             in_abs: false,
             errors: Vec::new(),
+            textbook_products: false,
         }
     }
 
@@ -1441,17 +1458,40 @@ impl<'a> FormulaParser<'a> {
                 .unwrap_or(rest.len());
             let run = &rest[..run_len];
             if run.len() >= 2
-                && run
+                && (run
                     .bytes()
                     .all(|b| matches!(b, b'x' | b'y' | b'z' | b't' | b'u' | b'v'))
+                    || (self.textbook_products
+                        && run.bytes().all(|b| matches!(b,b'a'..=b'd'|b'x'..=b'z'))))
             {
                 let first = self.bump().unwrap();
                 return MathList::single(Node::char_symbol(first));
             }
             let ident = self.read_ident();
+            let end = self.pos;
             self.skip_ws();
             if self.peek() == Some('(') {
                 return self.parse_function_call(&ident);
+            }
+            // A space after a built-in unary function binds the next power.
+            // Thus sin t/t is (sin t)/t and ln ln x is ln(ln(x)).
+            if self.pos > end
+                && matches!(
+                    ident.as_str(),
+                    "sin" | "cos" | "tan" | "ln" | "exp" | "sqrt" | "cbrt"
+                )
+                && self.peek().is_some_and(char::is_alphanumeric)
+            {
+                self.depth += 1;
+                let body = self.parse_power();
+                self.depth -= 1;
+                return MathList::from_nodes(vec![
+                    Node::function(&ident),
+                    Node::Delimiter {
+                        kind: DelimiterKind::Paren,
+                        body,
+                    },
+                ]);
             }
             return ident_to_mathlist(&ident);
         }

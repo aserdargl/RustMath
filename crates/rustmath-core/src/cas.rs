@@ -2763,6 +2763,18 @@ pub fn simplify_algebraic(expr: &Expr) -> Expr {
             let sa = simplify_algebraic(a);
             let sb = simplify_algebraic(b);
             match (sa, sb) {
+                (Expr::Call(f, ref a), Expr::Call(g, ref b))
+                    if f == "sqrt"
+                        && g == "sqrt"
+                        && let (Expr::Num(x), Expr::Num(y)) = (&**a, &**b)
+                        && *x >= 0.
+                        && *y >= 0.
+                        && x.fract() == 0.
+                        && y.fract() == 0.
+                        && x * y < 1e12 =>
+                {
+                    simplify_algebraic(&Expr::Call(f, Box::new(Expr::Num(x * y))))
+                }
                 (Expr::Num(x), Expr::Num(y)) => Expr::Num(x * y),
                 (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => Expr::Num(0.0),
                 (Expr::Num(1.0), r) => r,

@@ -379,7 +379,11 @@ fn real_main() {
         }
         return;
     }
-    let ast = parse_auto(&input);
+    let ast = if matches!(target.as_str(), "expand" | "simplify" | "factor") {
+        rustmath_core::parser::parse_algebra(&input)
+    } else {
+        parse_auto(&input)
+    };
 
     match target.as_str() {
         "omml" => {
