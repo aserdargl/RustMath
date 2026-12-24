@@ -428,6 +428,15 @@ impl Complex {
     }
 
     pub fn format_cartesian(self) -> String {
+        self.format_with_digits(None)
+    }
+
+    /// `format_cartesian` with a number of significant digits; `None` is the automatic format.
+    pub fn format_with_digits(self, digits: Option<u32>) -> String {
+        let fmt_f = |v: f64| match digits {
+            Some(_) => crate::evaluation_scope::format_digits(v, digits),
+            None => fmt_f(v),
+        };
         let c = self.cleaned();
         if c.im == 0.0 {
             return fmt_f(c.re);

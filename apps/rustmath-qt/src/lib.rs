@@ -298,7 +298,14 @@ impl CalcSheet {
     }
 
     fn scope_before(&self, row: usize) -> rustmath_core::evaluation_scope::Scope {
+        self.scope_with_digits(row, 0)
+    }
+
+    /// `scope_before` that also shows its results with `digits` significant digits.
+    fn scope_with_digits(&self, row: usize, digits: u32) -> rustmath_core::evaluation_scope::Scope {
+        RESULT_DIGITS.set(digits);
         let mut scope = rustmath_core::evaluation_scope::Scope::default();
+        scope.digits = (digits > 0).then_some(digits);
         for (name, value) in self.numeric_vars() {
             scope.bind_numeric(name, value);
         }
@@ -337,6 +344,7 @@ pub struct RustMathEngine {
     font_revision: u64,
     lean_rx: Option<std::sync::mpsc::Receiver<(usize, usize, String, Lean4VerifyResult)>>,
     lean_running: Option<(usize, usize)>,
+    result_digits: u32,
 }
 
 impl RustMathEngine {
@@ -367,6 +375,7 @@ impl RustMathEngine {
             font_revision: 0,
             lean_rx: None,
             lean_running: None,
+            result_digits: 0,
         }
     }
 
@@ -448,6 +457,7 @@ pub unsafe extern "C" fn rm_create_formula_engine(source: *const c_char) -> *mut
         font_revision: 0,
         lean_rx: None,
         lean_running: None,
+        result_digits: 0,
     }))
 }
 
@@ -500,7 +510,25 @@ fn from_c_str<'a>(p: *const c_char) -> &'a str {
     unsafe { CStr::from_ptr(p).to_str().unwrap_or("") }
 }
 
+thread_local! {
+    // Significant digits of the engine whose answer is being written; 0 is automatic.
+    static RESULT_DIGITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Significant digits of displayed results, 0 for the automatic format. Stored values keep
+/// their full precision.
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_set_result_digits(e: *mut RustMathEngine, digits: i32) {
+    unsafe { &mut *e }.result_digits = digits.clamp(0, 50) as u32;
+}
+
 fn format_result(v: f64) -> String {
+    let digits = RESULT_DIGITS.get();
+    if digits > 0 {
+        return rustmath_core::evaluation_scope::format_digits(v, Some(digits));
+    }
     if !v.is_finite() {
         return format!("{}", v);
     }
@@ -1366,7 +1394,7 @@ pub unsafe extern "C" fn rm_row_eval_badge(
         return to_c_str(short);
     }
 
-    let mut scope = eng.sheet().scope_before(row as usize);
+    let mut scope = eng.sheet().scope_with_digits(row as usize, eng.result_digits);
     let (text, status, _) = badge_for(cell, row as usize, &mut scope);
     if !out_is_symbolic.is_null() { unsafe { *out_is_symbolic = status }; }
     to_c_str(text)
@@ -1406,8 +1434,9 @@ fn badge_for(cell: &MathCell, index: usize, scope: &mut rustmath_core::evaluatio
 /// The engine must be live and immutably borrowed for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_char {
-    let sheet = unsafe { &*e }.sheet();
-    let mut scope = sheet.scope_before(0);
+    let engine = unsafe { &*e };
+    let sheet = engine.sheet();
+    let mut scope = sheet.scope_with_digits(0, engine.result_digits);
     let mut rows = Vec::with_capacity(sheet.cells.len());
     for (i,cell) in sheet.cells.iter().enumerate() {
         if cell.kind == CellKind::Note {
@@ -1417,7 +1446,7 @@ pub unsafe extern "C" fn rm_sheet_badges(e: *const RustMathEngine) -> *mut c_cha
         let (value, status, math) = badge_for(cell,i,&mut scope);
         rows.push(serde_json::json!({
             "value":value, "status":status, "math":math,
-            "approximate":scope.approximate.map(rustmath_core::evaluation_scope::format_f64)
+            "approximate":scope.approximate_text()
         }));
     }
     to_c_str(serde_json::Value::Array(rows).to_string())
@@ -1742,7 +1771,7 @@ pub unsafe extern "C" fn rm_cas_math_with_options(
         _ => {}
     }
 
-    let scope = eng.sheet().scope_before(idx);
+    let scope = eng.sheet().scope_with_digits(idx, eng.result_digits);
     let num_vars = scope.numeric.clone();
 
     if matches!(op_id, 18 | 21 | 22 | 23 | 24) {
@@ -2942,4 +2971,23 @@ fn plots_expand_functions_inside_expressions() {
         ("b".to_string(), Expr::Num(2.0)),
     ]);
     assert_eq!(apply_sym_map(&Expr::Var("a".into()), &swap), Expr::Num(2.0));
+}
+
+#[cfg(test)]
+#[test]
+fn result_digits_change_the_display_only() {
+    let mut engine = RustMathEngine::new();
+    engine.sheets[0].cells = ["a=\\sqrt{2}", "a^2", "\\frac{1}{3}"].map(MathCell::equation).into();
+    engine.sheets[0].variables.clear();
+    let mut badges = |digits| {
+        unsafe { rm_set_result_digits(&mut engine, digits) };
+        let raw = unsafe { rm_sheet_badges(&engine) };
+        let rows: serde_json::Value = serde_json::from_str(from_c_str(raw)).unwrap();
+        unsafe { rm_free_str(raw) };
+        [rows[0]["value"].clone(), rows[1]["value"].clone(), rows[2]["approximate"].clone()]
+            .map(|value| value.as_str().unwrap().to_owned())
+    };
+    assert_eq!(badges(3), ["a = 1.41", "= 2", "0.333"]);
+    assert_eq!(badges(20), ["a = 1.4142135623730950488", "= 2", "0.33333333333333333333"]);
+    assert_eq!(badges(0), ["a = 1.4142135624", "= 2", "0.3333333333"]);
 }

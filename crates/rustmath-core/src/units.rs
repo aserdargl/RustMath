@@ -266,6 +266,15 @@ impl Quantity {
 
     /// Format nicely in canonical SI (or requested display unit if set).
     pub fn format_pretty(&self) -> String {
+        self.format_with_digits(None)
+    }
+
+    /// `format_pretty` with a number of significant digits; `None` is the automatic format.
+    pub fn format_with_digits(&self, digits: Option<u32>) -> String {
+        let fmt_qty = |v: f64| match digits {
+            Some(_) => crate::evaluation_scope::format_digits(v, digits),
+            None => fmt_qty(v),
+        };
         if let Some(ref u) = self.display_unit
             && let Ok(v) = self.convert_to(u) {
                 return format!("{} {}", fmt_qty(v), u);

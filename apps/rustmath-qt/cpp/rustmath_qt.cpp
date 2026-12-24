@@ -882,6 +882,7 @@ public:
 
         if (!parent && !settings_) claimSessionFile();
         restoreSession();
+        rm_set_result_digits(engine_, resultDigits());
         applyStyleSheet();
         buildUi();
         QByteArray capCat = qgetenv("RUSTMATH_CAPTURE_CAT");
@@ -983,6 +984,7 @@ public:
 private:
     RustMathEngine* engine_;
     QSettings* settings_;
+    QSettings* ownSettings_ = nullptr;
     bool equationsOnly_ = false;
     bool workbookOwned_ = false;
     // The standalone window has no host to keep its work, so it owns a session file.
@@ -991,6 +993,16 @@ private:
     QByteArray savedSession_;
 
     /// Take the first session file no other Studio window is using.
+    /// The host's settings, or Studio's own store when it runs alone.
+    QSettings* preferences() {
+        if (settings_) return settings_;
+        if (!ownSettings_) ownSettings_ = new QSettings("RustMath", "Studio", this);
+        return ownSettings_;
+    }
+    int resultDigits() {
+        return std::clamp(preferences()->value("rustMath/resultDigits", 0).toInt(), 0, 50);
+    }
+
     void claimSessionFile() {
         if (qEnvironmentVariableIsSet("RUSTMATH_CAPTURE_PNG")) return;
         QString base = qEnvironmentVariable("RUSTMATH_SESSION_FILE");
@@ -2055,6 +2067,26 @@ private:
             pGrid->addWidget(new QLabel("Punto"),3,0);
             pGrid->addWidget(points,3,1);
         }
+        auto* digitsLbl = new QLabel("Basamak");
+        digitsLbl->setStyleSheet("color: #526378;");
+        auto* digitsCombo = new DatenburgCombo();
+        digitsCombo->setFixedSize(DROPDOWN_W, CTRL_H);
+        digitsCombo->addItem("Otomatik", 0);
+        for (int digits : {3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50})
+            digitsCombo->addItem(QString::number(digits), digits);
+        digitsCombo->setAccessibleName("Sonuç hassasiyeti");
+        digitsCombo->setToolTip("Sonuçlarda gösterilen anlamlı basamak sayısı.\n"
+                                "Yalnız gösterimi değiştirir; hesaplar tam değerle sürer.\n"
+                                "15'ten fazlası yalnız kanıtlanabilen sonuçlarda gösterilir.");
+        digitsCombo->setCurrentIndex(std::max(0, digitsCombo->findData(resultDigits())));
+        connect(digitsCombo, &QComboBox::currentIndexChanged, this, [this, digitsCombo](int index) {
+            const int digits = digitsCombo->itemData(index).toInt();
+            preferences()->setValue("rustMath/resultDigits", digits);
+            rm_set_result_digits(engine_, digits);
+            refreshPaperContent();
+        });
+        pGrid->addWidget(digitsLbl, 5, 0);
+        pGrid->addWidget(digitsCombo, 5, 1);
         pGrid->setColumnStretch(2, 1);
         lay->addWidget(makeCollapsibleSection("Paper", true, paperSecBody));
 
