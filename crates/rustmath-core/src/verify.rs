@@ -85,16 +85,26 @@ pub fn laplace(f: &Expr, image: &Expr, t: &str, s: &str) -> Result<Certainty, St
         let kernel = call("exp", neg(mul(n(at), v(t))));
         let mut env = params.clone();
         env.insert(s.into(), at);
-        let mut body = mul(f.clone(), kernel);
+        // Combine exponentials before sampling the infinite tail to avoid ∞ × 0.
+        let mut body = match f {
+            Expr::Call(name, arg) if name == "exp" => {
+                call("exp", simplify(&sub((**arg).clone(), mul(n(at), v(t)))))
+            }
+            _ => mul(f.clone(), kernel),
+        };
         for (k, value) in &params {
             body = substitute(&body, k, &n(*value));
         }
         let (Ok((area, error, _)), Ok(value)) =
-            (crate::calculus::definite_integrate_with_error(&body, t, 0.0, 12.0, &HashMap::new()), eval(image, &env))
+            (crate::calculus::definite_integrate_with_error(&body, t, 0.0, f64::INFINITY, &HashMap::new()), eval(image, &env))
         else {
             continue;
         };
-        if (area - value).abs() > 1e-6 * (1.0 + value.abs()) + 10.0 * error {
+        let tolerance = 1e-6 * (1.0 + value.abs());
+        if !area.is_finite() || !value.is_finite() || !error.is_finite() || error > tolerance {
+            continue;
+        }
+        if (area - value).abs() > tolerance + 10.0 * error {
             return Err(format!("Sağlama tutmadı ({s}={at}): {area} ≠ {value}"));
         }
         agreed += 1;
@@ -114,7 +124,7 @@ pub fn limit(f: &Expr, var: &str, point: LimitPoint, result: &LimitResult) -> Re
         LimitResult::NegInfinity => f64::NEG_INFINITY,
         LimitResult::Undefined(_) => return Ok(Certainty::Unchecked),
     };
-    let samples = |h: f64| -> Vec<f64> {
+    let samples = |h: f64| -> Option<Vec<f64>> {
         let at = match point {
             LimitPoint::Finite(a) => vec![a - h, a + h],
             LimitPoint::Left(a) => vec![a - h],
@@ -123,12 +133,17 @@ pub fn limit(f: &Expr, var: &str, point: LimitPoint, result: &LimitResult) -> Re
             LimitPoint::NegInfinity => vec![-1.0 / h],
         };
         at.into_iter()
-            .filter_map(|x| crate::precision::sample(f, var, &crate::BigRational::from_f64_exact(x)?).filter(|y| y.is_finite()))
+            .map(|x| {
+                if matches!(point, LimitPoint::Finite(a) | LimitPoint::Left(a) | LimitPoint::Right(a) if x == a) {
+                    return None;
+                }
+                crate::precision::sample(f, var, &crate::BigRational::from_f64_exact(x)?).filter(|y| y.is_finite())
+            })
             .collect()
     };
     let distance = |h: f64| -> Option<f64> {
-        let values = samples(h);
-        if values.is_empty() {
+        let values = samples(h)?;
+        if expected.is_nan() {
             return None;
         }
         Some(values.iter().map(|y| if expected.is_finite() { (y - expected).abs() } else { 1.0 / (y * expected.signum()).max(1e-300) }).fold(0.0, f64::max))
@@ -136,8 +151,14 @@ pub fn limit(f: &Expr, var: &str, point: LimitPoint, result: &LimitResult) -> Re
     let (Some(far), Some(near), Some(close)) = (distance(1e-2), distance(1e-4), distance(1e-6)) else {
         return Ok(Certainty::Unchecked);
     };
-    // Slow convergence (1/ln x) shrinks without reaching a small value.
-    Ok(if close <= 1e-3 * (1.0 + if expected.is_finite() { expected.abs() } else { 0.0 }) || (close < near && near < far) {
+    // A falling error alone may converge to a nonzero offset. Require
+    // numerical agreement and progress, or agreement to roundoff already.
+    let scale = if expected.is_finite() { 1.0 + expected.abs() } else { 1.0 };
+    // Require material improvement: even a bounded function such as
+    // 1e9 - x² can grow monotonically as x approaches zero.
+    let converging = close <= 0.5 * near && near <= 0.5 * far;
+    let roundoff = expected.is_finite() && close <= 32.0 * f64::EPSILON * scale && near <= 32.0 * f64::EPSILON * scale;
+    Ok(if roundoff || (converging && close <= 1e-5 * scale) {
         Certainty::Checked
     } else {
         Certainty::Unchecked
