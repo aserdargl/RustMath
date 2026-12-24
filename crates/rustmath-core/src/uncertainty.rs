@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use crate::build::free_vars;
 use crate::cas::{Expr, differentiate, eval};
-use crate::units::{Quantity, eval_quantity, parse_unit};
+use crate::units::{Quantity, eval_quantity, parse_unit, to_si};
 
 /// `value ± deviation` in SI units.
 #[derive(Debug, Clone)]
@@ -13,7 +13,7 @@ pub struct Measured {
 }
 
 impl Measured {
-    /// `5.0±0.1 mm`, `100±2% N`, `20 mm`.
+    /// `5.0±0.1 [mm]`, `100±2% [N]`, `20 [mm]`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.replace("\\pm", "±").replace("+-", "±").replace("+/-", "±").replace(',', ".");
         let split = |s: &str| -> (String, String) {
@@ -27,9 +27,17 @@ impl Measured {
                 .map_or(s.len(), |(i, _)| i);
             (s[..end].to_string(), s[end..].trim().to_string())
         };
+        let boxed = |s: &str| -> Result<String, String> {
+            match s.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                Some(unit) => Ok(unit.trim().to_string()),
+                None if s.is_empty() => Ok(String::new()),
+                None => Err(format!("Birimi kutuya yazın: 5 [{s}]")),
+            }
+        };
         let read = |s: &str| s.parse::<f64>().map_err(|_| format!("'{s}' sayı değil"));
         let (first, second) = text.split_once('±').map_or((text.as_str(), None), |(a, b)| (a, Some(b)));
-        let (number, mut unit) = split(first);
+        let (number, unit) = split(first);
+        let mut unit = boxed(&unit)?;
         let value = read(&number)?;
         let mut deviation = 0.0;
         if let Some(second) = second {
@@ -39,6 +47,7 @@ impl Measured {
                 deviation *= value.abs() / 100.0;
                 rest = after.trim().to_string();
             }
+            let rest = boxed(&rest)?;
             if unit.is_empty() {
                 unit = rest;
             } else if !rest.is_empty() && rest != unit {
@@ -73,7 +82,7 @@ pub fn propagate(f: &Expr, inputs: &HashMap<String, Measured>, correlations: &[(
     let quantities: HashMap<String, Quantity> = inputs.iter().map(|(k, m)| (k.clone(), m.value.clone())).collect();
     let value = eval_quantity(f, &quantities)?;
     let point: HashMap<String, f64> = quantities.iter().map(|(k, q)| (k.clone(), q.si_value)).collect();
-    // Unit symbols written inside the formula would be read as variables here.
+    let f = &to_si(f)?;
     if let Some(name) = free_vars(f).into_iter().find(|k| !point.contains_key(k)) {
         return Err(format!("'{name}' için değer verilmedi"));
     }

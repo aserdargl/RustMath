@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::ast::{MathList, MatrixKind, Node};
 use crate::complex::{Complex, eval_complex};
 use crate::linalg::Matrix;
-use crate::units::{Quantity, eval_quantity, parse_unit};
+use crate::units::{Quantity, eval_quantity, format_quantity, has_units, quantity_nodes};
 use crate::{
     Expr, Rational, coalesce_known_aliases, differentiate, eval, eval_exact_rational,
     expr_to_mathlist, mathlist_to_expr, parse_auto, simplify, substitute, substitute_many, symbolic_integrate,
@@ -166,7 +166,7 @@ pub fn answer_warning(scope: &Scope, source: &str, editor: impl FnOnce() -> Opti
     }
 }
 
-fn display_symbols(text: &str) -> MathList {
+pub(crate) fn display_symbols(text: &str) -> MathList {
     MathList::from_nodes(text.chars().map(Node::char_symbol).collect())
 }
 
@@ -351,33 +351,6 @@ pub fn split_function_assignment(input: &str) -> Option<(&str, Vec<String>, &str
     Some((name, params, rhs))
 }
 
-fn split_unit_conversion(rhs: &str) -> Option<(&str, &str)> {
-    let mut depth = 0i32;
-    for (i, ch) in rhs.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ if depth == 0 => {
-                for tok in ["->", r"\rightarrow", r"\to"] {
-                    if rhs[i..].starts_with(tok) {
-                        let after = &rhs[i + tok.len()..];
-                        if tok.starts_with('\\') && after.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                            continue;
-                        }
-                        let left = rhs[..i].trim();
-                        let unit = after.trim();
-                        if !left.is_empty() && !unit.is_empty() && parse_unit(unit).is_ok() {
-                            return Some((left, unit));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 fn expand_user_functions(
     expr: &Expr,
     funcs: &HashMap<String, (Vec<String>, Expr)>,
@@ -402,38 +375,6 @@ fn expand_user_functions(
         }
         _ => expanded,
     }
-}
-
-/// `12 m/s` or `5 kg*m` stays a unit after `m = 15 kg`. Only the usual names of mass and
-/// distance, `m` and `s`, give way, and only next to a unit that no variable explains:
-/// `3*m*g` and `2*m` still refer to the variable.
-fn names_literal_unit(expr: &Expr, bound: impl Fn(&str) -> bool) -> bool {
-    fn walk(expr: &Expr, below: bool, out: &mut Vec<(String, bool)>, number: &mut bool) -> bool {
-        match expr {
-            Expr::Num(_) if !below && !*number => {
-                *number = true;
-                true
-            }
-            Expr::Var(name) => {
-                out.push((name.clone(), below));
-                true
-            }
-            Expr::Pow(base, power) => {
-                matches!((base.as_ref(), power.as_ref()), (Expr::Var(_), Expr::Num(_)))
-                    && walk(base, below, out, number)
-            }
-            Expr::Mul(a, b) => walk(a, below, out, number) && walk(b, below, out, number),
-            Expr::Div(a, b) => walk(a, below, out, number) && walk(b, !below, out, number),
-            _ => false,
-        }
-    }
-    let (mut names, mut number) = (Vec::new(), false);
-    walk(expr, false, &mut names, &mut number)
-        && number
-        && names.iter().all(|(name, _)| parse_unit(name).is_ok())
-        && names.iter().any(|(name, _)| bound(name))
-        && names.iter().filter(|(name, _)| bound(name)).all(|(name, _)| name == "m" || name == "s")
-        && names.iter().any(|(name, below)| !bound(name) && (*below || name.chars().count() > 1))
 }
 
 fn isolate_bound_index(
@@ -1126,8 +1067,10 @@ impl Scope {
             return (source_to_latex(source), String::new(), String::new(), error, true);
         }
         let rhs_full = assignment.map_or(source, |(_, rhs)| rhs);
-        let unit_conv = split_unit_conversion(rhs_full);
-        let rhs = unit_conv.map_or(rhs_full, |(expr_part, _)| expr_part);
+        let (rhs, unit_conv) = match crate::units::split_conversion(rhs_full) {
+            Some((rhs, target)) => (rhs, Some(target)),
+            None => (rhs_full, None),
+        };
         let mut latex = source_to_latex(rhs);
         let aliases: Vec<String> = self
             .numeric
@@ -1147,13 +1090,7 @@ impl Scope {
             definition_body(root)
         });
         let rhs_list = coalesce_known_aliases(
-            &live.unwrap_or_else(|| {
-                if rhs.contains('\\') {
-                    parse_auto(&crate::units::spell_units(rhs, &|name| self.is_bound(name), true))
-                } else {
-                    parse_auto(rhs)
-                }
-            }),
+            &live.unwrap_or_else(|| parse_auto(rhs)),
             &aliases,
         );
         if let Some(mat_res) = eval_matrix_mathlist(&rhs_list, self) {
@@ -1207,7 +1144,7 @@ impl Scope {
             Exact(Rational, String),
             Computed(f64, String, Option<Expr>),
             Matrix(Matrix),
-            Quantity(Quantity, Option<String>),
+            Quantity(Quantity),
             Complex(Complex),
             Symbolic(Expr, String, String),
         }
@@ -1224,24 +1161,6 @@ impl Scope {
             ast = expand_user_functions(&ast, &self.functions, 0);
             let mut vars = BTreeSet::new();
             crate::cas::collect_vars(&ast, &mut vars);
-            // The typed words tell `m s` from `ms`; a formula edited on screen has only its symbols.
-            let quantity = |ast: &Expr, env: &HashMap<String, Quantity>| {
-                let typed = if editor.is_none() {
-                    crate::units::eval_quantity_typed(rhs, env, |e| expand_user_functions(&e, &self.functions, 0)).ok()
-                } else {
-                    None
-                };
-                typed.map_or_else(|| eval_quantity(ast, env), Ok)
-            };
-            if names_literal_unit(&ast, |name| self.is_bound(name))
-                && let Ok(q) = quantity(&ast, &HashMap::new())
-            {
-                let Some((_, target)) = unit_conv else {
-                    return Ok(EvalOutcome::Quantity(q, None));
-                };
-                let converted = Quantity::with_unit(q.convert_to(target)?, target)?;
-                return Ok(EvalOutcome::Quantity(converted, Some(target.to_string())));
-            }
             let mut called = BTreeSet::new();
             collect_called_names(&ast, &mut called);
             let mut edges: Vec<usize> = vars
@@ -1283,15 +1202,17 @@ impl Scope {
                 }
                 qenv
             };
-            if unit_conv.is_some() || refs_qty {
-                let qenv = build_qty_env();
-                let q = quantity(&ast, &qenv)?;
-                if let Some((_, target_u)) = unit_conv {
-                    let converted = q.convert_to(target_u)?;
-                    let converted_q = Quantity::with_unit(converted, target_u)?;
-                    return Ok(EvalOutcome::Quantity(converted_q, Some(target_u.to_string())));
+            // A formula with a unit and an undefined name stays symbolic, like any other.
+            let known = |name: &String| self.numeric.contains_key(name) || self.quantities.contains_key(name)
+                || matches!(name.as_str(), "pi" | "π" | "e" | "g_0");
+            if unit_conv.is_some() || refs_qty || has_units(&ast) && vars.iter().all(known) {
+                let mut q = eval_quantity(&ast, &build_qty_env())?;
+                if let Some(target) = &unit_conv {
+                    let target = target.clone()?;
+                    q.convert_to(&target)?;
+                    q.display_unit = Some(target);
                 }
-                return Ok(EvalOutcome::Quantity(q, None));
+                return Ok(EvalOutcome::Quantity(q));
             }
 
             // Complex evaluation if expression uses `i` or complex variables
@@ -1339,21 +1260,6 @@ impl Scope {
                 }
                 Ok(_) => Err("Tanımsız sonuç".into()),
                 Err(error) => {
-                    // Try unit expression automatically (e.g. `5 kg * 9.8 m/s^2`)
-                    let qenv = build_qty_env();
-                    // An angle such as `sin(30 deg)` ends dimensionless; `eval` failed on it only
-                    // because `deg` is no variable. Other failures keep their own message.
-                    let names_unit = error.starts_with("Tanımsız değişken");
-                    if let Ok(q) = quantity(&ast, &qenv)
-                        && q.si_value.is_finite()
-                        && (names_unit || !q.dimension.is_dimensionless() || q.display_unit.is_some()) {
-                            return Ok(EvalOutcome::Quantity(q, None));
-                        }
-                    if let Err(reason) = quantity(&ast, &qenv)
-                        && reason.contains("ıcaklık nokta")
-                        && ["degC", "degF", "°"].iter().any(|unit| rhs.contains(unit)) {
-                            return Err(reason);
-                        }
                     // Try complex fallback (e.g. `sqrt(-4)`)
                     if let Ok(c) = eval_complex(&ast, &build_complex_env())
                         && c.is_finite() && c.im.abs() > 1e-12 {
@@ -1452,15 +1358,11 @@ impl Scope {
                         true,
                     )
                 }
-                Ok(EvalOutcome::Quantity(q, target)) => {
+                Ok(EvalOutcome::Quantity(q)) => {
                     self.clear_non_symbolic(name);
                     self.quantities.insert(name.into(), q.clone());
-                    let pretty = if let Some(u) = target {
-                        format!("{} {}", format_digits(q.convert_to(&u).unwrap_or(q.si_value), digits), u)
-                    } else {
-                        q.format_with_digits(digits)
-                    };
-                    (latex, format!("{name} = {pretty}"), format!("{lhs} = {pretty}"), String::new(), true)
+                    let pretty = format_quantity(&q, digits);
+                    (latex, format!("{name} = {pretty}"), format!("{lhs} = {}", notation(&quantity_nodes(&q, digits))), String::new(), true)
                 }
                 Ok(EvalOutcome::Complex(c)) => {
                     self.clear_non_symbolic(name);
@@ -1493,13 +1395,8 @@ impl Scope {
                 Ok(EvalOutcome::Computed(_, text, _)) => (latex, text.clone(), text, String::new(), false),
                 Ok(EvalOutcome::Exact(r, l)) => (latex, format_rational(&r), l, String::new(), false),
                 Ok(EvalOutcome::Matrix(m)) => (latex, format_matrix_compact(&m, digits), if export && digits.is_none() { m.to_latex() } else { notation(&matrix_nodes(&m, digits)) }, String::new(), false),
-                Ok(EvalOutcome::Quantity(q, target)) => {
-                    let pretty = if let Some(u) = target {
-                        format!("{} {}", format_digits(q.convert_to(&u).unwrap_or(q.si_value), digits), u)
-                    } else {
-                        q.format_with_digits(digits)
-                    };
-                    (latex, pretty.clone(), pretty, String::new(), false)
+                Ok(EvalOutcome::Quantity(q)) => {
+                    (latex, format_quantity(&q, digits), notation(&quantity_nodes(&q, digits)), String::new(), false)
                 }
                 Ok(EvalOutcome::Complex(c)) => {
                     let txt = c.format_with_digits(digits);
@@ -1553,7 +1450,7 @@ mod tests {
         }
         assert_eq!(scope.evaluate("θ+1").1, "5");
         let mut sheet = crate::worksheet::MathWorksheet::new("Test");
-        sheet.add_row("", "d = 2 m", None);
+        sheet.add_row("", "d = 2 [m]", None);
         assert!(sheet.rows[0].defined_name.is_none());
         assert!(sheet.rows[0].display_result.contains("türev"));
     }
@@ -1610,8 +1507,8 @@ mod tests {
         assert_eq!(s.evaluate("f(3)").1, "19");
         assert_eq!(s.evaluate("diff(f(x), x)").1, "4x");
 
-        assert!(s.evaluate("v := 10 m/s").3.is_empty());
-        assert_eq!(s.evaluate("v -> km/h").1, "36 km/h");
+        assert!(s.evaluate("v := 10 [m/s]").3.is_empty());
+        assert_eq!(s.evaluate("v -> [km/h]").1, "36 km/h");
 
         assert_eq!(s.evaluate("z := 3 + 4i").1, "z = 3 + 4i");
         assert_eq!(s.evaluate("z * (1 - i)").1, "7 + i");

@@ -184,7 +184,7 @@ pub use transforms::{
     InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at,
     inverse_z_transform, laplace, z_transform,
 };
-pub use units::{eval_quantity, eval_quantity_text, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
+pub use units::{eval_quantity, eval_quantity_text, format_quantity, has_units, to_si, unit_node, unit_text, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
 pub use value::{
     evaluate, evaluate_big, evaluate_latex, evaluate_latex_big, evaluate_latex_symbolic,
     evaluate_symbolic, BigNumber, Exactness, Number, SymbolicValue,
@@ -398,7 +398,7 @@ mod tests {
         assert!((z2.im - 3.0).abs() < 1e-9);
 
         // Dimensional analysis: 10 kg * 9.81 m / s^2 = 98.1 N
-        let force_expr = mathlist_to_expr(&parse_auto("10 * kg * 9.81 * m / s^2")).unwrap();
+        let force_expr = mathlist_to_expr(&parse_auto("10 [kg] * 9.81 [m/s^2]")).unwrap();
         let q = eval_quantity(&force_expr, &HashMap::new()).unwrap();
         assert!((q.si_value - 98.1).abs() < 1e-9);
         assert_eq!(q.dimension.canonical_si_symbol(), "N");
@@ -406,7 +406,7 @@ mod tests {
         assert!((kn - 0.0981).abs() < 1e-9);
 
         // Dimensional mismatch must error: 5 m + 3 s
-        let bad = mathlist_to_expr(&parse_auto("5 * m + 3 * s")).unwrap();
+        let bad = mathlist_to_expr(&parse_auto("5 [m] + 3 [s]")).unwrap();
         assert!(eval_quantity(&bad, &HashMap::new()).is_err());
     }
 
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(ws.rows[7].display_result, "25");
 
         // Now change v from 12 m/s to 20 m/s -> E must cascade to 0.5 * 15 * 400 = 3000 J = 3 kJ!
-        ws.set_row_input(1, "v = 20 m/s");
+        ws.set_row_input(1, "v = 20 [m/s]");
         assert!(ws.rows[2].display_result.contains("3 kJ"));
     }
 
@@ -761,7 +761,7 @@ mod tests {
         assert!((eval(&pf, &v).unwrap() - 0.125).abs() < 1e-9);
 
         // Unit consistency diagnostics
-        let bad_units = diagnose_latex(r"5\text{ m} + 3\text{ s}");
+        let bad_units = diagnose_latex(r"5\,\unit{m} + 3\,\unit{s}");
         assert!(
             bad_units.iter().any(|d| d.severity == DiagnosticSeverity::Error),
             "expected unit mismatch diagnostic, got {bad_units:?}"

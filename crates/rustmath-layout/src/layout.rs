@@ -91,6 +91,9 @@ impl LayoutBox {
     }
 }
 
+/// Units differ from variables in colour as well; readable on light and dark paper.
+const UNIT_COLOR: &str = "#0B857A";
+
 struct LayoutCtx<'a, M: FontMetrics> {
     metrics: &'a M,
     base_size: f32,
@@ -392,6 +395,7 @@ fn trailing_symbol_info(
                 StyleKind::Calligraphic => Some(FontFace::Calligraphic),
                 StyleKind::Roman => Some(FontFace::MathRoman),
                 StyleKind::Text => Some(FontFace::Text),
+                StyleKind::Unit => Some(FontFace::MathRoman),
                 _ => face_override,
             };
             trailing_symbol_info(body, fo)
@@ -420,6 +424,7 @@ fn single_symbol_info(
                 StyleKind::Calligraphic => Some(FontFace::Calligraphic),
                 StyleKind::Roman => Some(FontFace::MathRoman),
                 StyleKind::Text => Some(FontFace::Text),
+                StyleKind::Unit => Some(FontFace::MathRoman),
                 _ => face_override,
             };
             single_symbol_info(body, fo)
@@ -1715,6 +1720,19 @@ fn layout_node<M: FontMetrics>(
                 return LayoutBox::new(0.0, 0.0, 0.0);
             }
             match sk {
+                // Upright and coloured, a thin space after the number: never mistaken for a variable.
+                StyleKind::Unit => {
+                    let mut unit = ctx.clone_ctx();
+                    unit.face_override = Some(FontFace::MathRoman);
+                    unit.color_override = Some(UNIT_COLOR.to_string());
+                    let inner = layout_list(body, &parent_path.with_step(node_idx, SlotId::Body), style, &unit);
+                    let gap = if node_idx == 0 { 0.0 } else {
+                        script_size_with_constants(ctx.base_size, style.depth(), &ctx.metrics.math_constants()) / 6.0
+                    };
+                    let mut b = LayoutBox::new(inner.width + gap, inner.ascent, inner.descent);
+                    b.merge(inner, gap, 0.0);
+                    return b;
+                }
                 StyleKind::Boxed => {
                     let inner = layout_list(
                         body,
@@ -1984,7 +2002,8 @@ fn layout_node<M: FontMetrics>(
                 StyleKind::Roman => child_ctx.face_override = Some(FontFace::MathRoman),
                 StyleKind::Text => child_ctx.face_override = Some(FontFace::Text),
                 StyleKind::Color(c) => child_ctx.color_override = Some(c.clone()),
-                StyleKind::Boxed
+                StyleKind::Unit
+                | StyleKind::Boxed
                 | StyleKind::Cancel
                 | StyleKind::Phantom
                 | StyleKind::ColorBox(_)

@@ -230,6 +230,8 @@ impl Expr {
 pub fn collect_vars(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Num(_) | Expr::ExactInt(_) => {}
+        // A unit box is a constant of its own, never an unknown.
+        Expr::Var(v) if crate::units::boxed_unit(v).is_some() => {}
         Expr::Var(v) => {
             out.insert(v.clone());
         }
@@ -339,6 +341,8 @@ enum Token {
         lower: Option<MathList>,
         upper: Option<MathList>,
     },
+    /// A unit box; it belongs to the value right before it.
+    Unit(String),
 }
 
 /// Deepest expression tree the engine accepts. Evaluation, simplification and the other
@@ -894,6 +898,11 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     tokens.push(Token::Group(Expr::Call("sqrt".into(), Box::new(r))));
                 }
             }
+            Node::Script { base, .. }
+                if matches!(base.nodes.last(), Some(Node::Styled { style: crate::ast::StyleKind::Unit, .. })) =>
+            {
+                return Err("Birimin kuvvetini kutunun içine yazın: 300 [mm^2]".into());
+            }
             Node::Script { base, sup, sub } => {
                 // Handle e.g. `x_1`, `x^2`, `\sin^2`, `\log_{b}(x)`, `\operatorname{Li}_{s}(x)`
                 if base.nodes.len() == 1
@@ -1096,6 +1105,14 @@ fn tokenize_mathlist(list: &MathList) -> Result<Vec<Token>, String> {
                     }
                 }
             }
+            Node::Styled { style: crate::ast::StyleKind::Unit, body } => {
+                let unit = crate::units::unit_text(body);
+                if unit.is_empty() {
+                    return Err("Birim kutusu boş".into());
+                }
+                crate::units::parse_unit(&unit)?;
+                tokens.push(Token::Unit(unit));
+            }
             Node::Styled { style, body } => {
                 if !body.is_empty() {
                     if matches!(style, crate::ast::StyleKind::Roman | crate::ast::StyleKind::Text) {
@@ -1215,6 +1232,7 @@ impl<'a> ExprParser<'a> {
                     | Token::ParenGroup(_)
                     | Token::AbsGroup(_)
                     | Token::BigOp { .. }
+                    | Token::Unit(_)
             )
         )
     }
@@ -1321,6 +1339,11 @@ impl<'a> ExprParser<'a> {
                     self.bump();
                     expr = Expr::Index(Box::new(expr), idxs);
                 }
+                // `F / 300 [mm^2]` divides by the whole measured value.
+                Some(Token::Unit(unit)) => {
+                    self.bump();
+                    expr = Expr::Mul(Box::new(expr), Box::new(crate::units::unit_symbol(unit)));
+                }
                 Some(Token::ParenGroup(args))
                     if args.len() == 1
                         && matches!(&expr, Expr::Var(name) if split_deriv_var(name).1 >= 1) =>
@@ -1344,6 +1367,7 @@ impl<'a> ExprParser<'a> {
             Token::Num(v) => Ok(Expr::Num(*v)),
             Token::ExactInt(s) => Ok(Expr::ExactInt(s.clone())),
             Token::Var(v) => Ok(Expr::Var(v.clone())),
+            Token::Unit(unit) => Ok(crate::units::unit_symbol(unit)),
             Token::Group(e) => Ok(e.clone()),
             Token::ParenGroup(args) => {
                 if args.len() == 1 {
@@ -1859,10 +1883,10 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 .get(name)
                 .copied()
                 .unwrap_or(crate::special::EULER_GAMMA)),
-            _ => vars
-                .get(name)
-                .copied()
-                .ok_or_else(|| format!("Tanımsız değişken: {}", name)),
+            _ => vars.get(name).copied().ok_or_else(|| match crate::units::boxed_unit(name) {
+                Some(unit) => format!("Bu işlem birim kabul etmiyor: [{unit}]"),
+                None => format!("Tanımsız değişken: {name}"),
+            }),
         },
         Expr::Neg(a) => Ok(-eval(a, vars)?),
         Expr::Add(..) | Expr::Sub(..) => {
@@ -4490,6 +4514,7 @@ fn coalesce_list_rec(list: &MathList, targets: &[String]) -> MathList {
                 kind: *kind,
                 body: coalesce_list_rec(body, targets),
             },
+            Node::Styled { style: crate::ast::StyleKind::Unit, .. } => n.clone(),
             Node::Styled { style, body } => Node::Styled {
                 style: style.clone(),
                 body: coalesce_list_rec(body, targets),

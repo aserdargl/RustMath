@@ -204,7 +204,7 @@ fn generated_numeric_and_conversion_checks() {
         let a = i as f64;
         let m = Matrix::new(vec![vec![a, 2.], vec![3., a + 1.]]).unwrap();
         close(m.determinant().unwrap(), a * (a + 1.) - 6.);
-        let q = eval_quantity(&expr(&format!("{i}*m")), &HashMap::new()).unwrap();
+        let q = eval_quantity(&expr(&format!("{i} [m]")), &HashMap::new()).unwrap();
         close(q.convert_to("mm").unwrap(), a * 1000.);
         let roots = find_roots(&expr(&format!("3*x-{i}")), "x", &HashMap::new());
         assert_eq!(roots.len(), 1);

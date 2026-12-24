@@ -128,7 +128,7 @@ fn distant_poles_block_endpoint_subtraction() {
 #[test]
 fn charge_grouping_and_temperature_scales() {
     let q = |s| eval_quantity(&expr(s), &Default::default());
-    close(q("1 A*s").unwrap().convert_to("C").unwrap(), 1.);
+    close(q("1 [A*s]").unwrap().convert_to("C").unwrap(), 1.);
     close(
         Quantity::with_unit(1., "W/(m*K)")
             .unwrap()
@@ -150,9 +150,9 @@ fn charge_grouping_and_temperature_scales() {
             .unwrap(),
         273.15,
     );
-    assert!(q("sqrt(-4*m^2)").is_err());
-    assert!(q("(20 degC)^2").is_err());
-    assert!(q("(20 degC)*2").is_err());
+    assert!(q("sqrt(-4 [m^2])").is_err());
+    assert!(q("(20 [degC])^2").is_err());
+    assert!(q("(20 [degC])*2").is_err());
     assert!(parse_unit("W/(m*K").is_err());
     assert!(parse_unit("K^-2147483648").is_err());
 }

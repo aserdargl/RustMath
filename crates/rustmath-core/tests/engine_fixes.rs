@@ -1,5 +1,5 @@
 //! Inputs that once returned a wrong answer, or no answer where one can be computed.
-use rustmath_core::{eval, eval_quantity_text, mathlist_to_expr, parse_auto, solve_equation_steps, Expr};
+use rustmath_core::{eval, mathlist_to_expr, parse_auto, solve_equation_steps, Expr};
 use std::collections::HashMap;
 
 fn expr(s: &str) -> Expr {
@@ -17,27 +17,6 @@ fn close(s: &str, want: f64) {
 
 fn solved(s: &str) -> String {
     solve_equation_steps(&expr(s), "x").unwrap().result_latex
-}
-
-#[test]
-fn units_keep_their_words_inside_fractions_and_roots() {
-    let si = |s: &str| eval_quantity_text(s, &HashMap::new()).unwrap_or_else(|e| panic!("{s}: {e}"));
-    for (s, want, like) in [
-        (r"\frac{12 kN}{300 mm^2}", 4e7, "1 Pa"),
-        (r"\frac{300 mm^2}{2}", 1.5e-4, "1 m^2"),
-        (r"\sqrt{9 mm^2}", 3e-3, "1 m"),
-        (r"\frac{12 N}{3 cm^2}", 4e4, "1 Pa"),
-        (r"\frac{8 m}{2 ms^2}", 4e6, "1 m/s^2"),
-        (r"\frac{5 kg}{2 m s}", 2.5, "1 Pa*s"),
-        (r"\frac{5 kg}{2 m s^2}", 2.5, "1 Pa"),
-        (r"\frac{8 kNm}{2 cm^3}", 4e9, "1 Pa"),
-        ("5 kg/(2 ms^2)", 2.5e6, "1 N/m"),
-        ("5 kg/(2 m s)", 2.5, "1 Pa*s"),
-    ] {
-        let q = si(s);
-        assert!((q.si_value - want).abs() <= 1e-12 * want, "{s}: {}", q.si_value);
-        assert_eq!(q.dimension, si(like).dimension, "{s}");
-    }
 }
 
 #[test]
@@ -107,21 +86,6 @@ fn an_imaginary_coefficient_is_not_a_parameter() {
 }
 
 #[test]
-fn worksheets_read_typed_units_alike() {
-    for (input, want) in [(r"\frac{12 kN}{300 mm^2}", 4e7), (r"\frac{5 kg}{2 m s}", 2.5), ("5 kg/(2 m s)", 2.5)] {
-        let mut sheet = rustmath_core::MathWorksheet::new("t");
-        sheet.add_row("", input, None);
-        sheet.recalculate();
-        match &sheet.rows[0].value {
-            rustmath_core::worksheet::WorksheetValue::Quantity(q) => {
-                assert!((q.si_value - want).abs() < 1e-9 * want, "{input}: {}", q.si_value);
-            }
-            other => panic!("{input}: {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn narrow_exponential_peaks_are_not_stepped_over() {
     // Boundary layer: s = 1 - x turns it into e^{-kx}/(1 - x) = Σ m!/k^{m+1} up to rounding.
     for k in [1e3_f64, 1e5, 1e7] {
@@ -134,25 +98,4 @@ fn narrow_exponential_peaks_are_not_stepped_over() {
     let got = value(r"\int_0^1 \cos(x) e^{-10^{10} (x-0.3)^2} dx").unwrap();
     let want = 0.3f64.cos() * std::f64::consts::PI.sqrt() * 1e-5 * (-0.25e-10f64).exp();
     assert!((got - want).abs() < 1e-9 * want, "{got}, expected {want}");
-}
-
-#[test]
-fn a_variable_does_not_change_a_measured_unit() {
-    let mut scope = rustmath_core::evaluation_scope::Scope::default();
-    for row in ["m = 3", "s = 2"] {
-        assert!(scope.evaluate(row).3.is_empty());
-    }
-    for (input, want) in [
-        (r"\frac{12 kN}{300 mm^2}", "40000000 Pa"),
-        (r"\frac{300 mm^2}{2}", "1.5e-4 m^2"),
-        (r"\frac{4 m s}{2}", "12"),
-    ] {
-        let (_, text, _, error, _) = scope.evaluate(input);
-        assert_eq!((text.as_str(), error.as_str()), (want, ""), "{input}");
-    }
-    let mut sheet = rustmath_core::MathWorksheet::new("t");
-    sheet.add_row("", "m = 3", None);
-    sheet.add_row("", r"\frac{12 kN}{300 mm^2}", None);
-    sheet.recalculate();
-    assert!(sheet.rows[1].display_result.starts_with("40000000"), "{}", sheet.rows[1].display_result);
 }

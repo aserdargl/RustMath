@@ -1070,6 +1070,10 @@ fn as_linear_in(expr: &Expr, var: &str) -> Option<(f64, f64)> {
 /// Uses a staged integrator (table, trig/hyperbolic, rational, u-substitution, radicals, IBP)
 /// with a mandatory numerical differentiation self-check before returning.
 pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
+    if crate::units::has_units(expr) {
+        let (plain, pairs) = crate::units::units_as_parameters(expr);
+        return symbolic_integrate(&plain, var).map(|found| crate::units::swap_symbols(&found, &pairs, false));
+    }
     let target = if let Expr::Equation(_, rhs) = expr { rhs } else { expr };
     let conditional = |result: &crate::RischResult| {
         format!("Parametre koşulları için --to risch kullanın. {}", result.conditions.join(", "))

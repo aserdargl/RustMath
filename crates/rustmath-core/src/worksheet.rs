@@ -9,7 +9,7 @@ use crate::complex::{eval_complex, Complex};
 use crate::evaluation_scope::{self, Scope};
 use crate::linalg::Matrix;
 use crate::parser::parse_auto;
-use crate::units::{fmt_qty, eval_quantity, Quantity};
+use crate::units::{eval_quantity, format_value, split_conversion, Quantity};
 
 /// Evaluated value of a single worksheet cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ impl WorksheetValue {
             WorksheetValue::Quantity(q) => {
                 if let Some(u) = target_unit.filter(|s| !s.trim().is_empty()) {
                     match q.convert_to(u) {
-                        Ok(val) => format!("{} {}", fmt_qty(val), u.trim()),
+                        Ok(val) => format!("{} {}", format_value(val), u.trim()),
                         Err(e) => format!("Hata: {}", e),
                     }
                 } else {
@@ -49,7 +49,7 @@ impl WorksheetValue {
                 m.rows,
                 m.cols,
                 m.determinant()
-                    .map(|d| format!(" (det = {})", fmt_qty(d)))
+                    .map(|d| format!(" (det = {})", format_value(d)))
                     .unwrap_or_default()
             ),
             WorksheetValue::FunctionDef { name, param, body_latex } => {
@@ -98,11 +98,11 @@ impl MathWorksheet {
     /// Create a pre-populated engineering demonstration worksheet (kinetic energy & stress).
     pub fn demo_engineering() -> Self {
         let mut ws = Self::new("Mühendislik Hesap Sayfası");
-        ws.add_row("Kütle", "m = 15 kg", None);
-        ws.add_row("Hız", "v = 12 m/s", None);
+        ws.add_row("Kütle", "m = 15 [kg]", None);
+        ws.add_row("Hız", "v = 12 [m/s]", None);
         ws.add_row("Kinetik Enerji", "E = 0.5 * m * v^2", Some("kJ".into()));
-        ws.add_row("Kuvvet", "F = 2500 N", None);
-        ws.add_row("Kesit Alanı", "A = 0.005 m^2", None);
+        ws.add_row("Kuvvet", "F = 2500 [N]", None);
+        ws.add_row("Kesit Alanı", "A = 0.005 [m^2]", None);
         ws.add_row("Normal Gerilme", "sigma = F / A", Some("MPa".into()));
         ws.add_row("Özel Fonksiyon", "f(x) = x^2 + 2*x + 1", None);
         ws.add_row("Fonksiyon Değeri", "y = f(4)", None);
@@ -242,8 +242,17 @@ impl MathWorksheet {
                 continue;
             }
 
-            // Optional inline unit conversion syntax: `<expr> in <unit>` or `<expr> -> <unit>`
-            let (expr_str, inline_unit) = split_inline_unit(raw);
+            // The unit of the result: `F/A -> [MPa]`, or the unit chosen for the row.
+            let (expr_str, inline_unit) = match split_conversion(raw) {
+                Some((expr, Ok(unit))) => (expr, Some(unit)),
+                Some((_, Err(error))) => {
+                    row.latex_preview.clear();
+                    row.value = WorksheetValue::Error(error);
+                    row.display_result = row.value.display_string(None);
+                    continue;
+                }
+                None => (raw, None),
+            };
             let effective_unit = inline_unit.or_else(|| row.target_unit.clone());
 
             // Check for function definition: `f(x) = <rhs>`
@@ -295,25 +304,6 @@ impl MathWorksheet {
             } else {
                 crate::export::to_latex(&rhs_ast)
             };
-
-            // Fast-path: literal physical quantity `<number> <unit>` (e.g. `12 m/s`, `15 kg`, `0.005 m^2`)
-            // so user variables like `m` (mass), `s` (displacement), `A` (area) never shadow units!
-            if let Some(mut q) = try_parse_literal_quantity(rhs_str) {
-                if let Some(ref u) = effective_unit
-                    && q.convert_to(u).is_ok() {
-                        q.display_unit = Some(u.clone());
-                    }
-                if let Some(ref name) = lhs_name {
-                    qty_vars.insert(name.clone(), q.clone());
-                    scalar_vars.insert(name.clone(), q.si_value);
-                    complex_vars.insert(name.clone(), Complex::from_real(q.si_value));
-                    row.defined_name = Some(name.clone());
-                }
-                row.display_result = WorksheetValue::Quantity(q.clone())
-                    .display_string(effective_unit.as_deref());
-                row.value = WorksheetValue::Quantity(q);
-                continue;
-            }
 
             // Check if RHS is a matrix literal
             if rhs_ast.nodes.len() == 1
@@ -378,10 +368,7 @@ impl MathWorksheet {
                     }
 
                     // Standard unit-aware quantity evaluation
-                    let typed = crate::units::eval_quantity_typed(rhs_str, &qty_vars, |e| {
-                        expand_user_functions(&e, &user_funcs, 0)
-                    });
-                    match typed.or_else(|_| eval_quantity(&expanded, &qty_vars)) {
+                    match eval_quantity(&expanded, &qty_vars) {
                         Ok(mut q) => {
                             if let Some(ref u) = effective_unit
                                 && q.convert_to(u).is_ok() {
@@ -424,7 +411,11 @@ impl MathWorksheet {
 fn complete_row(row: &mut WorksheetRow, scope: &mut Scope) {
     const RESULT: &str = "rustmath_row_result";
     let raw = row.input.trim();
-    let (source, inline_unit) = split_inline_unit(raw);
+    let (source, inline_unit) = match split_conversion(raw) {
+        Some((expr, Ok(unit))) => (expr, Some(unit)),
+        Some(_) => return,
+        None => (raw, None),
+    };
     let unit = inline_unit.or_else(|| row.target_unit.clone());
     let unfinished = match &row.value {
         WorksheetValue::Error(_) => true,
@@ -503,42 +494,6 @@ fn complete_row(row: &mut WorksheetRow, scope: &mut Scope) {
         }
     }
     scope.forget(RESULT);
-}
-
-fn try_parse_literal_quantity(s: &str) -> Option<Quantity> {
-    let trimmed = s.trim();
-    // Require whitespace separation between leading numeric literal and unit spec, e.g. `12 m/s`, `15 kg`, `0.005 m^2`
-    let ws_idx = trimmed.find(char::is_whitespace)?;
-    let num_part = trimmed[..ws_idx].trim();
-    let raw_unit = trimmed[ws_idx..].trim();
-    let raw_unit = raw_unit.strip_prefix('*').map(str::trim).unwrap_or(raw_unit);
-    if raw_unit.is_empty()
-        || raw_unit.contains('+')
-        || raw_unit.contains('-')
-        || raw_unit.contains('=')
-        || raw_unit.contains('(')
-    {
-        return None;
-    }
-    let unit_norm = raw_unit.replace("**", "^").replace(" / ", "/").replace(" * ", "*");
-    let val: f64 = num_part.parse().ok()?;
-    Quantity::with_unit(val, &unit_norm).ok()
-}
-
-fn split_inline_unit(s: &str) -> (&str, Option<String>) {
-    if let Some((left, right)) = s.rsplit_once(" in ") {
-        let u = right.trim();
-        if !u.is_empty() && !u.contains('=') {
-            return (left.trim(), Some(u.to_string()));
-        }
-    }
-    if let Some((left, right)) = s.rsplit_once("->") {
-        let u = right.trim();
-        if !u.is_empty() && !u.contains('=') {
-            return (left.trim(), Some(u.to_string()));
-        }
-    }
-    (s, None)
 }
 
 fn parse_function_def(s: &str) -> Option<(String, String, &str)> {

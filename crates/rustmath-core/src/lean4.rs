@@ -416,6 +416,8 @@ fn node_to_lean4(node: &Node) -> String {
                     other => other.to_string(),
                 }
             }
+            // Quantities have no Lean translation here; `sorry` keeps the proof from being accepted.
+            StyleKind::Unit => format!("(sorry /- birim: {} -/)", crate::units::unit_text(body)),
             StyleKind::Space(_) | StyleKind::Phantom | StyleKind::NoTag | StyleKind::EquationTag => {
                 String::new()
             }
@@ -582,6 +584,7 @@ fn collect_free_vars(list: &MathList, vars: &mut BTreeSet<String>) {
                     collect_free_vars(s, vars);
                 }
             }
+            Node::Styled { style: StyleKind::Unit, .. } => {}
             Node::Delimiter { body, .. } | Node::Accent { body, .. } | Node::Styled { body, .. } => {
                 collect_free_vars(body, vars);
             }

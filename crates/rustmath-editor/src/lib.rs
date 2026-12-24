@@ -653,7 +653,7 @@ impl MathEditor {
     pub fn insert_char(&mut self, c: char) {
         // The standalone editor uses Space for navigation only. Qt clients
         // opt into visible math spacing through insert_char_with_options.
-        if c == ' ' && self.command_input.is_none() && !self.is_inside_text_mode() {
+        if c == ' ' && self.command_input.is_none() && !self.is_inside_text_mode() && !self.is_inside_unit() {
             if !self.selection.focus.path.is_root()
                 && let Some(list) = resolve_list(&self.root, &self.selection.focus.path)
                 && self.selection.focus.offset == list.len() && !list.is_empty()
@@ -684,6 +684,15 @@ impl MathEditor {
         // Start `\command` mode on backslash
         if c == '\\' {
             self.command_input = Some(CommandInput::new());
+            return;
+        }
+
+        if self.is_inside_unit() && self.insert_unit_char(c) {
+            return;
+        }
+        // `300[` opens a unit box, and so does `-> [`. Elsewhere a bracket stays a bracket.
+        if c == '[' && self.selection.is_collapsed() && self.unit_can_follow() {
+            self.insert_command("unit");
             return;
         }
 
@@ -823,16 +832,82 @@ impl MathEditor {
     }
 
     fn is_inside_text_mode(&self) -> bool {
+        self.is_inside_style(&rustmath_core::ast::StyleKind::Text)
+    }
+
+    /// The caret is in a unit box, where letters are units.
+    pub fn is_inside_unit(&self) -> bool {
+        self.is_inside_style(&rustmath_core::ast::StyleKind::Unit)
+    }
+
+    fn is_inside_style(&self, wanted: &rustmath_core::ast::StyleKind) -> bool {
         let mut p = self.selection.focus.path.clone();
         while !p.is_root() {
-            if let Some((Node::Styled { style: rustmath_core::ast::StyleKind::Text, .. }, _)) =
-                resolve_parent_node(&self.root, &p)
-            {
+            if matches!(resolve_parent_node(&self.root, &p), Some((Node::Styled { style, .. }, _)) if style == wanted) {
                 return true;
             }
             p.steps.pop();
         }
         false
+    }
+
+    /// The caret follows a number (`300`, `10^3`) or the arrow before a result unit.
+    fn unit_can_follow(&self) -> bool {
+        fn number(nodes: &[Node]) -> bool {
+            match nodes.last() {
+                Some(Node::Symbol { class: SymbolClass::Number, .. }) => true,
+                Some(Node::Script { base, sub: None, .. }) => number(&base.nodes),
+                _ => false,
+            }
+        }
+        let cursor = &self.selection.focus;
+        let Some(list) = resolve_list(&self.root, &cursor.path) else { return false };
+        let mut before = &list.nodes[..cursor.offset.min(list.len())];
+        while let Some((last, rest)) = before.split_last() && is_formula_space(last) {
+            before = rest;
+        }
+        number(before) || matches!(before.last(), Some(Node::Symbol { latex, .. }) if matches!(latex.as_str(), "\\to" | "\\rightarrow"))
+    }
+
+    /// Leave the unit box and put the caret after it.
+    fn leave_unit(&mut self) {
+        while self.is_inside_unit() {
+            let Some((parent, last)) = self.selection.focus.path.parent() else { return };
+            self.selection = Selection::collapsed(Cursor::new(parent, last.node_index + 1));
+        }
+    }
+
+    /// A character typed in a unit box. No shortcuts here: `min` and `in` are plain units.
+    /// `]` and the space bar close the box; `*` or `.` multiplies two units.
+    fn insert_unit_char(&mut self, c: char) -> bool {
+        let node = match c {
+            ']' | ' ' => {
+                self.leave_unit();
+                return true;
+            }
+            '^' => return false,
+            '*' | '.' | '·' => Node::symbol("·", "\\cdot", SymbolClass::Binary),
+            c if c.is_alphanumeric() || matches!(c, '/' | '-' | '(' | ')' | '%' | '°') => {
+                Node::Symbol { display: c.to_string(), latex: c.to_string(), class: SymbolClass::Ordinary }
+            }
+            // Nothing else can be part of a unit.
+            _ => return true,
+        };
+        // After `m^2` the next unit or operator continues beside the power, not in it.
+        let in_power = matches!(self.selection.focus.path.steps.last().map(|step| step.slot), Some(SlotId::Sup));
+        if in_power && !c.is_ascii_digit() && c != '-' {
+            self.move_right(false);
+        }
+        self.push_undo();
+        self.take_selected_nodes();
+        self.consume_placeholder_at_cursor();
+        let (path, offset) = (self.selection.focus.path.clone(), self.selection.focus.offset);
+        if let Some(list) = resolve_list_mut(&mut self.root, &path) {
+            let pos = offset.min(list.len());
+            list.nodes.insert(pos, node);
+            self.selection = Selection::collapsed(Cursor::new(path, pos + 1));
+        }
+        true
     }
 
     fn try_exit_delimiter(&mut self, kind: DelimiterKind) -> bool {

@@ -147,7 +147,7 @@ fn identifier(name: &str) -> Result<String, String> {
 
 /// Function that returns `[f, ∂f/∂x₁, …]` for the variables in `by`.
 pub fn generate(f: &Expr, by: &[String], name: &str, language: Language) -> Result<String, String> {
-    let f = simplify(f);
+    let f = simplify(&crate::units::to_si(f)?);
     let mut outputs = vec![f.clone()];
     for x in by {
         outputs.push(simplify(&differentiate(&f, x)?));

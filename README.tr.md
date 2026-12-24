@@ -184,7 +184,15 @@ Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkar
 
 `eval` ve `closed` ile `0 ≤ p ≤ 8` için `k^p` toplamı 1’den simgesel bir negatif olmayan tam sayı `n`’ye kadar hesaplanabilir. 0 veya 1’den başlayan geometrik toplamda `r=1` ayrıca ele alınır. `sin(x)/x` gibi giderilebilir tekilliklerde yerel seriler bölünür. Gerçel `s>0` ve pozitif sayısal `c` için `ln(ct)` fonksiyonunun Laplace dönüşümü `(ln(c)-γ-ln(s))/s` olur.
 
-**Girdi kuralları.** `\sin^{-1}(x)`, `\cos^{-1}(x)` ve `\tan^{-1}(x)` artık ters fonksiyonu gösterir. Eski belgelerde çarpmaya göre ters için `1/\sin(x)` veya `(\sin(x))^{-1}` yazın. `\sin^2(x)` kare olarak kalır. `C` kulon anlamındadır. Santigrat için `degC` veya `°C` kullanın. Bileşik birimlerde ve kuvvetlerde sıcaklık birimi fark belirtir. Sıcaklık ölçümünü çarpmadan veya kuvvetini almadan önce K’ye dönüştürün. `W/(m*K)` gibi parantezli birimler desteklenir.
+**Girdi kuralları.** `\sin^{-1}(x)`, `\cos^{-1}(x)` ve `\tan^{-1}(x)` artık ters fonksiyonu gösterir. Eski belgelerde çarpmaya göre ters için `1/\sin(x)` veya `(\sin(x))^{-1}` yazın. `\sin^2(x)` kare olarak kalır. Birimler yalnız birim kutusuna yazılır (aşağıda).
+
+**Birimler.** Birim, sayıdan hemen sonra gelen kutuya yazılır: metinde `300 [mm^2]`, LaTeX'te `300\,\unit{mm^2}` veya `\qty{300}{mm^2}`, Studio'da sayıdan sonra `[` tuşu. Kutunun dışındaki her harf değişkendir; `m = 3 [kg]` tanımı `5 [m]` değerini etkilemez.
+
+- Kutu kendi sayısına aittir: `F / 300 [mm^2]`, 300 mm²'ye böler. Üs kutunun içine yazılır.
+- `F/A -> [MPa]` sonucun birimini seçer.
+- Değişkenden veya kapanan parantezden sonra `[ ]` yine indis ya da matristir. Birimsiz bir sayıya birim vermek için `x * 1 [kN]` yazın.
+- `20 [°C]` sıcaklık değeri, `20 [Δ°C]` sıcaklık farkıdır. `C` kulon, `F` faraddır.
+- Birimler ve boyutlar `rustmath-units` paketindedir; bu paket matematik motorunu kullanmaz. Motor yalnız SI sayılarıyla hesaplar, boyutlar ayrıca denetlenir.
 
 `solvers::solve_ode_rk45_with_directed_events` artan ve azalan geçişleri integrasyon yönüne göre süzer. Dördüncü dereceden ara değer polinomu ile kabul edilen her adımda en fazla bir geçiş bulunur. Aynı adımın içindeki birden fazla geçiş gözden kaçabilir.
 
@@ -240,7 +248,7 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 - `rustmath-cli --to lean4-verify-value "1/3+1/6"` kesin sonucu Mathlib ile denetler. Çıkış kodu doğrulamada 0, geçersiz veya yaklaşık ifadede 2, doğrulanamayan teoremde 3 olur. Önceden yapılandırılmış bir Lean ortamında `LEAN_PATH` ve `RUSTMATH_LEAN_MODE=stdin` ile doğrudan derleyiciyi kullanabilirsiniz.
 - Bir sonuç yalnızca kod, Lean'in standart aksiyomlarıyla tamamlanmış bir teoremi ispatlıyorsa doğrulanmış sayılır. `sorry`, kendi `axiom` tanımı içeren veya teoremsiz kod doğrulanmamış olarak bildirilir.
 - 400 düzeyden derin ifadeler, örneğin 400'den fazla terimli toplamlar, yığını taşırmak yerine hata döndürür. Bunları parçalara bölün.
-- `m = 15 kg` tanımından sonra `12 m/s` yine metre/saniye demektir: `m` ve `s`, başka bir birimin yanında birim anlamını korur. `2*m` gibi bir çarpım değişkeni kullanır.
+- Birim yalnız kutudan okunur: `m = 15 [kg]` tanımından sonra `12 [m/s]` metre/saniyedir, `2*m` ise 30 kg.
 - `MathWorksheet`; matris işlemi, toplam, türev/integral ve çok değişkenli fonksiyon içeren satırları Studio'nun kullandığı motora aktarır. Tanımsız ad `MathWorksheet` içinde hatadır, Studio'da sembolik kalır.
 - Editörde formülün seçili bir parçası hesaplatılınca o parçanın yerine değeri yazılır. Bu işlem formülü değiştirecekse (`1+2*4` içinde `1+2` gibi) seçim olduğu gibi kalır.
 - Santigrat ve Fahrenheit değerleri sıcaklık noktasıdır: `20 degC` 293.15 K eder. Sıcaklık farkını `20 degC + 5 K` gibi kelvinle yazın.

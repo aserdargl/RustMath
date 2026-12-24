@@ -703,6 +703,7 @@ dependencies = [
 name = "rustmath-core"
 version = "0.2.0"
 dependencies = [
+ "rustmath-units",
  "serde",
 ]
 
@@ -772,6 +773,13 @@ dependencies = [
  "rustmath-universal",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rustmath-units"
+version = "0.2.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

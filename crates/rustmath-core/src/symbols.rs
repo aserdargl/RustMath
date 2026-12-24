@@ -92,6 +92,7 @@ pub fn all_commands() -> &'static [LatexCommand] {
         LatexCommand { name: "substack", display: "⋮", description: "Çok satırlı alt indis", category: CommandCategory::Structure },
         LatexCommand { name: "prescript", display: "ⁿx", description: "Sol üst/alt indis (İzotop/Tensör)", category: CommandCategory::Structure },
         LatexCommand { name: "ce", display: "H₂O", description: "Kimyasal formül/reaksiyon", category: CommandCategory::Structure },
+        LatexCommand { name: "unit", display: "[kN]", description: "Birim kutusu", category: CommandCategory::Structure },
         LatexCommand { name: "SI", display: "m/s", description: "SI fiziksel birim", category: CommandCategory::Structure },
         // Functions
         LatexCommand { name: "sin", display: "sin", description: "Sinüs", category: CommandCategory::Function },
@@ -485,6 +486,7 @@ pub fn lookup_style(name: &str) -> Option<StyleKind> {
         "mathsf" => Some(StyleKind::SansSerif),
         "mathtt" => Some(StyleKind::Monospace),
         "mathrm" | "operatorname" => Some(StyleKind::Roman),
+        "unit" => Some(StyleKind::Unit),
         "text" | "textrm" | "mbox" => Some(StyleKind::Text),
         "boxed" => Some(StyleKind::Boxed),
         "cancel" => Some(StyleKind::Cancel),

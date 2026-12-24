@@ -15,7 +15,7 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 ## 24 Aralık 2026 — Beşinci tur: yanlış sonuçlar ve belirli integraller
 
-- **Birimler.** `\frac` ve kök içinde birim sözcükleri korunur: `\frac{12 kN}{300 mm^2}` 40 MPa'dır, `m s` metre çarpı saniyedir, `ms` milisaniyedir. Sayıdan sonra yazılan birim, harfleri değişken olarak tanımlıyken de birimdir. Ekranda düzenlenen formülde sözcük aralığı bulunmadığı için bitişik harfler en uzun birim olarak okunur.
+- **Birimler.** Birim yalnız kutuya yazılır: `300 [mm^2]`, `\unit{mm^2}`. Kutu dışındaki her harf değişkendir; tahmin yapılmaz. `rustmath-units` ayrı pakettir. Motor SI sayılarıyla hesaplar, boyutlar ayrıca izlenir. Sonuç birimi `-> [MPa]` ile seçilir. Kutusuz eski yazım okunmaz.
 - **Denklemler.** Çok küçük veya çok büyük sabitler (`e^{-x}=10^{-60}`) artık `∅` vermez. Salınan denklemlerde yalnız taranan aralığın kökleri yazılır; köklerin biriktiği durum ayrıca belirtilir. Katsayılardaki `i` sanal birimdir. `--to eval` eşitliğin iki yanını karşılaştırır.
 - **Belirli integraller.** Sınırlı kökler aralık aritmetiğiyle ispatlanır. Cebirsel genlikli salınan sonsuz kuyruklar (`sin²x/x²`, `cos x/(1+x²)`) yarım periyotların hızlandırılmış toplamıyla hesaplanır, sönmeyenler ıraksak sayılır. İç içe integraller çarpım kuralı kullanır. Dar üstel tepeler (`e^{-10⁶(1-x)}`) artık atlanmaz.
 - **Kalan.** Salınan üstel veya logaritmik genlikler, uç noktada sonsuz hızlı salınım (`sin(1/x)`), dörtten çok katlı integraller.
@@ -48,7 +48,7 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 - **İntegraller.** Uç değer farkından önce payda kökleri ve negatif kuvvetler denetlenir. Rasyonel kökler ve kalan ikinci derece çarpanlar desteklenir. Ortak sıfırların mertebeleri hesaba katılır. Uygun parçalarda değişken tekilliğe taşınarak tanh-sinh uygulanır. Cebirsel kuyruklarda üs en az −1 ise integral ıraksaktır. Çözülemeyen paydalarda karar verilemeyebilir. Belirsiz integralin tanım koşulu hesap ağacında korunur ve komut satırında ayrı gösterilir.
 - **Seriler.** Kosinüs toplamında Fourier özdeşliği, sonlu polinom toplamında `S(n)-S(n-1)=p(n)` ve geometrik toplamda `r=1` dalı kullanılır. Sıfıra gitmediği kanıtlanan terimler ıraksama gerekçesiyle bildirilir. Giderilebilir bölüm için yeni Taylor yolu paydanın ilk sekiz derecesini tarar ve 30. dereceye kadar denetimli rasyonel aritmetik kullanır.
 - **Tanım kümeleri.** `sqrt(x)<x` için sınır adayları özgün eşitsizlikle sınanır. İki kök, iki mutlak değer veya iki logaritmalı denklemlerde işaret koşulları ikinci derece irrasyonel köklerde de denetlenir. `ln(ct)` dönüşümü pozitif sayısal `c` için desteklenir.
-- **Birimler ve gösterim.** Kulon `C`, santigrat `degC` veya `°C` ile yazılır. Bileşik sıcaklık birimleri fark ölçeğindedir. Negatif büyüklüğün gerçel karekökü reddedilir. Trigonometrik fonksiyonun üzerindeki `−1` ters fonksiyondur. Çarpmaya göre ters için `(\sin x)^{-1}` kullanılır.
+- **Birimler ve gösterim.** Kulon `[C]`, sıcaklık `[°C]`, sıcaklık farkı `[Δ°C]` ile yazılır. Negatif büyüklüğün gerçel karekökü reddedilir. Trigonometrik fonksiyonun üzerindeki `−1` ters fonksiyondur. Çarpmaya göre ters için `(\sin x)^{-1}` kullanılır.
 
 ## 24 Aralık 2026 — Matematik çekirdeği
 

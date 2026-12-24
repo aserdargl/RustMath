@@ -60,7 +60,7 @@ const TOOLS: &[(&str, &str, Handler)] = &[
     ("nabla", "∇·(r^2,0,0); küresel   ∇f, ∇·F, ∇×F, ∇²f; kartezyen, silindirik, küresel", nabla),
     ("metric", "r,θ; diag(1,r^2)   Christoffel, Riemann, Ricci, skaler eğrilik", metric),
     ("contract", "ij,jk->ik; [[1,2],[3,4]]; [[0,1],[1,0]]   indis daraltma", contract),
-    ("uncertainty", "F/(w*h); F=100±2 N; w=5.0±0.1 mm; h=2.0±0.05 mm; birim=MPa [; r(w,h)=0.5]", uncertainty),
+    ("uncertainty", "F/(w*h); F=100±2 [N]; w=5.0±0.1 [mm]; h=2.0±0.05 [mm]; birim=[MPa] [; r(w,h)=0.5]", uncertainty),
     ("sensitivity", "x^2*y; x=2; y=3   kısmi türevler ve bağıl duyarlılıklar", sensitivity),
     ("codegen", "sin(x*y)*exp(x*y); dil=rust [; ad=f; türev=x,y]   ortak alt ifadeli kod (rust, cpp)", codegen),
     ("forms", "(x^2-1)/(x^2+3x+2)   aynı ifadenin farklı yazılışları", forms),
@@ -307,13 +307,14 @@ fn uncertainty(a: &Args) -> Result<String, String> {
     let f = parse(a.at(0, "formül")?)?;
     let (mut inputs, mut correlations, mut unit) = (HashMap::new(), Vec::new(), None);
     for s in &a.all()[1..] {
-        let (name, value) = s.split_once('=').ok_or_else(|| format!("'{s}' okunamadı; F=100±2 N gibi yazın"))?;
+        let (name, value) = s.split_once('=').ok_or_else(|| format!("'{s}' okunamadı; F=100±2 [N] gibi yazın"))?;
         let name = name.trim();
         if let Some(pair) = name.strip_prefix("r(").and_then(|t| t.strip_suffix(')')) {
             let (x, y) = pair.split_once(',').ok_or("Korelasyon r(a,b)=0.5 biçiminde olmalı")?;
             correlations.push((x.trim().to_string(), y.trim().to_string(), number(value)?));
         } else if name == "birim" {
-            unit = Some(value.trim());
+            let value = value.trim();
+            unit = Some(value.strip_prefix('[').and_then(|v| v.strip_suffix(']')).unwrap_or(value));
         } else {
             inputs.insert(name.to_string(), Measured::parse(value)?);
         }

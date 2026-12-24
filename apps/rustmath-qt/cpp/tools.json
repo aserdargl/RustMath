@@ -29,7 +29,9 @@
     ["\\binom{n}{k}", "Binom", "binom", 16.0, 1, "binom", 0, 0],
     ["\\pm", "Artı-eksi", "pm", 20.0, 1, "pm", 0, 0],
     ["\\times", "Çarpma", "times", 20.0, 1, "times", 0, 0],
-    ["\\cdot", "Nokta çarpımı", "cdot", 26.0, 1, "cdot", 0, 0]
+    ["\\cdot", "Nokta çarpımı", "cdot", 26.0, 1, "cdot", 0, 0],
+    ["5\\,\\unit{kN}", "Birim kutusu: sayıdan sonra [ tuşu da açar", "birim unit kutu", 14.5, 1, "unit", 0, 0],
+    ["\\to\\unit{MPa}", "Sonucun gösterileceği birim", "birim unit sonuc donustur", 13.0, 0, "\\to \\unit{\\square}", 0, 0]
   ],
   "kFunctionTools": [
     ["\\sin(x)", "Sinüs", "sin", 16.5, 1, "sin", 0, 0],

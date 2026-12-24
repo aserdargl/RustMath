@@ -201,32 +201,32 @@ fn small_pivots_are_not_singular() {
 #[test]
 fn temperatures_use_their_zero_point() {
     for (rows, expected) in [
-        (vec!["T=20 degC", "T -> K"], "293.15 K"),
-        (vec!["20 degC -> K"], "293.15 K"),
-        (vec!["-5 degC -> K"], "268.15 K"),
-        (vec!["20 °C -> K"], "293.15 K"),
-        (vec!["T=20 degC", "T - 293.15 K"], "0 K"),
-        (vec!["T=20 degC", "T + 5 K"], "298.15 K"),
-        (vec!["300 K -> degC"], "26.85 degC"),
-        (vec!["30 degC - 20 degC"], "10 K"),
+        (vec!["T=20 [degC]", "T -> [K]"], "293.15 K"),
+        (vec!["20 [degC] -> [K]"], "293.15 K"),
+        (vec!["-5 [degC] -> [K]"], "268.15 K"),
+        (vec!["20 [°C] -> [K]"], "293.15 K"),
+        (vec!["T=20 [degC]", "T - 293.15 [K]"], "0 K"),
+        (vec!["T=20 [degC]", "T + 5 [K]"], "298.15 K"),
+        (vec!["300 [K] -> [degC]"], "26.85 degC"),
+        (vec!["30 [degC] - 20 [degC]"], "10 K"),
         // Differences inside a compound unit carry no offset.
-        (vec!["2 kg * 3 J/(kg*degC) * 10 K"], "60 J"),
+        (vec!["2 [kg] * 3 [J/(kg*degC)] * 10 [K]"], "60 J"),
     ] {
         assert_eq!(scope(&rows).as_deref(), Ok(expected), "{rows:?}");
     }
-    assert!(scope(&["20 degC + 5 degC"]).is_err());
-    assert!(scope(&["3 J/K * (25 degC)"]).is_err());
+    assert!(scope(&["20 [degC] + 5 [degC]"]).is_err());
+    assert!(scope(&["3 [J/K] * (25 [degC])"]).is_err());
 }
 
 #[test]
 fn unit_powers_and_small_values_survive() {
-    let huge = scope(&["b=2 m", "b^200"]).unwrap();
+    let huge = scope(&["b=2 [m]", "b^200"]).unwrap();
     assert!(huge.contains("m^200") && huge.contains("e60"), "{huge}");
-    assert!(scope(&["b=2 m", "b^2000"]).is_err());
-    let small = scope(&["q=3e-19 J", "q*2"]).unwrap();
+    assert!(scope(&["b=2 [m]", "b^2000"]).is_err());
+    let small = scope(&["q=3e-19 [J]", "q*2"]).unwrap();
     assert_eq!(small, "6e-19 J");
-    assert_eq!(scope(&["a=2 m", "a/1e-20"]).as_deref(), Ok("2e20 m"));
-    assert_eq!(scope(&["sin(30 deg)"]).as_deref(), Ok("0.5"));
+    assert_eq!(scope(&["a=2 [m]", "a/1e-20"]).as_deref(), Ok("2e20 m"));
+    assert_eq!(scope(&["sin(30 [deg])"]).as_deref(), Ok("0.5"));
 }
 
 #[test]

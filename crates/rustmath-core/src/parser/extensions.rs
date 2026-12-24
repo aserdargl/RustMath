@@ -119,37 +119,6 @@ pub(super) fn parse_chemistry_ce(raw: &str) -> MathList {
 }
 
 /// Parse siunitx-style unit macros (`\m/\s^2`, `\kilo\gram\cdot\m/\s^2`, `\ohm`, `\celsius`).
-pub(super) fn parse_si_unit(raw: &str) -> MathList {
-    let normalized = raw
-        .replace("\\kilo", "k")
-        .replace("\\milli", "m")
-        .replace("\\micro", "μ")
-        .replace("\\nano", "n")
-        .replace("\\mega", "M")
-        .replace("\\giga", "G")
-        .replace("\\centi", "c")
-        .replace("\\meter", "m")
-        .replace("\\metre", "m")
-        .replace("\\second", "s")
-        .replace("\\gram", "g")
-        .replace("\\kelvin", "K")
-        .replace("\\ampere", "A")
-        .replace("\\volt", "V")
-        .replace("\\watt", "W")
-        .replace("\\joule", "J")
-        .replace("\\newton", "N")
-        .replace("\\pascal", "Pa")
-        .replace("\\hertz", "Hz")
-        .replace("\\ohm", "Ω")
-        .replace("\\celsius", "°C")
-        .replace("\\degree", "°")
-        .replace("\\per", "/")
-        .replace("\\m", "m")
-        .replace("\\s", "s")
-        .replace("\\kg", "kg");
-    parse_latex(&normalized)
-}
-
 /// Expand user-defined LaTeX macros (`\newcommand`, `\renewcommand`, `\def`, `\DeclareMathOperator`)
 /// before parsing into the AST. Bounded to 8 expansion passes and `MAX_EXPANDED_LEN` bytes;
 /// macros that would grow past that stay unexpanded.

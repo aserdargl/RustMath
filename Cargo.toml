@@ -2,6 +2,7 @@
 resolver = "2"
 # Libraries live in crates/, programs built on them in apps/.
 members = [
+    "crates/rustmath-units",
     "crates/rustmath-core",
   "crates/rustmath-engineering",
     "crates/rustmath-universal",
@@ -15,6 +16,7 @@ members = [
 # Pure-Rust libraries & CLI run without Qt 6 SDK; `cargo run -p rustmath-qt` still builds Studio.
 default-members = [
     "crates/rustmath-universal",
+    "crates/rustmath-units",
     "crates/rustmath-core",
   "crates/rustmath-engineering",
     "crates/rustmath-layout",

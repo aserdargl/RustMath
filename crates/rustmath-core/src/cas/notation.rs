@@ -61,6 +61,9 @@ pub(super) fn build(expr: &Expr, parent: u8) -> MathList {
             if v == "pi" {
                 return symbols("π");
             }
+            if let Some(unit) = crate::units::boxed_unit(v) {
+                return MathList::single(crate::units::unit_node(unit));
+            }
             if let Some((base, index)) = v
                 .split_once('_')
                 .filter(|(a, b)| !a.is_empty() && !b.is_empty())
@@ -94,7 +97,7 @@ pub(super) fn build(expr: &Expr, parent: u8) -> MathList {
         }
         Sub(a, b) => (join(build(a, 1), Some('-'), build(b, 2)), 1),
         Mul(a, b) => {
-            let implicit = matches!(
+            let implicit = crate::units::measured_pair(a, b) || matches!(
                 (&**a, &**b),
                 (Var(_), Call(..)) | (Num(_), Var(_) | Call(..) | Pow(..))
             );
@@ -109,6 +112,9 @@ pub(super) fn build(expr: &Expr, parent: u8) -> MathList {
                 den: build(b, 0),
                 kind: FractionKind::Standard,
             });
+        }
+        Pow(a, b) if let Some(unit) = crate::units::unit_power(a, b) => {
+            return MathList::single(crate::units::unit_node(&unit));
         }
         Pow(a, b) => (
             MathList::single(Node::Script {

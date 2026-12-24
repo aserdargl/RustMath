@@ -45,7 +45,7 @@ fn digits_are_significant_and_survive_cancellation() {
         (20, "ln(1+10^(-18))", "9.999999999999999995e-19"),
         (6, "e^(pi*sqrt(163))-262537412640768744", "-7.49927e-13"),
         (10, "sin(pi)", "0"),
-        (15, "2.5 kg*9.81 m/s^2/7", "3.50357142857143 N"),
+        (15, "2.5 [kg]*9.81 [m/s^2]/7", "3.50357142857143 N"),
         (3, "sqrt(2)+3i", "1.41 + 3i"),
     ] {
         assert_eq!(sheet(Some(digits), &[source])[0], expected, "{source} @ {digits}");

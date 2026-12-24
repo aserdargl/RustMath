@@ -17,11 +17,11 @@ fn scope(rows: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_mass_named_m_does_not_replace_metres() {
-    let rows = ["m = 15 kg", "v = 12 m/s", "E = 0.5*m*v^2"];
+    let rows = ["m = 15 [kg]", "v = 12 [m/s]", "E = 0.5*m*v^2"];
     assert_eq!(sheet(&rows), ["15 kg", "12 m/s", "1080 J"]);
     assert_eq!(scope(&rows), ["m = 15 kg", "v = 12 m/s", "E = 1080 J"]);
     // Products that name the variable keep using it.
-    assert_eq!(scope(&["m = 15 kg", "2*m"])[1], "30 kg");
+    assert_eq!(scope(&["m = 15 [kg]", "2*m"])[1], "30 kg");
     assert_eq!(scope(&["m = 3", "a = 2", "a*m"])[2], "6");
 }
 
@@ -41,7 +41,7 @@ fn worksheet_covers_what_the_unit_engine_cannot() {
 
 #[test]
 fn worksheet_still_reports_mistakes() {
-    for rows in [&["y=2*x"][..], &["a=b"], &["2 m + 3 s"], &["1/0"], &["f(x)=x", "f(1,2)"], &["a=5", "a=1/0", "a+1"]] {
+    for rows in [&["y=2*x"][..], &["a=b"], &["2 [m] + 3 [s]"], &["1/0"], &["f(x)=x", "f(1,2)"], &["a=5", "a=1/0", "a+1"]] {
         assert!(sheet(rows).pop().unwrap().starts_with("Hata:"), "{rows:?}");
     }
 }

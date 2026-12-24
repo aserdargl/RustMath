@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Headless math engine: notation tree, LaTeX/MathML/Lean translation, exact and approximate evaluation, CAS."
 
 [dependencies]
+rustmath-units = { path = "../rustmath-units" }
 serde.workspace = true
 
 [[bench]]

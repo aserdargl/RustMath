@@ -148,30 +148,24 @@ pub fn diagnose_latex(input: &str) -> Vec<FormulaDiagnostic> {
 
     // Dimensional / unit consistency check when syntax is valid and units appear
     if diags.is_empty()
-        && (input.contains("\\SI")
-            || input.contains("\\qty")
-            || input.contains("\\unit")
-            || input.contains("\\text{")
-            || input.contains("\\mathrm{"))
+        && let Ok(expr) = crate::cas::mathlist_to_expr(&crate::parser::parse_auto(input))
+        && crate::units::has_units(&expr)
+        && let Err(err) = crate::units::eval_quantity(&expr, &std::collections::HashMap::new())
     {
-        let ast = crate::parser::parse_latex(input);
-        if let Ok(expr) = crate::cas::mathlist_to_expr(&ast)
-            && let Err(err) = crate::units::eval_quantity(&expr, &std::collections::HashMap::new()) {
-                let lower = err.to_lowercase();
-                if lower.contains("dimension")
-                    || lower.contains("incompatible")
-                    || lower.contains("boyut")
-                    || lower.contains("unit")
-                {
-                    diags.push(FormulaDiagnostic {
-                        start: 0,
-                        end: input.len(),
-                        severity: DiagnosticSeverity::Error,
-                        message: format!("Birim / boyut tutarsızlığı: {err}"),
-                        suggestion: Some("Toplanan veya karşılaştırılan terimlerin aynı fiziksel boyutta olduğundan emin olun".into()),
-                    });
-                }
-            }
+        let lower = err.to_lowercase();
+        if lower.contains("dimension")
+            || lower.contains("incompatible")
+            || lower.contains("boyut")
+            || lower.contains("unit")
+        {
+            diags.push(FormulaDiagnostic {
+                start: 0,
+                end: input.len(),
+                severity: DiagnosticSeverity::Error,
+                message: format!("Birim / boyut tutarsızlığı: {err}"),
+                suggestion: Some("Toplanan veya karşılaştırılan terimlerin aynı fiziksel boyutta olduğundan emin olun".into()),
+            });
+        }
     }
 
     // Semantic disambiguation: single-letter `f(...)` could mean function call or `f * (...)`

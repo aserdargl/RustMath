@@ -24,6 +24,8 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
                 "\\pi".into()
             } else if v == "ω" || v == "omega" {
                 "\\omega".into()
+            } else if let Some(unit) = crate::units::boxed_unit(v) {
+                format!("\\unit{{{unit}}}")
             } else {
                 v.clone()
             }
@@ -65,6 +67,7 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             let sep = match (a.as_ref(), b.as_ref()) {
                 // `3·1^2` must not run together as `31^2`
                 _ if rs.starts_with(|c: char| c.is_ascii_digit()) => " \\cdot ",
+                (left, right) if crate::units::measured_pair(left, right) => "\\,",
                 (Expr::Var(_), Expr::Call(_, _)) |
                 (Expr::Num(_), Expr::Var(_) | Expr::Call(_, _) | Expr::Pow(_, _)) => "",
                 _ => " \\cdot ",
@@ -89,6 +92,9 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             }
         }
         Expr::Pow(a, b) => {
+            if let Some(unit) = crate::units::unit_power(a, b) {
+                return format!("\\unit{{{unit}}}");
+            }
             let power = format!("{}^{{{}}}", expr_to_latex_prec(a, 4), expr_to_latex_prec(b, 0));
             if parent_prec >= 4 { format!("\\left({power}\\right)") } else { power }
         }

@@ -3035,3 +3035,22 @@ fn result_digits_change_the_display_only() {
     assert_eq!(badges(20), ["a = 1.4142135623730950488", "= 2", "0.33333333333333333333"]);
     assert_eq!(badges(0), ["a = 1.4142135624", "= 2", "0.3333333333"]);
 }
+
+#[cfg(test)]
+#[test]
+fn units_are_typed_in_a_box_and_letters_stay_variables() {
+    let mut engine = RustMathEngine::new();
+    let rows = ["m=3[kg]", "F=12[kN]", "A=300[mm^2]", "F/A ->[MPa]", "m*2", "5[m]+1[s]"];
+    engine.sheets[0].cells = rows.map(|_| MathCell::equation("")).into();
+    engine.sheets[0].variables.clear();
+    for (row, keys) in rows.iter().enumerate() {
+        let keys = CString::new(*keys).unwrap();
+        unsafe { rm_row_insert_text(&mut engine, row as i32, keys.as_ptr()) };
+    }
+    let raw = unsafe { rm_sheet_badges(&engine) };
+    let badges: serde_json::Value = serde_json::from_str(from_c_str(raw)).unwrap();
+    unsafe { rm_free_str(raw) };
+    let value = |row: usize| badges[row]["value"].as_str().unwrap().to_owned();
+    assert_eq!([0, 1, 2, 3, 4].map(value), ["m = 3 kg", "F = 12 kN", "A = 300 mm^2", "= 40 MPa", "= 6 kg"]);
+    assert_eq!(badges[5]["status"], 2, "{badges}");
+}

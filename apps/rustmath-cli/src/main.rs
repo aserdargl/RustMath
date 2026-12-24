@@ -47,7 +47,7 @@ fn print_usage() {
            --at 1.5         --to ilaplace için pozitif zaman (önce sembolik, sonra sayısal)\n\
            --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
            --order 5        Taylor serisi mertebesi (varsayılan: 5, en fazla 60)\n\
-           --unit MPa       Hedef birim dönüşümü (--to units için)\n\
+           --unit MPa       Hedef birim dönüşümü (--to units için; ifadede: 12 [kN] / 300 [mm^2] -> [MPa])\n\
            --time-limit 10  Saniye sınırı; dolarsa sonuç yerine hata verir (çıkış kodu 4)\n\
            --check          Sonucu bağımsız yoldan denetler (integrate, limit, laplace, ilaplace, steps-solve, dsolve)\n\
            --dpi 300        PNG çözünürlüğü (varsayılan: 300)\n\
@@ -1012,36 +1012,24 @@ fn real_main() {
             }
         }
         "units" => {
-            let rep = analyze_mathlist(&ast, &vars);
-            if let Some(expr) = rep.expr {
-                let qvars: HashMap<String, Quantity> = vars
-                    .iter()
-                    .map(|(k, &v)| (k.clone(), Quantity::dimensionless(v)))
-                    .collect();
-                let _ = &expr;
-                match rustmath_core::eval_quantity_text(&input, &qvars) {
-                    Ok(mut q) => {
-                        if let Some(ref u) = target_unit {
-                            match q.convert_to(u) {
-                                Ok(v) => println!("{} {}", v, u),
-                                Err(e) => {
-                                    eprintln!("Hata: {}", e);
-                                    std::process::exit(2);
-                                }
-                            }
-                        } else {
-                            q.display_unit = None;
-                            println!("{}", q.format_pretty());
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Hata: {}", e);
-                        std::process::exit(2);
-                    }
+            let qvars: HashMap<String, Quantity> =
+                vars.iter().map(|(k, &v)| (k.clone(), Quantity::dimensionless(v))).collect();
+            let shown = rustmath_core::eval_quantity_text(&input, &qvars).and_then(|mut q| {
+                if let Some(u) = &target_unit {
+                    return q.convert_to(u).map(|v| format!("{v} {u}"));
                 }
-            } else {
-                eprintln!("Hata: İfade ayrıştırılamadı.");
-                std::process::exit(2);
+                // Only `-> [unit]` chooses the unit; otherwise show SI.
+                if rustmath_core::units::split_conversion(&input).is_none() {
+                    q.display_unit = None;
+                }
+                Ok(q.format_pretty())
+            });
+            match shown {
+                Ok(text) => println!("{text}"),
+                Err(e) => {
+                    eprintln!("Hata: {e}");
+                    std::process::exit(2);
+                }
             }
         }
         "closed" => {

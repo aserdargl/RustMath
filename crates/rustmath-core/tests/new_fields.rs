@@ -139,11 +139,11 @@ fn finite_elements_against_exact_solutions() {
 #[test]
 fn uncertainty_keeps_units() {
     // σ = 10 MPa, relative √(0.02²+0.02²+0.025²) = 0.03775
-    let out = run("uncertainty", "F/(w*h); F=100±2 N; w=5.0±0.1 mm; h=2.0±0.05 mm; birim=MPa");
+    let out = run("uncertainty", "F/(w*h); F=100±2 [N]; w=5.0±0.1 [mm]; h=2.0±0.05 [mm]; birim=[MPa]");
     assert!(out.starts_with("10.00 ± 0.38 MPa"), "{out}");
     assert!(run("uncertainty", "x-y; x=10±1; y=5±1; r(x,y)=1").starts_with('5'));
     assert!(run("uncertainty", "x^2; x=0±1").contains("Uyarı"));
-    fails("uncertainty", "x+y; x=1±0.1 mm; y=2±0.1 s");
+    fails("uncertainty", "x+y; x=1±0.1 [mm]; y=2±0.1 [s]");
     fails("uncertainty", "x+y; x=1±0.1");
     // ∂(x²y) at (2,3) = 12 and 4
     let out = run("sensitivity", "x^2*y; x=2; y=3");

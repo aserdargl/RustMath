@@ -40,6 +40,7 @@ fn contains_var(expr: &Expr, var: &str) -> bool {
 fn collect_vars_rec(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Num(_) | Expr::ExactInt(_) => {}
+        Expr::Var(v) if crate::units::boxed_unit(v).is_some() => {}
         Expr::Var(v) => {
             out.insert(v.clone());
         }
@@ -862,6 +863,40 @@ fn solve_with_general_families(expr: &Expr, var: &str) -> Result<StepSolution, S
 }
 
 pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    if crate::units::has_units(expr) && crate::build::free_vars(expr).iter().all(|name| name == var) {
+        // One unknown: solve with SI numbers, then read its unit from the dimensions.
+        let mut solution = solve_equation_steps(&crate::units::to_si(expr)?, var)?;
+        let Some(dimension) = crate::units::unknown_dimension(expr, var) else {
+            solution.title.push_str(" — SI birimleriyle; bilinmeyenin birimi belirlenemedi");
+            return Ok(solution);
+        };
+        let whole = ["cases", "emptyset", "mathbb", "infty"].iter().any(|word| solution.result_latex.contains(word));
+        if !dimension.is_dimensionless() && !whole {
+            let unit = expr_to_latex(&crate::units::unit_symbol(&dimension.canonical_si_symbol()));
+            let measured: Vec<String> = solution.result_latex.split(",\\quad ").map(|part| match part.split_once(" = ") {
+                Some((name, value)) if value[1..].contains([' ', '+', '-']) => format!("{name} = \\left({value}\\right)\\,{unit}"),
+                _ => format!("{part}\\,{unit}"),
+            }).collect();
+            solution.result_latex = measured.join(",\\quad ");
+            push_step(&mut solution.steps, "Birim", "Bilinmeyenin birimi iki yanın boyutundan bulunur.", solution.result_latex.clone());
+        }
+        return Ok(solution);
+    }
+    if crate::units::has_units(expr) {
+        let (plain, pairs) = crate::units::units_as_parameters(expr);
+        let restore = |text: &mut String| {
+            for (parameter, unit) in &pairs {
+                *text = text.replace(&expr_to_latex(parameter), &expr_to_latex(unit));
+            }
+        };
+        let mut solution = solve_equation_steps(&plain, var)?;
+        restore(&mut solution.result_latex);
+        for step in &mut solution.steps {
+            restore(&mut step.latex);
+            restore(&mut step.explanation);
+        }
+        return Ok(solution);
+    }
     crate::calculus::big_stack(move || {
         if let Some(result) = crate::solve_exact::solve_complex_polynomial(expr, var) {
             return Ok(StepSolution {

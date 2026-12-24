@@ -409,6 +409,7 @@ pub enum StyleKind {
     Monospace,     // \mathtt
     Roman,         // \mathrm
     Text,          // \text
+    Unit,          // \unit{...}: the only place where letters are units
     Boxed,                         // \boxed{...}
     Cancel,                        // \cancel{...}
     Phantom,                       // \phantom{...}

@@ -302,7 +302,16 @@ impl<'a> LatexParser<'a> {
                 continue;
             }
 
+            // `300 [mm^2]`: a box right after a number.
+            if c == '[' && ends_with_number(&nodes) && let Some(unit) = self.read_unit_box() {
+                nodes.push(unit);
+                continue;
+            }
+
             if let Some(node) = self.parse_atom() {
+                if is_unit(&node) && matches!(nodes.last(), Some(Node::Styled { style: StyleKind::Space(3), .. })) {
+                    nodes.pop();
+                }
                 nodes.push(node);
             } else {
                 // Consume unknown/stray char to guarantee termination
@@ -311,6 +320,17 @@ impl<'a> LatexParser<'a> {
         }
         self.depth -= 1;
         MathList::from_nodes(nodes)
+    }
+
+    fn read_unit_box(&mut self) -> Option<Node> {
+        let inside = self.rest().strip_prefix('[')?;
+        let inside = &inside[..inside.find(']')?];
+        let unit = crate::units::from_siunitx(inside);
+        if !crate::units::looks_like_unit(inside) || crate::units::parse_unit(&unit).is_err() {
+            return None;
+        }
+        self.pos += inside.len() + 2;
+        Some(crate::units::unit_node(&unit))
     }
 
     fn attach_script(&self, nodes: &mut Vec<Node>, is_sup: bool, body: MathList) {
@@ -553,7 +573,16 @@ impl<'a> LatexParser<'a> {
                 self.attach_script(&mut nodes, is_sup, body);
                 continue;
             }
+            // `300 [mm^2]`: a box right after a number.
+            if c == '[' && ends_with_number(&nodes) && let Some(unit) = self.read_unit_box() {
+                nodes.push(unit);
+                continue;
+            }
+
             if let Some(node) = self.parse_atom() {
+                if is_unit(&node) && matches!(nodes.last(), Some(Node::Styled { style: StyleKind::Space(3), .. })) {
+                    nodes.pop();
+                }
                 nodes.push(node);
             } else {
                 break None;
@@ -716,14 +745,7 @@ impl<'a> LatexParser<'a> {
                 let val_raw = self.parse_raw_braced_text();
                 let unit_raw = self.parse_raw_braced_text();
                 let mut nodes = parse_latex(&val_raw).nodes;
-                nodes.push(Node::Styled {
-                    style: StyleKind::Space(3),
-                    body: MathList::new(),
-                });
-                nodes.push(Node::Styled {
-                    style: StyleKind::Roman,
-                    body: parse_si_unit(&unit_raw),
-                });
+                nodes.push(crate::units::unit_node(&crate::units::from_siunitx(&unit_raw)));
                 Some(Node::Styled {
                     style: StyleKind::Roman,
                     body: MathList::from_nodes(nodes),
@@ -731,10 +753,7 @@ impl<'a> LatexParser<'a> {
             }
             "si" | "unit" => {
                 let unit_raw = self.parse_raw_braced_text();
-                Some(Node::Styled {
-                    style: StyleKind::Roman,
-                    body: parse_si_unit(&unit_raw),
-                })
+                Some(crate::units::unit_node(&crate::units::from_siunitx(&unit_raw)))
             }
             "begin" => {
                 let env = self.parse_raw_braced_text();
@@ -1003,6 +1022,8 @@ struct FormulaParser<'a> {
     pos: usize,
     depth: usize,
     in_abs: bool,
+    /// Inside an exponent without parentheses.
+    in_exponent: bool,
     errors: Vec<String>,
     textbook_products: bool,
 }
@@ -1018,6 +1039,7 @@ impl<'a> FormulaParser<'a> {
             pos: 0,
             depth,
             in_abs: false,
+            in_exponent: false,
             errors: Vec::new(),
             textbook_products: false,
         }
@@ -1218,7 +1240,7 @@ impl<'a> FormulaParser<'a> {
                     || (c == '|' && !self.in_abs)
                     || (c.is_ascii_digit() && !left.is_empty() && !left_ends_with_number)
             }) {
-                // Implicit multiplication (e.g. `15 kg`, `2x`, `12 m/s`, `0.005 m^2`, `x 2^x`, `y 2^x`)
+                // Implicit multiplication (e.g. `2x`, `x 2^x`, `y 2^x`)
                 let right = self.parse_unary();
                 if self.pos == pos_before {
                     break;
@@ -1262,11 +1284,46 @@ impl<'a> FormulaParser<'a> {
     }
 
     fn parse_power(&mut self) -> MathList {
+        let mut list = self.parse_bare_power();
+        self.skip_ws();
+        let measured = matches!(list.nodes.last(), Some(Node::Script { .. })) || ends_with_number(&list.nodes);
+        if !self.in_exponent && self.peek() == Some('[') && measured && let Some(unit) = self.read_unit_box() {
+            list.nodes.push(unit);
+            self.skip_ws();
+            if self.starts_with("^") || self.starts_with("**") {
+                self.record_error("Birimin kuvvetini kutunun içine yazın: 300 [mm^2]");
+                self.pos += if self.starts_with("^") { 1 } else { 2 };
+                let sup = Some(self.parse_unary());
+                let base = MathList::from_nodes(list.nodes.pop().into_iter().collect());
+                list.nodes.push(Node::Script { base, sup, sub: None });
+            }
+        }
+        list
+    }
+
+    /// `[mm^2]` at the cursor. An unknown unit is kept, so that the evaluation can name it.
+    fn read_unit_box(&mut self) -> Option<Node> {
+        let inside = self.rest().strip_prefix('[')?;
+        let inside = &inside[..inside.find(']')?];
+        if !crate::units::looks_like_unit(inside) {
+            return None;
+        }
+        if let Err(error) = crate::units::parse_unit(inside) {
+            self.record_error(error);
+        }
+        self.pos += inside.len() + 2;
+        Some(crate::units::unit_node(inside))
+    }
+
+    fn parse_bare_power(&mut self) -> MathList {
         let base = self.parse_postfix();
         self.skip_ws();
         if self.consume_str("**") || self.consume_str("^") {
             // Exponent allows unary minus (`x**-2` -> `x**(-2)`) and right-associates (`a**b**c`)
+            // The unit in `10^3 [N]` belongs to the power, not to the exponent.
+            let outer = std::mem::replace(&mut self.in_exponent, true);
             let exp = unwrap_outer_parens(self.parse_unary());
+            self.in_exponent = outer;
             MathList::single(Node::Script {
                 base,
                 sup: Some(exp),
@@ -1288,6 +1345,12 @@ impl<'a> FormulaParser<'a> {
             }
             self.skip_ws();
             if self.peek() == Some('[') {
+                let exponent = self.in_exponent && matches!(expr.nodes.as_slice(), [Node::Delimiter { .. }]);
+                if (exponent || ends_with_number(&expr.nodes))
+                    && self.rest()[1..].split(']').next().is_some_and(crate::units::looks_like_unit)
+                {
+                    break;
+                }
                 self.bump(); // consume `[`
                 let mut idx_nodes = Vec::new();
                 loop {
@@ -1387,7 +1450,9 @@ impl<'a> FormulaParser<'a> {
             self.bump();
             let prev_abs = self.in_abs;
             self.in_abs = false;
+            let outer = std::mem::replace(&mut self.in_exponent, false);
             let inner = self.parse_equation();
+            self.in_exponent = outer;
             self.in_abs = prev_abs;
             self.skip_ws();
             if self.peek() == Some(')') {
@@ -1450,8 +1515,8 @@ impl<'a> FormulaParser<'a> {
 
         if c.is_alphabetic() || c == '_' {
             // Split juxtaposed coordinate-variable runs (e.g. `xy`, `2xy^2`, `xy'`, `tx`, `xyz`)
-            // so `2xy^2` parses as `2 * x * y^2` instead of `2 * (xy)^2`, while keeping units
-            // (`kg`, `ms`, `MPa`), functions (`sin`, `exp`), and multi-letter identifiers (`Force`) atomic.
+            // so `2xy^2` parses as `2 * x * y^2` instead of `2 * (xy)^2`, while keeping
+            // functions (`sin`, `exp`) and multi-letter identifiers (`Force`) atomic.
             let rest = self.rest();
             let run_len = rest
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -1877,6 +1942,19 @@ fn unwrap_outer_parens(list: MathList) -> MathList {
     list
 }
 
+fn is_unit(node: &Node) -> bool {
+    matches!(node, Node::Styled { style: StyleKind::Unit, .. })
+}
+
+/// A number literal or a power of one, such as `10^3`: the values a `[unit]` can follow.
+fn ends_with_number(nodes: &[Node]) -> bool {
+    match nodes.last() {
+        Some(Node::Symbol { class: SymbolClass::Number, .. }) => true,
+        Some(Node::Script { base, sub: None, .. }) => ends_with_number(&base.nodes),
+        _ => false,
+    }
+}
+
 fn ident_to_mathlist(ident: &str) -> MathList {
     if ident == "inf" {
         return MathList::single(lookup_symbol_node("infty").unwrap());
@@ -1904,7 +1982,7 @@ fn ident_to_mathlist(ident: &str) -> MathList {
                 sub: Some(MathList::single(sub_node)),
             });
         }
-    // Keep contiguous multi-character programming identifiers atomic (`Force`, `Area`, `x1`, `kg`)
+    // Keep contiguous multi-character programming identifiers atomic (`Force`, `Area`, `x1`)
     if ident.chars().count() > 1 {
         return MathList::single(Node::Symbol {
             display: ident.to_string(),

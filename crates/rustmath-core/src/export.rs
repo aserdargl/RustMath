@@ -113,6 +113,7 @@ fn node_to_latex(node: &Node) -> String {
             StyleKind::Monospace => format!("\\mathtt{{{}}}", to_latex(body)),
             StyleKind::Roman => format!("\\mathrm{{{}}}", to_latex(body)),
             StyleKind::Text => format!("\\text{{{}}}", to_unicode_plain(body)),
+            StyleKind::Unit => format!("\\,\\unit{{{}}}", crate::units::unit_text(body)),
             StyleKind::Boxed => format!("\\boxed{{{}}}", to_latex(body)),
             StyleKind::Cancel => format!("\\cancel{{{}}}", to_latex(body)),
             StyleKind::Phantom => format!("\\phantom{{{}}}", to_latex(body)),
@@ -347,6 +348,7 @@ fn node_to_typst(node: &Node) -> String {
             StyleKind::Monospace => format!("mono({})", to_typst(body)),
             StyleKind::Roman => format!("upright({})", to_typst(body)),
             StyleKind::Text => format!("{:?}", to_unicode_plain(body)),
+            StyleKind::Unit => format!("thin upright({})", to_typst(body)),
             StyleKind::Boxed => format!("#rect(${}$)", to_typst(body)),
             StyleKind::Cancel => format!("cancel({})", to_typst(body)),
             StyleKind::Phantom => format!("hide({})", to_typst(body)),
@@ -543,6 +545,7 @@ fn node_to_mathml(node: &Node) -> String {
             }
         }
         Node::Styled { style, body } => match style {
+            StyleKind::Unit => format!("<mspace width=\"0.167em\"/><mstyle mathvariant=\"normal\">{}</mstyle>", list_to_mathml(body)),
             StyleKind::Text => format!("<mtext>{}</mtext>", escape_xml(&to_unicode_plain(body))),
             StyleKind::Color(c) => format!("<mstyle mathcolor=\"{}\">{}</mstyle>", escape_xml(c), list_to_mathml(body)),
             StyleKind::ColorBox(bg) => format!("<mstyle mathbackground=\"{}\">{}</mstyle>", escape_xml(bg), list_to_mathml(body)),
@@ -653,6 +656,7 @@ fn node_to_ascii(node: &Node) -> String {
             format!("[{}]", r.join(", "))
         }
         Node::Accent { kind, body } => format!("{}({})", kind.typst(), to_asciimath(body)),
+        Node::Styled { style: StyleKind::Unit, body } => format!("\\ \"{}\"", crate::units::unit_text(body)),
         Node::Styled { body, .. } => to_asciimath(body),
         Node::Placeholder => "□".to_string(),
     }
@@ -728,6 +732,7 @@ pub fn to_unicode_plain(list: &MathList) -> String {
                     .collect();
                 format!("[{}]", r.join("; "))
             }
+            Node::Styled { style: StyleKind::Unit, body } => format!(" [{}]", crate::units::unit_text(body)),
             Node::Accent { body, .. } | Node::Styled { body, .. } => to_unicode_plain(body),
             Node::Placeholder => "□".to_string(),
         })
@@ -1053,6 +1058,7 @@ fn node_to_omml(node: &Node) -> String {
             }
         }
         Node::Styled { style, body } => match style {
+            StyleKind::Unit => omml_run(&format!("\u{2009}{}", crate::units::unit_text(body)), Some("p"), None),
             StyleKind::Text => omml_run(&to_unicode_plain(body), Some("p"), None),
             StyleKind::Bold => omml_run(&to_unicode_plain(body), Some("b"), None),
             StyleKind::Roman => omml_run(&to_unicode_plain(body), Some("p"), None),

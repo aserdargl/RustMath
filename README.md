@@ -161,7 +161,7 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 cargo run -p rustmath-cli -- --to region "x^2+y^2<1; y>x"
 cargo run -p rustmath-cli -- --to random "X~Normal(mu,sigma); E(X^2); Var(X)"
-cargo run -p rustmath-cli -- --to uncertainty "F/(w*h); F=100±2 N; w=5.0±0.1 mm; h=2.0±0.05 mm; birim=MPa"
+cargo run -p rustmath-cli -- --to uncertainty "F/(w*h); F=100±2 [N]; w=5.0±0.1 [mm]; h=2.0±0.05 [mm]; birim=MPa"
 cargo run -p rustmath-cli -- --to codegen "sin(x*y)*exp(x*y); dil=cpp"
 cargo run -p rustmath-cli -- --to integrate --check --time-limit 10 "x^2 e^x"
 ```
@@ -189,7 +189,15 @@ Definite integrals check denominator zeros before endpoint subtraction, includin
 
 `eval` and `closed` give finite sums of `k^p` from 1 to a symbolic nonnegative integer `n` for `0 ≤ p ≤ 8`. Geometric sums from 0 or 1 include `r=1`. Local series division handles removable quotients such as `sin(x)/x`. For real `s>0` and positive numeric `c`, the Laplace transform of `ln(ct)` is `(ln(c)-γ-ln(s))/s`.
 
-**Input conventions.** `\sin^{-1}(x)`, `\cos^{-1}(x)` and `\tan^{-1}(x)` now mean inverse functions. Write `1/\sin(x)` or `(\sin(x))^{-1}` for a reciprocal in older documents. `\sin^2(x)` remains a square. `C` means coulomb. Use `degC` or `°C` for Celsius. Bare temperature scales in compound units and powers denote differences. Convert a temperature reading to K before multiplying or raising it to a power. Grouped units such as `W/(m*K)` are supported.
+**Input conventions.** `\sin^{-1}(x)`, `\cos^{-1}(x)` and `\tan^{-1}(x)` now mean inverse functions. Write `1/\sin(x)` or `(\sin(x))^{-1}` for a reciprocal in older documents. `\sin^2(x)` remains a square. Units are written only in a unit box (see below).
+
+**Units.** A unit goes in a box right after a number: `300 [mm^2]` in text, `300\,\unit{mm^2}` or `\qty{300}{mm^2}` in LaTeX, and the `[` key after a number in Studio. Every letter outside a box is a variable, so `m = 3 [kg]` never changes `5 [m]`.
+
+- The box belongs to its number: `F / 300 [mm^2]` divides by 300 mm². Powers go inside the box.
+- `F/A -> [MPa]` chooses the unit of the result.
+- After a variable or a closing parenthesis, `[ ]` is still an index or a matrix. Write `x * 1 [kN]` to give a plain number a unit.
+- `20 [°C]` is a temperature reading and `20 [Δ°C]` a difference. `C` is coulomb and `F` is farad.
+- `rustmath-units` holds the units and dimensions and does not depend on the math engine. The engine computes with plain SI numbers; dimensions are checked separately.
 
 `solvers::solve_ode_rk45_with_directed_events` filters rising and falling crossings in integration order. It uses quartic dense output and locates at most one bracketed crossing per accepted step. Multiple crossings inside a step can be missed.
 
@@ -246,7 +254,7 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 - A result counts as verified only when the code proves a finished theorem from Lean's standard axioms. Code with `sorry`, its own `axiom` or no theorem is reported as unverified.
 - Expressions deeper than 400 levels, such as a sum of more than 400 terms, return an error instead of exhausting the stack. Split them into parts.
 - Celsius and Fahrenheit values are temperature points: `20 degC` is 293.15 K. Write a temperature difference in kelvin, as in `20 degC + 5 K`.
-- After `m = 15 kg`, `12 m/s` still means metres per second: next to another unit, `m` and `s` keep their unit meaning. A product such as `2*m` uses the variable.
+- Units are read only from unit boxes: after `m = 15 [kg]`, `12 [m/s]` is metres per second and `2*m` is 30 kg.
 - `MathWorksheet` passes rows with matrix algebra, sums, calculus or functions of several variables to the scope engine that Studio uses. An undefined name stays an error in `MathWorksheet`, while Studio keeps it symbolic.
 - Evaluating a selected part of a formula in the editor replaces that part by its value. The selection stays unchanged if this would alter the formula, as for `1+2` in `1+2*4`.
 - `--time-limit 10` stops a command after ten seconds with exit code 4 and no partial result. In a program, use `limits::run` with a `Cancel` flag.

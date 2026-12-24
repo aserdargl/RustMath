@@ -173,7 +173,7 @@ pub fn generate_code(list: &MathList, lang: TargetLang) -> String {
         // so downstream validators reject it cleanly instead of mutating its meaning.
         return to_unicode_plain(list);
     }
-    match mathlist_to_expr(list) {
+    match mathlist_to_expr(list).and_then(|expr| units_for_lang(expr, lang)) {
         Ok(expr) => {
             let code = expr_to_code(&expr, lang, 0);
             if lang == TargetLang::Excel && !code.starts_with('=') {
@@ -216,13 +216,18 @@ pub fn try_generate_code(list: &MathList, lang: TargetLang) -> Result<String, St
     if lang == TargetLang::Datenburg && contains_unsupported_datenburg_op(list) {
         return Err("Datenburg formüllerinde '//' ve '%' operatörleri desteklenmiyor".into());
     }
-    let expr = mathlist_to_expr(list)?;
+    let expr = units_for_lang(mathlist_to_expr(list)?, lang)?;
     let code = expr_to_code(&expr, lang, 0);
     if lang == TargetLang::Excel && !code.starts_with('=') {
         Ok(format!("={}", code))
     } else {
         Ok(code)
     }
+}
+
+/// Programs compute in SI numbers. Only Datenburg text is read back by this library.
+fn units_for_lang(expr: Expr, lang: TargetLang) -> Result<Expr, String> {
+    if lang == TargetLang::Datenburg { Ok(expr) } else { crate::units::to_si(&expr) }
 }
 
 fn contains_unsupported_datenburg_op(list: &MathList) -> bool {
@@ -242,6 +247,8 @@ fn contains_unsupported_datenburg_op(list: &MathList) -> bool {
                 || sup.as_ref().is_some_and(contains_unsupported_datenburg_op)
                 || sub.as_ref().is_some_and(contains_unsupported_datenburg_op)
         }
+        // A percent sign in a unit box is a unit.
+        Node::Styled { style: crate::ast::StyleKind::Unit, .. } => false,
         Node::Delimiter { body, .. }
         | Node::Accent { body, .. }
         | Node::Styled { body, .. } => contains_unsupported_datenburg_op(body),
@@ -646,8 +653,17 @@ fn expr_to_code(expr: &Expr, lang: TargetLang, parent_prec: u8) -> String {
             TargetLang::Cpp => format!("{}.0", raw),
             _ => raw.clone(),
         },
+        Expr::Mul(value, unit)
+            if let (Expr::Num(v), Expr::Var(name)) = (value.as_ref(), unit.as_ref())
+                && let Some(unit) = crate::units::boxed_unit(name)
+                && *v >= 0.0 =>
+        {
+            format!("({} [{unit}])", format_num_for_lang(*v, lang))
+        }
         Expr::Var(name) => {
-            if let Some(c) = constant_for_lang(name, lang) {
+            if let Some(unit) = crate::units::boxed_unit(name) {
+                format!("(1 [{unit}])")
+            } else if let Some(c) = constant_for_lang(name, lang) {
                 c.to_string()
             } else {
                 normalize_ident(name)
