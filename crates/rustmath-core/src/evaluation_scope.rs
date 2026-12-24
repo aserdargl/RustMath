@@ -1149,7 +1149,7 @@ impl Scope {
                 return Ok(EvalOutcome::Scalar(format_rational(&r), display));
             }
 
-            match eval(&ast, &self.numeric) {
+            match crate::precision::eval_accurate(&ast, &self.numeric) {
                 Ok(v) if v.is_finite() => {
                     let txt = format_f64(v);
                     Ok(EvalOutcome::Scalar(txt.clone(), txt))

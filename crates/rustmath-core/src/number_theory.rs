@@ -73,6 +73,33 @@ pub fn mod_inverse(a: i128, m: i128) -> Option<i128> {
     }
 }
 
+/// Bound for trial division when a square or cube factor is only wanted for display.
+pub(crate) const TRIAL_LIMIT: i128 = 1_000_000;
+
+/// `n = k² m` for `n > 0`. Primes up to the cube root of the remaining cofactor are divided
+/// out, so that cofactor is 1, a prime, a product of two primes or a perfect square, and `m`
+/// is square-free. Beyond [`TRIAL_LIMIT`] the square of a larger prime may stay inside `m`;
+/// the identity holds in any case.
+pub(crate) fn square_part(n: i128) -> (i128, i128) {
+    let (mut k, mut m, mut rest, mut f) = (1i128, 1i128, n, 2i128);
+    while f < TRIAL_LIMIT && f * f * f <= rest {
+        while rest % (f * f) == 0 {
+            rest /= f * f;
+            k *= f;
+        }
+        if rest % f == 0 {
+            rest /= f;
+            m *= f;
+        }
+        f += if f == 2 { 1 } else { 2 };
+    }
+    let near = (rest as f64).sqrt() as i128;
+    match (near.saturating_sub(2)..=near + 2).find(|r| *r > 0 && r.checked_mul(*r) == Some(rest)) {
+        Some(root) => (k * root, m),
+        None => (k, m * rest),
+    }
+}
+
 /// Deterministic Miller-Rabin primality test for all 64-bit unsigned integers.
 pub fn is_prime(n: u64) -> bool {
     if n < 2 {

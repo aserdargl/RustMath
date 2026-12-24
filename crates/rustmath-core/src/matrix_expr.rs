@@ -29,6 +29,7 @@ pub enum MatValue {
 }
 
 const MAX_SYMBOLIC: usize = 4;
+const MAX_POWER_DIGITS: usize = 10_000;
 
 fn num(v: f64) -> Expr {
     Expr::Num(v)
@@ -41,7 +42,8 @@ fn big_to_expr(r: &BigRational) -> Expr {
         let d = r.den.to_i128().unwrap_or(1) as f64;
         if d == 1.0 { num(n) } else { Expr::Div(Box::new(num(n)), Box::new(num(d))) }
     } else {
-        num(r.to_f64())
+        // Every digit is kept; `f64` would round without saying so.
+        crate::calculus::exact_expr(r.clone())
     }
 }
 
@@ -69,7 +71,35 @@ fn small_exact(e: &Expr) -> Option<BigRational> {
     exact(e).filter(|r| r.den.to_i128().is_some_and(|d| d <= 1_000_000_000))
 }
 
+/// A quotient of integer literals, as `big_to_expr` writes it.
+fn literal_ratio(e: &Expr) -> bool {
+    match e {
+        Expr::Neg(a) => literal_ratio(a),
+        Expr::Div(a, b) => [a, b].iter().all(|v| exact(v).is_some_and(|r| r.is_integer())),
+        Expr::ExactInt(_) => true,
+        _ => false,
+    }
+}
+
+/// Powers of decimal entries (`0.3^40`) read better as decimals than over `10^40`.
+fn long_decimal(r: &BigRational) -> bool {
+    if r.is_integer() || r.den.to_i128().is_some_and(|d| d <= 1_000_000_000) {
+        return false;
+    }
+    let mut den = r.den.clone();
+    for p in [2, 5] {
+        let p = BigRational::from_int(BigInt::from_i64(p));
+        while let Some(q) = (BigRational::from_int(den.clone()) / p.clone()).filter(BigRational::is_integer) {
+            den = q.num;
+        }
+    }
+    den == BigInt::one()
+}
+
 fn entry_latex(e: &Expr) -> String {
+    if literal_ratio(e) && let Some(r) = exact(e).filter(|r| !long_decimal(r)) {
+        return big_latex(&r);
+    }
     if let Some(r) = small_exact(e) {
         return big_latex(&r);
     }
@@ -314,18 +344,25 @@ fn power(m: &M, k: i64) -> Result<M, String> {
     if e == 0 {
         return Ok(identity(n));
     }
+    let checked = |m: M| -> Result<M, String> {
+        let long = |b: &BigInt| b.to_string().len() > MAX_POWER_DIGITS;
+        if to_big(&m).is_some_and(|b| b.data.iter().flatten().any(|v| long(&v.num) || long(&v.den))) {
+            return Err(format!("Matris kuvvetinin kesin sonucu {MAX_POWER_DIGITS} basamağı aşıyor"));
+        }
+        Ok(m)
+    };
     let mut acc: Option<M> = None;
     let mut sq = base;
     while e > 0 {
         if e & 1 == 1 {
             acc = Some(match acc {
                 None => sq.clone(),
-                Some(a) => mmul(&a, &sq)?,
+                Some(a) => checked(mmul(&a, &sq)?)?,
             });
         }
         e >>= 1;
         if e > 0 {
-            sq = mmul(&sq, &sq)?;
+            sq = checked(mmul(&sq, &sq)?)?;
         }
     }
     Ok(acc.unwrap_or_else(|| identity(n)))
@@ -416,16 +453,7 @@ fn eigen(m: &M) -> Result<MatValue, String> {
         let mut km: Option<(i128, i128)> = None;
         let radical = match abs_disc.to_rational().filter(|r| r.den == 1).map(|r| r.num) {
             Some(d) if d > 0 => {
-                let mut k = 1i128;
-                let mut m = d;
-                let mut f = 2i128;
-                while f * f <= m {
-                    while m % (f * f) == 0 {
-                        m /= f * f;
-                        k *= f;
-                    }
-                    f += 1;
-                }
+                let (k, m) = crate::number_theory::square_part(d);
                 km = Some((k, m));
                 if m == 1 { k.to_string() } else if k == 1 { format!("\\sqrt{{{m}}}") } else { format!("{k}\\sqrt{{{m}}}") }
             }

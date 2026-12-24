@@ -92,6 +92,98 @@ pub(crate) fn exact_equation(source: &str) -> Result<(MathList, Expr), String> {
     Ok((list, expr))
 }
 
+/// Value of `e` at `var = at` to about 13 significant digits, computed with as many working
+/// digits as cancellation requires. `None` if the expression is not supported or not defined.
+pub(crate) fn sample(e: &Expr, var: &str, at: &BigRational) -> Option<f64> {
+    significant(e, &HashMap::from([(var.to_string(), at.clone())]))
+}
+
+fn significant(e: &Expr, vars: &HashMap<String, BigRational>) -> Option<f64> {
+    if let Some(r) = crate::eval_exact_big_rational(e, vars) {
+        return Some(r.to_f64()).filter(|v| v.is_finite());
+    }
+    let mut previous: Option<f64> = None;
+    let mut zeros = 0;
+    // The cost of the gamma function grows steeply with the number of digits.
+    let steps: &[u32] = if calls_gamma(e) { &[40, 80] } else { &[40, 80, 160, 320, 640] };
+    for &p in steps {
+        // A tiny denominator can still round to zero here and be resolved by the next step.
+        let Ok(value) = decimal_eval(e, vars, p, &Cell::new(0)) else {
+            previous = None;
+            zeros = 0;
+            continue;
+        };
+        let digits = value.mantissa.abs().to_string().len() as u32;
+        // Only rounding residue is left, or too few digits to mean anything.
+        if value.mantissa.is_zero() || digits <= 15 {
+            zeros += 1;
+            previous = None;
+            continue;
+        }
+        zeros = 0;
+        let v = value.to_f64();
+        if !v.is_finite() {
+            return None;
+        }
+        if previous.is_some_and(|last| (v - last).abs() <= 1e-13 * v.abs()) {
+            return Some(v);
+        }
+        previous = Some(v);
+    }
+    (zeros == steps.len()).then_some(0.0)
+}
+
+fn calls_gamma(e: &Expr) -> bool {
+    let mut found = matches!(e, Expr::Factorial(_)) || matches!(e, Expr::Call(f, _) if f.eq_ignore_ascii_case("gamma"));
+    e.map_children(&mut |child| {
+        found |= calls_gamma(child);
+        Expr::Num(0.0)
+    });
+    found
+}
+
+/// `eval`, repeated with more digits when an addition or subtraction loses most of them
+/// (`e^{\pi\sqrt{163}} - 262537412640768744`, `ln(1 + 10^{-18})`).
+pub fn eval_accurate(e: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
+    let rounded = crate::cas::eval(e, vars)?;
+    let mut nodes = 400;
+    if !rounded.is_finite() || !loses_digits(e, vars, &mut nodes) {
+        return Ok(rounded);
+    }
+    let exact: Option<HashMap<_, _>> =
+        vars.iter().map(|(k, v)| Some((k.clone(), BigRational::from_f64_exact(*v)?))).collect();
+    let refined = exact.and_then(|vars| significant(e, &vars));
+    Ok(match refined {
+        Some(v) if (v - rounded).abs() > 1e-13 * v.abs() => v,
+        _ => rounded,
+    })
+}
+
+fn loses_digits(e: &Expr, vars: &HashMap<String, f64>, nodes: &mut u32) -> bool {
+    if *nodes == 0 {
+        return false;
+    }
+    *nodes -= 1;
+    match e {
+        Expr::Add(a, b) | Expr::Sub(a, b) => {
+            let value = |e: &Expr| crate::cas::eval(e, vars).ok();
+            if let (Some(x), Some(y), Some(sum)) = (value(a), value(b), value(e)) {
+                let (large, small) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+                if small > 0.0 && (sum.abs() < 1e-4 * large || large + small == large) {
+                    return true;
+                }
+            }
+            loses_digits(a, vars, nodes) || loses_digits(b, vars, nodes)
+        }
+        Expr::Mul(a, b) | Expr::Div(a, b) | Expr::Pow(a, b) => {
+            loses_digits(a, vars, nodes) || loses_digits(b, vars, nodes)
+        }
+        Expr::Neg(a) | Expr::Abs(a) | Expr::Call(_, a) => loses_digits(a, vars, nodes),
+        // Bound variables of sums and integrals have no value here.
+        _ => false,
+    }
+}
+
 /// Evaluate with a requested number of fractional decimal places. Exact rational
 /// subtrees are evaluated first. Transcendentals use extra working digits.
 pub fn evaluate_decimal(

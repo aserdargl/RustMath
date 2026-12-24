@@ -42,6 +42,22 @@ pub mod assumptions;
 pub mod ast;
 pub mod bigfloat;
 pub mod bigint;
+mod build;
+pub mod advice;
+pub mod codegen_shared;
+pub mod limits;
+pub mod uncertainty;
+pub mod canonical;
+pub mod curves;
+pub mod diophantine;
+pub mod fem;
+pub mod fields;
+pub mod hypothesis;
+pub mod random_variables;
+pub mod hypergeometric;
+pub mod lattice;
+pub mod tools;
+pub mod cad;
 pub mod calculus;
 pub mod cas;
 pub mod codegen;
@@ -57,6 +73,7 @@ pub mod lean4;
 pub mod linalg;
 mod linear;
 pub mod matrix_expr;
+pub mod matrix_functions;
 pub mod number_theory;
 pub mod ode;
 pub mod optimization;
@@ -66,7 +83,7 @@ pub use optimization::{Method, OptimizeOptions, Minimum, StopReason, minimize, m
 pub mod parser;
 pub mod poly;
 pub mod precision;
-pub use precision::{evaluate_decimal_certified, evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
+pub use precision::{eval_accurate, evaluate_decimal_certified, evaluate_decimal, evaluate_decimal_with_rounding, Rounding};
 pub mod rational;
 pub mod risch;
 pub use risch::{RischOutcome, RischResult, risch_integrate, risch_integrate_with_conditions};
@@ -89,6 +106,7 @@ pub mod transforms;
 pub mod units;
 pub mod evaluation_scope;
 pub mod value;
+pub mod verify;
 pub mod worksheet;
 
 pub use assumptions::{combine_logs, expand_logs, simplify_with_assumptions, Assumption, AssumptionContext};
@@ -128,6 +146,7 @@ pub use linalg::{
     hermite_normal_form, smith_normal_form, BigRationalMatrix, Matrix, MatrixAnalysis,
     RationalMatrix,
 };
+pub use ode::AlternativeSolution;
 pub use ode::{
     dsolve, dsolve_laplace, dsolve_latex, dsolve_linear_system, infer_ode_func_and_var, parse_ic,
     OdeSolution as SymbolicOdeSolution, OdeSystemSolution,

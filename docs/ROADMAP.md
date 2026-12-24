@@ -13,6 +13,20 @@ kabul kapısından geçer.
 4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
 5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
 
+## 24 Aralık 2026 — Üçüncü tur: güvence, çözüm aileleri, yeni alanlar
+
+- **Bağımsız karşılaştırma.** `tools/oracle/check.py` rastgele soruları SymPy, mpmath ve python-flint ile, `stats.py` istatistiği SciPy ile kıyaslar. 6000 soruluk son koşuda yanlış yanıt yok. `ode.py` kendi ders kitabı kümemizde 61/62, `rubi.py` Rubi'den 1000'er soruluk iki örneklemde %47,3 ve %50,0 başarı verir; ikisinde de yanlış yoktur. Rubi kalanında motor çözemediğini söyler. Ters hiperbolik (%8) ve ters trigonometrik (%11) bölümler en zayıf yerlerdir. Kamke kümesi kullanılmadı.
+- **Sonuç denetimi.** `--check` sonucu türev, yerine koyma veya sayısal yolla sınar ve etiketini yazar. Her hedefte yoktur.
+- **Denklemler.** Trigonometrik denklemler `2πk` aileleriyle, parametreli ikinci derece denklemler `a=0` durumuyla çözülür. `cad.rs` iki değişkenli polinom ve daha çok değişkenli doğrusal eşitsizlik sistemlerini çözer; üç ve daha çok değişkenli doğrusal olmayan sistemler kapsam dışıdır.
+- **Parçalı integral ve matris.** `|p|`, `max`, `min`, `floor` parçalara ayrılır. İç kırılma noktasında tekillik varsa eski tekillik yolu kullanılır. `Aⁿ` ve `e^{tA}` kesin hesaplanır.
+- **ODE ve PDE.** Kovacic yönteminin 1. ve 2. durumu yalnız rasyonel kutuplarda; 3. durum yok. Gecikmeli denklemler adım yöntemiyle çözülür. Burgers, KdV, Fisher ve sine-Gordon için ilerleyen dalga aileleri verilir; bunlar genel çözüm değildir. `fem.rs` aralık ve dikdörtgende doğrusal elemanlar kullanır.
+- **Özel fonksiyonlar ve sayılar.** pFq, eksik gama ve beta, dik polinomlar; LLL, tam sayı bağıntısı, minimal polinom; Pell, elips ve Pisagor türü Diophantine denklemleri; eliptik eğride burulma ve nokta sayısı. Genel Diophantine çözücü ve eğri rankı yoktur.
+- **Olasılık ve istatistik.** Bağımsız değişkenlerin momentleri ve olasılıkları; z, t, F, ANOVA, ki-kare ve KS testleri. Bağımlı değişken ve ortak dağılım yoktur.
+- **Vektör ve tensör.** `--to nabla`, `metric`, `contract`. `∇` yazımı yalnız bu araçta okunur, genel ayrıştırıcıda değil.
+- **Mühendislik.** `uncertainty` birinci mertebe yayılımdır, birimleri ve korelasyonu korur, doğrusal olmayan durumda uyarır. `sensitivity` ve `codegen` (Rust, C++) eklendi.
+- **Kullanım.** `--time-limit` süre dolunca sonuç yerine hata ve çıkış kodu 4 verir; kitaplıkta `limits::run` ve `Cancel` vardır. Çözülemeyen parametreli integralde denenen parametre değerleri gösterilir. `forms` aynı ifadeyi farklı biçimlerde yazar. `factor`, `apart`, `together` sadeleşen paydanın koşulunu (`x + 1 ≠ 0`) artık yazar.
+- **Arayüz.** Yeni araçlar komut satırı ve kitaplıktadır; Studio'ya bağlanmadı.
+
 ## 24 Aralık 2026 — İkinci matematik turu
 
 - **Cebir.** İki değişkenli homojen polinomlar tek değişkene indirilir. Diğer küçük polinomlarda seyrek özdeşlikler ve karma tabanlı Kronecker dönüşümü kullanılır. Çarpım rasyonel katsayılarla doğrulanır. İşaret, toplam dereceye ve ardından alfabetik değişken sırasındaki üs vektörüne göre seçilir. Kronecker araması 64 katsayı, ortak kuvvet çıkarıldıktan sonra 16. derece ve 8192 seçimle sınırlıdır. Genel indirgenemezlik garantisi yoktur.

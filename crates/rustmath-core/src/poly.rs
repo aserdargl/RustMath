@@ -157,6 +157,7 @@ impl UniPoly {
     }
 
     pub fn mul(&self, rhs: &Self) -> Option<Self> {
+        crate::limits::tick();
         if self.is_zero() || rhs.is_zero() {
             return Some(Self::zero());
         }
@@ -240,14 +241,18 @@ impl UniPoly {
         if other.is_zero() {
             return self.monic();
         }
-        let mut a = self.monic()?;
-        let mut b = other.monic()?;
-        while !b.is_zero() {
-            let (_, r) = a.div_rem(&b)?;
-            a = b;
-            b = r;
-        }
-        a.monic()
+        let euclid = || {
+            let mut a = self.monic()?;
+            let mut b = other.monic()?;
+            while !b.is_zero() {
+                let (_, r) = a.div_rem(&b)?;
+                a = b;
+                b = r;
+            }
+            a.monic()
+        };
+        // Remainder coefficients grow quickly; repeat with big integers when they overflow.
+        euclid().or_else(|| crate::algebra::gcd_exact(self, other))
     }
 
     pub fn derivative(&self) -> Option<Self> {
@@ -511,6 +516,7 @@ impl MultiPoly {
     }
 
     pub fn mul(&self, rhs: &Self) -> Option<Self> {
+        crate::limits::tick();
         let mut out = Self::zero();
         // Fall back to a factored expression before a combinatorial expansion.
         if self.terms.len().checked_mul(rhs.terms.len())? > 100_000 {

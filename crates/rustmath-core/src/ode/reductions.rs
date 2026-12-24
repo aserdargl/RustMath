@@ -164,6 +164,7 @@ pub(super) fn affine_argument(
                 method: method.into(),
                 constants: sol.constants,
                 is_implicit: true,
+                alternatives: Vec::new(),
             });
         }
         (sol.rhs()?.clone(), sol.constants)
@@ -229,6 +230,7 @@ pub(super) fn delayed(
             method: "Nedensel Laplace kaydırması ve homojen çözüm".into(),
             constants,
             is_implicit: false,
+            alternatives: Vec::new(),
         })
     })())
 }

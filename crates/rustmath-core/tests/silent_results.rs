@@ -124,7 +124,9 @@ fn definite_integrals_report_divergence() {
     }
     let (value, _, _) = definite_integrate_with_error(&expr("1/sqrt(x)"), "x", 0.0, 1.0, &none).unwrap();
     assert!((value - 2.0).abs() < 1e-5, "{value}");
-    assert!(symbolic_integrate(&expr("max(x,1)"), "x").is_err());
+    let primitive = symbolic_integrate(&expr("max(x,1)"), "x").unwrap();
+    let at = |x: f64| eval(&primitive, &[("x".to_string(), x)].into()).unwrap();
+    assert!((at(3.0) - at(0.0) - 5.0).abs() < 1e-12);
 }
 
 #[test]

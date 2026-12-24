@@ -46,21 +46,85 @@ fn print_usage() {
            --at \"x=0.3,t=0.1\"  pdsolve için sayısal aralık çözümü ve hata tahmini\n\
            --at 1.5         --to ilaplace için pozitif zaman (önce sembolik, sonra sayısal)\n\
            --point 0|inf    Limit noktası veya Taylor merkezi (varsayılan: 0)\n\
-           --order 5        Taylor serisi mertebesi (varsayılan: 5)\n\
+           --order 5        Taylor serisi mertebesi (varsayılan: 5, en fazla 60)\n\
            --unit MPa       Hedef birim dönüşümü (--to units için)\n\
+           --time-limit 10  Saniye sınırı; dolarsa sonuç yerine hata verir (çıkış kodu 4)\n\
+           --check          Sonucu bağımsız yoldan denetler (integrate, limit, laplace, ilaplace, steps-solve, dsolve)\n\
            --dpi 300        PNG çözünürlüğü (varsayılan: 300)\n\
            --bg #ffffff     Arka plan rengi (PNG/PDF/SVG; belirtilmezse PNG şeffaf)\n\
-           --out dosya.png  PNG/PDF çıktı dosya yolu"
+           --out dosya.png  PNG/PDF çıktı dosya yolu\n\
+         \n\
+         Araçlar (girdi parçaları \";\" ile ayrılır):"
     );
+    eprintln!("  --to region         x^2+y^2<1; y>x   çok değişkenli eşitsizlik bölgesi");
+    for line in rustmath_core::tools::usage() {
+        eprintln!("  {line}");
+    }
 }
 
 mod assume;
+use rustmath_core::verify;
 
 fn main() {
     // Deep symbolic recursion needs more than the 1 MiB Windows main-thread stack.
-    let worker = std::thread::Builder::new().stack_size(256 << 20).spawn(real_main).expect("çalışma iş parçacığı başlatılamadı");
+    let args: Vec<String> = std::env::args().collect();
+    let limit = args.iter().position(|a| a == "--time-limit").map(|i| match args.get(i + 1).and_then(|s| s.parse::<f64>().ok()) {
+        Some(s) if s > 0.0 && s <= 86_400.0 => std::time::Duration::from_secs_f64(s),
+        _ => {
+            eprintln!("Hata: --time-limit pozitif saniye ister");
+            std::process::exit(2);
+        }
+    });
+    let stopped = || {
+        eprintln!("Hata: {}", rustmath_core::limits::Stopped::TimeLimit);
+        std::process::exit(4);
+    };
+    if let Some(limit) = limit {
+        // Numerical kernels that never return to the simplifier are ended with the process.
+        std::thread::spawn(move || {
+            std::thread::sleep(limit + std::time::Duration::from_secs(1));
+            stopped();
+        });
+    }
+    let run = move || {
+        if rustmath_core::limits::run(limit, &rustmath_core::limits::Cancel::new(), real_main).is_err() {
+            stopped();
+        }
+    };
+    let worker = std::thread::Builder::new().stack_size(256 << 20).spawn(run).expect("çalışma iş parçacığı başlatılamadı");
     if worker.join().is_err() {
         std::process::exit(101);
+    }
+}
+
+/// Print a result, or its error and exit.
+fn finish(result: Result<String, String>) {
+    match result {
+        Ok(text) => println!("{text}"),
+        Err(e) => {
+            eprintln!("Hata: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// After a failure, show which parameter values make the operation work.
+fn suggest(expr: &Expr, var: &str, run: impl Fn(&Expr) -> Result<String, String>) {
+    let time = Some(std::time::Duration::from_secs(5));
+    let search = || rustmath_core::advice::parameter_cases(expr, var, run);
+    if let Ok(Some(text)) = rustmath_core::limits::run(time, &rustmath_core::limits::Cancel::new(), search) {
+        eprintln!("{text}");
+    }
+}
+
+/// Print how the result was confirmed; a failed check is an error.
+fn report_check(result: Result<verify::Certainty, String>) {
+    match result {
+        Ok(certainty) => println!("Denetim: {}", certainty.label()),
+        Err(e) => {
+            eprintln!("Denetim başarısız: {e}");
+            std::process::exit(3);
+        }
     }
 }
 
@@ -78,6 +142,7 @@ fn real_main() {
     let mut scale = false;
     let mut math_font=None;
     let mut certified=false;
+    let mut check = false;
     let mut assumptions = rustmath_core::AssumptionContext::new();
     let mut at = None;
     let mut pde_point = None;
@@ -117,6 +182,8 @@ fn real_main() {
                 }
             }
             "--certified" => {certified=true;}
+            "--check" => check = true,
+            "--time-limit" => i += 1,
             "--at" => {
                 if let Some(raw) = args.get(i+1).filter(|v| v.contains('=')) {
                     pde_point = Some(raw.as_str());
@@ -239,7 +306,7 @@ fn real_main() {
             "--order" => {
                 if let Some(v) = args.get(i + 1) {
                     if let Ok(n) = v.parse::<usize>() {
-                        order = n.min(12);
+                        order = n;
                         system_order = n;
                         order_explicit = true;
                     }
@@ -379,6 +446,10 @@ fn real_main() {
         }
         return;
     }
+    if let Some(result) = rustmath_core::tools::run(&target, &input) {
+        finish(result);
+        return;
+    }
     let ast = if matches!(target.as_str(), "expand" | "simplify" | "factor") {
         rustmath_core::parser::parse_algebra(&input)
     } else {
@@ -453,6 +524,15 @@ fn real_main() {
         "json" | "ast" => {
             println!("{}", serde_json::to_string_pretty(&ast).unwrap_or_default());
         }
+        "matrix" if let Some(result) = rustmath_core::matrix_functions::evaluate_latex(&input) => finish(result),
+        "region" => finish(
+            input
+                .split([';', '\n'])
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| rustmath_core::mathlist_to_expr(&parse_auto(s)))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(|system| rustmath_core::cad::solve_inequalities(&system)),
+        ),
         "matrix" => match rustmath_core::matrix_expr::evaluate_matrix_program(&input, &vars) {
             Ok(v) => println!("{}", v.to_latex()),
             Err(e) => {
@@ -542,7 +622,13 @@ fn real_main() {
                 _ => algebra::collect(&expr, &wrt),
             };
             match out {
-                Some(e) => println!("{}", expr_to_latex(&e)),
+                Some(e) => {
+                    let mut text = expr_to_latex(&e);
+                    for condition in rustmath_core::advice::lost_conditions(&expr, &e) {
+                        text += &format!(",\\quad {condition}");
+                    }
+                    println!("{text}");
+                }
                 None => {
                     eprintln!("Hata: Bu ifade için {target} uygulanamadı (rasyonel katsayılı polinom/rasyonel ifade gerekir).");
                     std::process::exit(2);
@@ -605,9 +691,15 @@ fn real_main() {
             let rep = analyze_mathlist(&ast, &vars);
             if let Some(expr) = rep.expr {
                 match symbolic_integrate(&expr, &wrt) {
-                    Ok(anti) => println!("{}", rustmath_core::calculus::primitive_latex(&anti)),
+                    Ok(anti) => {
+                        println!("{}", rustmath_core::calculus::primitive_latex(&anti));
+                        if check {
+                            report_check(verify::antiderivative(&expr, &anti, &wrt));
+                        }
+                    }
                     Err(e) => {
                         eprintln!("Hata: {}", e);
+                        suggest(&expr, &wrt, |e| symbolic_integrate(e, &wrt).map(|r| rustmath_core::calculus::primitive_latex(&r)));
                         std::process::exit(2);
                     }
                 }
@@ -660,7 +752,16 @@ fn real_main() {
                 _ => rustmath_core::inverse_z_transform(&expr, &from_v, &to_v),
             };
             match result {
-                Ok(res) => println!("{}", expr_to_latex(&res)),
+                Ok(res) => {
+                    println!("{}", expr_to_latex(&res));
+                    if check {
+                        report_check(match target.as_str() {
+                            "laplace" => verify::laplace(&expr, &res, &from_v, &to_v),
+                            "ilaplace" => verify::laplace(&res, &expr, &to_v, &from_v),
+                            _ => Ok(verify::Certainty::Unchecked),
+                        });
+                    }
+                }
                 Err(e) => {
                     eprintln!("Hata: {e}");
                     if target == "ilaplace" {
@@ -703,7 +804,11 @@ fn real_main() {
                     "-inf" | "-oo" | "-infinity" => LimitPoint::NegInfinity,
                     s => LimitPoint::Finite(s.parse::<f64>().unwrap_or(0.0)),
                 };
-                println!("{}", symbolic_limit_exact(&expr, &wrt, pt).to_latex());
+                let result = symbolic_limit_exact(&expr, &wrt, pt);
+                println!("{}", result.to_latex());
+                if check {
+                    report_check(verify::limit(&expr, &wrt, pt, &result));
+                }
             } else {
                 eprintln!("Hata: İfade ayrıştırılamadı.");
                 std::process::exit(2);
@@ -713,6 +818,10 @@ fn real_main() {
             let rep = analyze_mathlist(&ast, &vars);
             if let Some(expr) = rep.expr {
                 let center = point_str.trim().parse::<f64>().unwrap_or(0.0);
+                if order > 60 {
+                    eprintln!("Hata: Taylor serisi en fazla 60. mertebeye kadar hesaplanır.");
+                    std::process::exit(2);
+                }
                 match taylor_series(&expr, &wrt, center, order) {
                     Ok(poly) => println!("{}", expr_to_latex(&poly)),
                     Err(e) => {
@@ -774,13 +883,18 @@ fn real_main() {
             let res = match target.as_str() {
                 "steps-diff" => differentiate_steps(&expr, &wrt),
                 "steps-simplify" => Ok(simplify_steps(&expr)),
-                _ => match expr {
+                _ => match &expr {
                     Expr::Compare(_, _, _) => solve_inequality_steps(&expr, &wrt),
                     _ => solve_equation_steps(&expr, &wrt),
                 },
             };
             match res {
-                Ok(sol) => println!("{}", serde_json::to_string_pretty(&sol).unwrap_or_default()),
+                Ok(sol) => {
+                    println!("{}", serde_json::to_string_pretty(&sol).unwrap_or_default());
+                    if check && target == "steps-solve" && !matches!(expr, Expr::Compare(..)) {
+                        report_check(verify::roots(&expr, &wrt, &sol.result_latex));
+                    }
+                }
                 Err(e) => {
                     eprintln!("Hata: {}", e);
                     std::process::exit(2);
@@ -964,7 +1078,13 @@ fn real_main() {
                 }
             }
             match rustmath_core::dsolve(&expr, &func, &var, &ics) {
-                Ok(sol) => println!("{}", sol.to_latex()),
+                Ok(sol) => {
+                    println!("{}", sol.to_latex());
+                    if check {
+                        // dsolve returns only solutions that satisfied the equation when put back.
+                        report_check(Ok(verify::Certainty::Checked));
+                    }
+                }
                 Err(e) => {
                     eprintln!("ODE Hatası: {e}");
                     std::process::exit(2);
@@ -1007,6 +1127,9 @@ fn real_main() {
                 let (func, inferred) = rustmath_core::infer_ode_func_and_var(&ast, &expr);
                 let var = dsolve_var.clone().unwrap_or(inferred);
                 let order = if order_explicit { order } else { 6 };
+                if order > 12 {
+                    return Err("Skaler ODE serisi en fazla 12. mertebeye kadar hesaplanır".into());
+                }
                 if ics_raw.is_empty() {
                     let x0 = rustmath_core::mathlist_to_expr(&rustmath_core::parse_auto(&point_str)).and_then(|e| rustmath_core::eval(&e, &HashMap::new()))?;
                     return rustmath_core::ode::series::frobenius(&expr, &func, &var, x0, order);

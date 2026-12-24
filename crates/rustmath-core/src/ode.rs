@@ -39,11 +39,17 @@ use crate::parser::parse_auto;
 use crate::poly::{rational_to_expr, UniPoly};
 use crate::rational::Rational;
 
+pub mod delay;
+mod liouville;
 mod oscillator;
 mod reductions;
 pub mod series;
+mod alternatives;
 mod special;
 pub mod systems;
+pub use alternatives::AlternativeSolution;
+
+const CLAIRAUT: &str = "Clairaut denklemi";
 
 /// Result of a symbolic scalar ODE solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +62,10 @@ pub struct OdeSolution {
     pub constants: Vec<String>,
     /// True if `solution` is an implicit relation `F(x, y) = const` rather than `y = f(x)`.
     pub is_implicit: bool,
+    /// Solutions that `solution` does not contain: constant solutions lost by separating the
+    /// variables, the envelope of a Clairaut family, or a second solution of the same initial
+    /// value problem. The list covers first-order equations and need not be complete.
+    pub alternatives: Vec<AlternativeSolution>,
 }
 
 impl OdeSolution {
@@ -72,7 +82,14 @@ impl OdeSolution {
 
     /// Formats the solution equation as LaTeX (`y = ...`).
     pub fn to_latex(&self) -> String {
-        expr_to_latex(&self.solution)
+        let mut out = expr_to_latex(&self.solution);
+        for other in &self.alternatives {
+            out.push_str(&format!(",\\quad\\text{{ayrıca}}\\quad {}", expr_to_latex(&other.solution)));
+            if let Some(condition) = &other.condition {
+                out.push_str(&format!("\\;\\left({}\\right)", expr_to_latex(condition)));
+            }
+        }
+        out
     }
 }
 
@@ -113,6 +130,24 @@ pub fn dsolve(
     ics: &[(f64, usize, f64)],
 ) -> Result<OdeSolution, String> {
     crate::calculus::big_stack(move || {
+        alternatives::reject_shifted_argument(equation, func, var)?;
+        let mut solved = dsolve_main(equation, func, var, ics)?;
+        let residual = normalize_residual(&crate::calculus::products(equation, &[var]), func);
+        let residual = reductions::differentials(residual, func, var)?;
+        if max_deriv_order(&residual, func) == 1 {
+            let general = || dsolve_main(equation, func, var, &[]).ok();
+            solved.alternatives = alternatives::find(&solved, &residual, func, var, ics, general);
+        }
+        Ok(solved)
+    })
+}
+
+fn dsolve_main(
+    equation: &Expr,
+    func: &str,
+    var: &str,
+    ics: &[(f64, usize, f64)],
+) -> Result<OdeSolution, String> {
         if func.is_empty() || var.is_empty() {
             return Err("Fonksiyon ve bağımsız değişken adları boş olamaz.".into());
         }
@@ -176,6 +211,10 @@ pub fn dsolve(
             && let Some(res) = special::try_special_second_order(&residual, func, var, ics, &mut ic_error) {
                 return Ok(res);
             }
+        if order == 2
+            && let Some(res) = liouville::solve(&residual, func, var, ics, &mut ic_error) {
+                return Ok(res);
+            }
 
         if let Some(err) = ic_error {
             return Err(err);
@@ -187,7 +226,6 @@ pub fn dsolve(
              (CLI: `--to rk45`) sayısal çözücüsünü kullanın."
                 .into(),
         )
-    })
 }
 
 /// Convenience wrapper that parses a LaTeX / plain-math ODE string, optionally infers `func`
@@ -1328,7 +1366,19 @@ fn apply_ics_linear_or_general(
                     "Başlangıç koşulu noktası ({var} = {x0}) çözümün tanım kümesi dışında."
                 ));
             };
-            row.push(v);
+            // `sin(π)` is 1.2e-16 in floating point. A value no larger than its change under
+            // rounding of the point itself is zero, and the boundary conditions may be singular.
+            let nearby = |x: f64| {
+                let mut env = env_x0.clone();
+                env.insert(var.to_string(), x);
+                eval_finite(&dc, &env)
+            };
+            let step = 2.0 * f64::EPSILON * x0.abs();
+            let rounding = match (nearby(x0 - step), nearby(x0 + step)) {
+                (Some(low), Some(high)) => (high - low).abs(),
+                _ => 0.0,
+            };
+            row.push(if v.abs() <= rounding { 0.0 } else { v });
         }
         if !is_linear_in_c {
             break;
@@ -1343,7 +1393,8 @@ fn apply_ics_linear_or_general(
     }
 
     if is_linear_in_c {
-        if ics.len() == m {
+        let head_rank = if ics.len() >= m { Matrix::new(rows[..m].to_vec())?.rref().1 } else { 0 };
+        if ics.len() == m && head_rank == m {
             let mat = Matrix::new(rows)?;
             let sol_c = mat.solve_linear_system(&rhs_vals).map_err(|_| {
                 "Başlangıç koşulları tekil bir doğrusal sistem oluşturuyor; sabitler belirlenemedi."
@@ -1355,7 +1406,7 @@ fn apply_ics_linear_or_general(
                 cur = substitute(&cur, c, &expr_c);
             }
             return Ok((simplify_ode_expr(&cur), Vec::new()));
-        } else if ics.len() > m {
+        } else if head_rank == m {
             // Solve using first m linearly independent rows, verify remaining rows
             let mat = Matrix::new(rows[..m].to_vec())?;
             let sol_c = mat.solve_linear_system(&rhs_vals[..m]).map_err(|_| {
@@ -1375,7 +1426,8 @@ fn apply_ics_linear_or_general(
             }
             return Ok((simplify_ode_expr(&cur), Vec::new()));
         } else {
-            // Underdetermined (ics.len() < m): RREF to eliminate pivot constants
+            // Fewer independent conditions than constants (too few, or a singular boundary value
+            // problem such as y'' + y = 0, y(0) = y(π) = 0): RREF to eliminate pivot constants
             let k = ics.len();
             let mut aug = vec![vec![0.0; m + 1]; k];
             for r in 0..k {
@@ -1390,7 +1442,7 @@ fn apply_ics_linear_or_general(
                 if let Some(pc) = (0..m).find(|&c| rref_mat.data[r][c].abs() > 1e-9) {
                     pivot_cols.push((r, pc));
                 } else if rref_mat.data[r][m].abs() > 1e-7 {
-                    return Err("Başlangıç koşulları tutarsız.".into());
+                    return Err("Verilen koşulları sağlayan çözüm yok (koşullar tutarsız).".into());
                 }
             }
             let mut cur = gen_rhs.clone();
@@ -1734,6 +1786,7 @@ fn try_separable(
                     method: "Değişkenlerine ayrılabilir denklem (denge çözümü)".into(),
                     constants: Vec::new(),
                     is_implicit: false,
+                    alternatives: Vec::new(),
                 });
             }
         }
@@ -1802,6 +1855,7 @@ fn try_separable(
                         method: "Değişkenlerine ayrılabilir denklem".into(),
                         constants: Vec::new(),
                         is_implicit: false,
+                        alternatives: Vec::new(),
                     });
                 }
             }
@@ -1813,6 +1867,7 @@ fn try_separable(
                     method: "Değişkenlerine ayrılabilir denklem (kapalı çözüm)".into(),
                     constants: Vec::new(),
                     is_implicit: true,
+                    alternatives: Vec::new(),
                 });
             }
         }
@@ -1828,6 +1883,7 @@ fn try_separable(
                 method: "Değişkenlerine ayrılabilir denklem (kapalı çözüm)".into(),
                 constants: vec![c1],
                 is_implicit: true,
+                alternatives: Vec::new(),
             });
         }
     }
@@ -2640,6 +2696,7 @@ fn solve_exact_mn(
                     method: method.into(),
                     constants: Vec::new(),
                     is_implicit: false,
+                    alternatives: Vec::new(),
                 });
             }
         }
@@ -2649,6 +2706,7 @@ fn solve_exact_mn(
                 method: format!("{method} (kapalı çözüm)"),
                 constants: Vec::new(),
                 is_implicit: true,
+                alternatives: Vec::new(),
             });
         }
         return None;
@@ -2680,6 +2738,7 @@ fn solve_exact_mn(
             method: format!("{method} (kapalı çözüm)"),
             constants: vec![c1],
             is_implicit: true,
+            alternatives: Vec::new(),
         });
     }
 
@@ -2878,6 +2937,7 @@ fn try_bernoulli(
                 method: "Bernoulli denklemi (sıfır çözümü)".into(),
                 constants: Vec::new(),
                 is_implicit: false,
+                alternatives: Vec::new(),
             });
         }
     }
@@ -2927,6 +2987,7 @@ fn try_bernoulli(
                     method: "Bernoulli denklemi".into(),
                     constants: rem_consts,
                     is_implicit: false,
+                    alternatives: Vec::new(),
                 });
             }
         }
@@ -2948,6 +3009,7 @@ fn try_bernoulli(
             method: "Bernoulli denklemi".into(),
             constants: rem_consts,
             is_implicit: false,
+            alternatives: Vec::new(),
         });
     }
     None
@@ -3109,6 +3171,7 @@ fn try_homogeneous_1st(
                         method: "Homojen birinci mertebe denklem".into(),
                         constants: Vec::new(),
                         is_implicit: false,
+                        alternatives: Vec::new(),
                     });
                 }
             }
@@ -3130,6 +3193,7 @@ fn try_homogeneous_1st(
                     method: "Homojen birinci mertebe denklem (kapalı çözüm)".into(),
                     constants: Vec::new(),
                     is_implicit: true,
+                    alternatives: Vec::new(),
                 });
             }
         }
@@ -3173,6 +3237,7 @@ fn try_homogeneous_1st(
                 method: "Homojen birinci mertebe denklem (kapalı çözüm)".into(),
                 constants: vec![c1],
                 is_implicit: true,
+                alternatives: Vec::new(),
             });
         }
     }
@@ -3239,6 +3304,7 @@ fn try_riccati(
             method: "Riccati denklemi".into(),
             constants: Vec::new(),
             is_implicit: false,
+            alternatives: Vec::new(),
         });
     }
 
@@ -3309,7 +3375,7 @@ fn try_clairaut(
         1,
         &[c1],
         ics,
-        "Clairaut denklemi",
+        CLAIRAUT,
         ic_error,
     )
 }
@@ -3343,6 +3409,7 @@ fn finalize_explicit_candidate(
         method: method.into(),
         constants: rem_consts,
         is_implicit: false,
+        alternatives: Vec::new(),
     })
 }
 
@@ -3630,6 +3697,7 @@ fn solve_const_coeff_ivp_laplace(
         method: "Sabit katsayılı doğrusal denklem (Laplace dönüşümü)".into(),
         constants: Vec::new(),
         is_implicit: false,
+        alternatives: Vec::new(),
     })
 }
 

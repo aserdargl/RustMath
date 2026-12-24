@@ -278,6 +278,62 @@ fn translate(e: &Expr, x: &str, r: Q, dir: i128, root: Option<&Root>) -> Option<
     })
 }
 
+/// A pole of `tan`, `cot`, `sec` or `csc` of a linear argument where the whole integrand grows
+/// at least like `1/|x − c|`.
+fn trigonometric_pole(whole: &Expr, e: &Expr, x: &str, lo: f64, hi: f64) -> Option<f64> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    fn has_log(e: &Expr) -> bool {
+        let mut found = matches!(e, Call(f, _) if f.starts_with("ln") || f.starts_with("log"));
+        e.map_children(&mut |c| {
+            found |= has_log(c);
+            Num(0.)
+        });
+        found
+    }
+    let mut hit = None;
+    if let Call(f, u) = e
+        && let Some(shift) = match f.as_str() {
+            "tan" | "sec" => Some(FRAC_PI_2),
+            "cot" | "csc" => Some(0.),
+            _ => None,
+        }
+        && let Some((a, b)) = super::integration_table::as_linear_f64(u, x)
+        && a != 0.
+        && lo.is_finite()
+        && hi.is_finite()
+        && !has_log(whole)
+    {
+        let (p, q) = ((a * lo + b - shift) / PI, (a * hi + b - shift) / PI);
+        let first = (p.min(q) - 1e-12).ceil();
+        for k in 0..64 {
+            let level = first + f64::from(k);
+            if level > p.max(q) + 1e-12 {
+                break;
+            }
+            let c = (level * PI + shift - b) / a;
+            let grows = |side: f64| {
+                let at = |h: f64| eval(whole, &HashMap::from([(x.to_owned(), c + side * h)])).ok().map(f64::abs);
+                let span = hi - lo;
+                let inside = c + side * 1e-3 * span;
+                if inside <= lo || inside >= hi {
+                    return false;
+                }
+                matches!((at(1e-4 * span), at(1e-6 * span)), (Some(u), Some(v)) if u > 0. && v / u > 99.)
+            };
+            if grows(1.) || grows(-1.) {
+                return Some(c);
+            }
+        }
+    }
+    e.map_children(&mut |c| {
+        if hit.is_none() {
+            hit = trigonometric_pole(whole, c, x, lo, hi);
+        }
+        Num(0.)
+    });
+    hit
+}
+
 pub(super) fn check(
     expr: &Expr,
     x: &str,
@@ -290,6 +346,9 @@ pub(super) fn check(
         if k != x {
             e = substitute(&e, k, &Num(*v));
         }
+    }
+    if let Some(at) = trigonometric_pole(&e, &e, x, lo, hi) {
+        return Err(format!("İntegral ıraksak (x = {at} noktasında kutup)"));
     }
     let mut roots = Vec::new();
     scan(&e, x, &mut roots, lo, hi).ok_or(UNKNOWN)?;

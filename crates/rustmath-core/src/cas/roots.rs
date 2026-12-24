@@ -8,6 +8,7 @@ use crate::poly::UniPoly;
 ///
 /// Polynomials are solved over the whole real line. Other expressions are searched on
 /// `[-100, 100]`, plus whatever Newton iterations started near the origin reach beyond it.
+/// The search grid follows the fastest sine or cosine; see [`search_note`] for its limits.
 pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> Vec<f64> {
     let target = match expr {
         Expr::Equation(lhs, rhs) => Expr::Sub(lhs.clone(), rhs.clone()),
@@ -36,9 +37,10 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
     let mut roots = Vec::new();
 
     const STEP: f64 = 0.5;
-    let grid: Vec<(f64, Option<f64>)> = (-200..=200)
+    let cells = i32::try_from(grid_refinement(&substituted, var).0).unwrap_or(1);
+    let grid: Vec<(f64, Option<f64>)> = (-200 * cells..=200 * cells)
         .map(|k| {
-            let x = f64::from(k) * STEP;
+            let x = f64::from(k) * STEP / f64::from(cells);
             (x, f(x))
         })
         .collect();
@@ -111,6 +113,61 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
     }
     roots.sort_by(f64::total_cmp);
     roots
+}
+
+/// Grid cells are never split further than this.
+const MAX_REFINEMENT: u32 = 256;
+
+/// Number of parts of each half-unit cell that gives the oscillating terms of `e` at least
+/// eight samples per period on `[-100, 100]`, whether the limit was reached, and whether `e`
+/// oscillates at all.
+fn grid_refinement(e: &Expr, var: &str) -> (u32, bool, bool) {
+    fn phases(e: &Expr, var: &str, out: &mut Vec<Expr>) {
+        if let Expr::Call(f, a) = e
+            && matches!(f.as_str(), "sin" | "cos" | "tan" | "cot" | "sec" | "csc")
+            && !out.contains(a)
+        {
+            let mut names = std::collections::BTreeSet::new();
+            super::collect_vars(a, &mut names);
+            if names.contains(var) {
+                out.push(a.as_ref().clone());
+            }
+        }
+        e.map_children(&mut |child| {
+            phases(child, var, out);
+            Expr::Num(0.0)
+        });
+    }
+    let mut args = Vec::new();
+    phases(e, var, &mut args);
+    let rates: Vec<Option<Expr>> = args.iter().map(|a| super::differentiate(a, var).ok()).collect();
+    let mut fastest = 0.0_f64;
+    for k in -200..=200 {
+        let env = HashMap::from([(var.to_owned(), f64::from(k) * 0.5)]);
+        // Products of oscillations contain the sum of their frequencies.
+        let rate: f64 = rates
+            .iter()
+            .flatten()
+            .filter_map(|d| eval(d, &env).ok())
+            .filter(|v| v.is_finite())
+            .map(f64::abs)
+            .sum();
+        fastest = fastest.max(rate);
+    }
+    let parts = (0.5 * fastest * 8.0 / std::f64::consts::TAU).ceil().max(1.0);
+    let capped = rates.iter().any(Option::is_none) || parts > f64::from(MAX_REFINEMENT);
+    (parts.min(f64::from(MAX_REFINEMENT)) as u32, capped, !args.is_empty())
+}
+
+/// What a list from [`find_roots`] leaves open for an oscillating equation, which can have
+/// roots outside the searched interval. `None` for polynomials and non-oscillating equations.
+pub(crate) fn search_note(expr: &Expr, var: &str) -> Option<&'static str> {
+    let (_, capped, oscillates) = grid_refinement(expr, var);
+    match (oscillates, capped) {
+        (false, _) => None,
+        (true, false) => Some("yalnızca [-100, 100] aralığı tarandı"),
+        (true, true) => Some("yalnızca [-100, 100] aralığı tarandı; hızlı salınım nedeniyle kök eksik olabilir"),
+    }
 }
 
 type Function<'a> = dyn FnMut(f64) -> Option<f64> + 'a;

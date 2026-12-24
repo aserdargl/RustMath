@@ -287,5 +287,6 @@ pub fn solve_math(expr: &Expr, var: &str) -> Result<MathSolution, String> {
         .map(fmt_clean)
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(sol.finish("Sayısal kökler", text(&format!("{var}≈{{{list}}}"))))
+    let note = crate::cas::search_note(expr, var).map(|n| format!(" ({n})")).unwrap_or_default();
+    Ok(sol.finish("Sayısal kökler", text(&format!("{var}≈{{{list}}}{note}"))))
 }

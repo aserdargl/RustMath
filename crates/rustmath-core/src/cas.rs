@@ -137,9 +137,9 @@ pub fn analyze_mathlist(list: &MathList, vars: &HashMap<String, f64>) -> CasRepo
             let result = match &expr {
                 Expr::Equation(_, rhs) => {
                     // For equations like y = x^2 + 1 or f(x) = ..., evaluate RHS!
-                    eval(rhs, vars)
+                    crate::precision::eval_accurate(rhs, vars)
                 }
-                _ => eval(&expr, vars),
+                _ => crate::precision::eval_accurate(&expr, vars),
             };
 
             CasReport {
@@ -1787,6 +1787,7 @@ fn parse_index_assignment(lower: Option<&MathList>) -> Result<(String, Expr), St
 // ============================================================================
 
 pub fn eval(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
+    crate::limits::tick();
     let value = eval_inner(expr, vars)?;
     if value.is_finite() {
         Ok(value)
@@ -2136,7 +2137,8 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 ("binomial_cdf", [k, n, p]) => Ok(crate::stats::binomial_cdf(k.round().max(0.0) as u64, n.round().max(0.0) as u64, *p)),
                 ("poisson_pmf", [k, lambda]) => Ok(crate::stats::poisson_pmf(k.round().max(0.0) as u64, *lambda)),
                 ("poisson_cdf", [k, lambda]) => Ok(crate::stats::poisson_cdf(k.round().max(0.0) as u64, *lambda)),
-                _ => Err(format!("Bilinmeyen fonksiyon: {}", name)),
+                _ => crate::hypergeometric::eval_call(name, &vals)
+                    .unwrap_or_else(|| Err(format!("Bilinmeyen fonksiyon: {}", name))),
             }
         }
         Expr::Index(_, _) => Err("İndeksli ifade skaler olarak değerlendirilemiyor".into()),
@@ -2570,6 +2572,7 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
 // ============================================================================
 
 pub fn simplify(expr: &Expr) -> Expr {
+    crate::limits::tick();
     let run = || simplify_in_domain(expr, &crate::AssumptionContext::new());
     if needs_big_stack(expr) {
         crate::calculus::big_stack(|| Ok(run())).unwrap_or_else(|_| expr.clone())
@@ -3414,6 +3417,14 @@ fn diff_lambertw_expr(w_expr: Expr, u: &Expr, var: &str) -> Result<Expr, String>
 }
 
 fn diff_call_multi(name: &str, args: &[Expr], var: &str) -> Result<Expr, String> {
+    if let Some((x, rest)) = args.split_last()
+        && let Some(outer) = crate::hypergeometric::derivative(name, args)
+    {
+        if rest.iter().any(|p| contains_var(p, var)) {
+            return Err(format!("`{name}` fonksiyonunun parametresine göre türevi desteklenmiyor"));
+        }
+        return Ok(chain_mul(simplify(&outer), diff_raw(x, var)?));
+    }
     match (name, args) {
         ("atan2", [y, x]) => {
             if !contains_var(y, var) && !contains_var(x, var) {
@@ -4386,6 +4397,7 @@ mod formatting;
 mod notation;
 mod roots;
 pub use roots::find_roots;
+pub(crate) use roots::search_note;
 pub use formatting::*;
 
 // ============================================================================

@@ -233,6 +233,9 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
             ),
             _ => {
                 let rendered: Vec<String> = args.iter().map(|a| expr_to_latex_prec(a, 0)).collect();
+                if let Some(text) = crate::hypergeometric::latex(name, &rendered) {
+                    return text;
+                }
                 let head = if crate::symbols::is_known_function(name) {
                     format!("\\{}", name)
                 } else {

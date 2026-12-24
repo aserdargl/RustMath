@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::bigint::BigInt;
 use crate::cas::{Expr, collect_vars};
-use crate::complex::polynomial_roots_complex;
 use crate::poly::{Monomial, MultiPoly, UniPoly, partial_fractions, rational_to_expr};
 use crate::rational::Rational;
 
@@ -79,6 +79,13 @@ fn divides(g: &UniPoly, f: &UniPoly) -> Option<UniPoly> {
     r.is_zero().then_some(q)
 }
 
+/// Monic common divisor through arbitrary-precision integers.
+pub(crate) fn gcd_exact(a: &UniPoly, b: &UniPoly) -> Option<UniPoly> {
+    let ints = |p: &UniPoly| Some(primitive(p)?.1.coeffs.iter().map(|c| BigInt::from_i128(c.num)).collect::<Vec<_>>());
+    let g = zassenhaus::gcd(ints(a)?, ints(b)?);
+    UniPoly::from_coeffs(g.iter().map(|c| c.to_i128().map(ri)).collect::<Option<_>>()?).monic()
+}
+
 /// Irreducible factors (primitive integer polynomials) of a square-free polynomial.
 fn irreducible_factors(q: &UniPoly) -> Option<Vec<UniPoly>> {
     let (_, mut g) = primitive(q)?;
@@ -90,76 +97,16 @@ fn irreducible_factors(q: &UniPoly) -> Option<Vec<UniPoly>> {
             g = primitive(&rest)?.1;
         }
     }
-    loop {
-        let n = g.degree();
-        if n == 0 {
-            break;
-        }
-        if !(4..=16).contains(&n) {
-            out.push(g);
-            break;
-        }
-        let a = g.leading_coeff().to_f64();
-        let coeffs: Vec<f64> = g.coeffs.iter().map(|c| c.to_f64()).collect();
-        let roots: Vec<C> = polynomial_roots_complex(&coeffs).into_iter().map(|z| (z.re, z.im)).collect();
-        if roots.len() != n {
-            out.push(g);
-            break;
-        }
-        let mut found = None;
-        'search: for d in 2..=n / 2 {
-            for mask in 0u32..(1u32 << n) {
-                if mask.count_ones() as usize != d {
-                    continue;
-                }
-                let mut prod: Vec<C> = vec![(1.0, 0.0)];
-                for i in 0..n {
-                    if mask >> i & 1 == 1 {
-                        let r = roots[i];
-                        let mut next = vec![(0.0, 0.0); prod.len() + 1];
-                        for (k, c) in prod.iter().enumerate() {
-                            next[k + 1].0 += c.0;
-                            next[k + 1].1 += c.1;
-                            let t = cmul(*c, r);
-                            next[k].0 -= t.0;
-                            next[k].1 -= t.1;
-                        }
-                        prod = next;
-                    }
-                }
-                let mut ints = Vec::with_capacity(prod.len());
-                let mut ok = true;
-                for c in &prod {
-                    let (re, im) = (c.0 * a, c.1 * a);
-                    let rounded = re.round();
-                    if im.abs() > 1e-6 * (1.0 + re.abs()) || (re - rounded).abs() > 1e-6 * (1.0 + re.abs()) || rounded.abs() > 1e15 {
-                        ok = false;
-                        break;
-                    }
-                    ints.push(ri(rounded as i128));
-                }
-                if !ok {
-                    continue;
-                }
-                let Some((_, cand)) = primitive(&UniPoly::from_coeffs(ints)) else { continue };
-                if cand.degree() == d
-                    && let Some(rest) = divides(&g, &cand)
-                {
-                    found = Some((cand, rest));
-                    break 'search;
-                }
-            }
-        }
-        match found {
-            Some((f, rest)) => {
-                out.push(f);
-                g = primitive(&rest)?.1;
-            }
-            None => {
-                out.push(g);
-                break;
-            }
-        }
+    if g.degree() == 0 {
+        return Some(out);
+    }
+    let ints: Vec<BigInt> = g.coeffs.iter().map(|c| BigInt::from_i128(c.num)).collect();
+    match zassenhaus::factor(&ints) {
+        // Factors whose coefficients do not fit are left multiplied together.
+        Some(found) if found.iter().flatten().all(|c| c.to_i128().is_some()) => out.extend(found.into_iter().map(|f| {
+            UniPoly::from_coeffs(f.iter().filter_map(BigInt::to_i128).map(ri).collect())
+        })),
+        _ => out.push(g),
     }
     Some(out)
 }
@@ -328,6 +275,7 @@ fn homogeneous_expr(g: &UniPoly, x: &str, y: &str) -> Expr {
 }
 
 mod kronecker;
+mod zassenhaus;
 
 /// Sparse identities checked by multiplying the proposed factors over Q.
 fn sparse_factors(p: &MultiPoly) -> Option<(Expr, Expr)> {
@@ -680,14 +628,7 @@ fn sqrt_rat(q: Rational) -> Option<(Rational, i128)> {
     if n <= 0 {
         return None;
     }
-    let (mut k, mut m, mut f) = (1i128, n, 2i128);
-    while f * f <= m {
-        while m % (f * f) == 0 {
-            m /= f * f;
-            k *= f;
-        }
-        f += 1;
-    }
+    let (k, m) = crate::number_theory::square_part(n);
     Some((Rational::new(k, q.den)?, m))
 }
 
@@ -760,12 +701,16 @@ fn cbrt_rat_latex(r: Rational) -> Option<String> {
     };
     // pull out the largest cube factor of `inner`
     let (mut out, mut rest, mut f) = (1i128, inner, 2i128);
-    while f * f * f <= rest {
+    while f < crate::number_theory::TRIAL_LIMIT && f * f * f <= rest {
         while rest % (f * f * f) == 0 {
             rest /= f * f * f;
             out *= f;
         }
         f += 1;
+    }
+    if rest > 1 && let Some(root) = icbrt(rest) {
+        out = out.checked_mul(root)?;
+        rest = 1;
     }
     let coef = Rational::new(out, den)?;
     let body = if rest == 1 {
@@ -781,7 +726,14 @@ fn cbrt_rat_latex(r: Rational) -> Option<String> {
 }
 
 fn surd_value(a: Rational, b: Rational, m: i128) -> f64 {
-    a.to_f64() + b.to_f64() * (m as f64).sqrt()
+    let (x, y) = (a.to_f64(), b.to_f64() * (m as f64).sqrt());
+    // Opposite signs cancel: a + b√m = (a² - b²m) / (a - b√m) with an exact numerator.
+    if x * y < 0.0
+        && let Some(norm) = rmul(a, a).and_then(|p| rsub(p, rmul(rmul(b, b)?, ri(m))?))
+    {
+        return norm.to_f64() / (x - y);
+    }
+    x + y
 }
 
 /// `√(a + b√m) = √p ± √q` when `a² − b²m` is a rational square (`p, q ≥ 0`).
@@ -880,6 +832,9 @@ struct Root {
 
 fn approx(z: C) -> String {
     let f = |v: f64| {
+        if v != 0.0 && v.abs() < 1e-6 {
+            return crate::complex::format_real_precise(v);
+        }
         let r = (v * 1e10).round() / 1e10;
         let t = format!("{r:.10}");
         let t = t.trim_end_matches('0').trim_end_matches('.');

@@ -88,7 +88,7 @@ fn accept(residual: &Expr, y: Expr, func: &str, x: &str, constants: &[&str], ics
         solution: Expr::Equation(Box::new(var(func)), Box::new(y)),
         method: method.into(),
         constants,
-        is_implicit: false,
+        is_implicit: false, alternatives: Vec::new(),
     })
 }
 

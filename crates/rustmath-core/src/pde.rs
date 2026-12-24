@@ -29,6 +29,7 @@ use crate::poly::UniPoly;
 
 mod multidim;
 mod variable;
+mod waves;
 pub use variable::{PdeEstimate, pdsolve_at};
 pub(crate) use variable::special as spectral_value;
 
@@ -247,6 +248,9 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
             && unknown(b)
         {
             return p.burgers(a, b);
+        }
+        if let Some(found) = p.nonlinear()? {
+            return Ok(found);
         }
         if p.coeffs.values().any(unknown) {
             return Err("Doğrusal olmayan kısmi diferansiyel denklem desteklenmiyor".into());

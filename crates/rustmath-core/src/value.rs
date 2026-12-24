@@ -15,7 +15,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::bigint::{eval_exact_big_rational, BigRational};
-use crate::cas::{eval, mathlist_to_expr, Expr};
+use crate::cas::{mathlist_to_expr, Expr};
 use crate::parser::parse_auto;
 use crate::rational::{eval_exact_rational, Rational};
 
@@ -166,7 +166,7 @@ pub fn evaluate(expr: &Expr, vars: &HashMap<String, Number>) -> Result<Number, S
         }
     let float_vars: HashMap<String, f64> =
         vars.iter().map(|(k, v)| (k.clone(), v.to_f64())).collect();
-    eval(expr, &float_vars).map(Number::Approx)
+    crate::precision::eval_accurate(expr, &float_vars).map(Number::Approx)
 }
 
 /// Arbitrary-precision numeric result (`BigRational` when exact, `f64` when approximate).
@@ -218,7 +218,7 @@ pub fn evaluate_big(expr: &Expr, vars: &HashMap<String, BigNumber>) -> Result<Bi
         }
     let float_vars: HashMap<String, f64> =
         vars.iter().map(|(k, v)| (k.clone(), v.to_f64())).collect();
-    eval(expr, &float_vars).map(BigNumber::Approx)
+    crate::precision::eval_accurate(expr, &float_vars).map(BigNumber::Approx)
 }
 
 /// Parse a formula (LaTeX or plain text) and [`evaluate_big`] it.
@@ -264,7 +264,7 @@ pub fn evaluate_symbolic(expr: &Expr) -> Result<SymbolicValue, String> {
     if let Some(br) = eval_exact_big_rational(&simp, &HashMap::new()) {
         return Ok(SymbolicValue::Rational(br));
     }
-    let val = eval(&simp, &HashMap::new())?;
+    let val = crate::precision::eval_accurate(&simp, &HashMap::new())?;
     let latex = crate::cas::expr_to_latex(&simp);
     if contains_exact_symbolic_structure(&simp) {
         Ok(SymbolicValue::Symbolic { latex, approx: val })

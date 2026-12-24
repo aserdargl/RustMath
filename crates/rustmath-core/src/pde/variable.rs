@@ -81,6 +81,24 @@ pub(super) fn prepare(text: &str) -> Result<String, String> {
     for pair in ["xy", "yx", "xt", "tx", "rt", "tr", "rθ", "θr"] {
         s = s.replace(&format!("_{pair}"), &format!("_{{{pair}}}"));
     }
+    // `u_xxx` would otherwise read as `u_xx · x`.
+    let letters: Vec<char> = s.chars().collect();
+    let mut grouped = String::new();
+    let mut i = 0;
+    while i < letters.len() {
+        grouped.push(letters[i]);
+        i += 1;
+        if letters[i - 1] == '_' {
+            let run = letters[i..].iter().take_while(|c| matches!(c, 'x' | 'y' | 'z' | 't' | 'r' | 'θ')).count();
+            if run > 2 {
+                grouped.push('{');
+                grouped.extend(&letters[i..i + run]);
+                grouped.push('}');
+                i += run;
+            }
+        }
+    }
+    s = grouped;
     for a in 'A'..='Z' {
         if s.contains(&format!("_{a}{a}")) {
             s = s.replace(&format!("_{a}{a}"), &format!("_{{{a}{a}}}"))

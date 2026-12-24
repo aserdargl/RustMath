@@ -908,12 +908,31 @@ pub(super) fn verify_antiderivative(integrand: &Expr, candidate: &Expr, var: &st
         }
 
         if total_checked >= 1 {
-            return true;
+            // An even root or an absolute value can change the branch between two samples.
+            return !(has_branches(integrand) || has_branches(candidate))
+                || pool.iter().all(|&x| {
+                    let mut env = base_env.clone();
+                    env.insert(var.to_string(), x);
+                    let at = |e: &Expr| eval(e, &env).ok().filter(|v| v.is_finite() && v.abs() < 1e11);
+                    match (at(integrand), at(candidate), deriv.as_ref().and_then(at)) {
+                        (Some(f), Some(_), Some(d)) => (d - f).abs() <= 1e-5 * (1.0 + f.abs().max(d.abs())),
+                        _ => true,
+                    }
+                });
         }
     }
 
     // If no valid real domain points exist anywhere (e.g. sqrt(-x^2 - 1)), reject when univariate.
     !free_vars.is_empty()
+}
+
+fn has_branches(e: &Expr) -> bool {
+    let mut found = matches!(e, Expr::Abs(_)) || matches!(e, Expr::Call(f, _) if f == "sqrt" || f == "abs") || matches!(e, Expr::Pow(_, k) if matches!(&**k, Expr::Div(..)) || matches!(&**k, Expr::Num(v) if v.fract() != 0.0));
+    e.map_children(&mut |c| {
+        found |= has_branches(c);
+        Expr::Num(0.0)
+    });
+    found
 }
 
 /// Extract domain-specific probe points from linear/quadratic inner arguments (e.g. sqrt(2*x - 5) -> x > 2.5).

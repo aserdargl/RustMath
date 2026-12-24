@@ -831,9 +831,39 @@ fn exact_inverse(lhs: &Expr, rhs: &Expr, var: &str) -> Option<(&'static str, Str
 }
 
 /// Solve an equation `lhs = rhs` (or `f(var) = 0`) step by step with human-readable rules.
+/// The general solvers go first for equations with parameters, and replace a missing or merely
+/// sampled answer otherwise.
+fn solve_with_general_families(expr: &Expr, var: &str) -> Result<StepSolution, String> {
+    let (lhs, rhs) = match expr {
+        Expr::Equation(l, r) => ((**l).clone(), (**r).clone()),
+        other => (other.clone(), Expr::Num(0.0)),
+    };
+    let general = || {
+        let standard = simplify(&Expr::Sub(Box::new(lhs.clone()), Box::new(rhs.clone())));
+        let (result_latex, rule) = crate::solve_exact::general::solve(&standard, var)?;
+        let mut steps = Vec::new();
+        push_step(
+            &mut steps,
+            "Denklem",
+            format!("Denklem {var} değişkenine göre çözülür."),
+            format!("{} = {}", expr_to_latex(&lhs), expr_to_latex(&rhs)),
+        );
+        push_step(&mut steps, rule, "Bütün gerçel çözümler yazılır.", result_latex.clone());
+        Some(StepSolution { title: format!("Adım Adım Denklem Çözümü ({var})"), steps, result_latex })
+    };
+    let has_parameters = crate::build::free_vars(expr).len() > 1;
+    if has_parameters && let Some(found) = general() {
+        return Ok(found);
+    }
+    match solve_equation_families(expr, var) {
+        Ok(found) if !found.result_latex.contains("\\approx") => Ok(found),
+        other => general().map_or(other, Ok),
+    }
+}
+
 pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
     crate::calculus::big_stack(move || {
-        let mut solution = solve_equation_families(expr, var)?;
+        let mut solution = solve_with_general_families(expr, var)?;
         if let Some(short) = join_opposite_families(&solution.result_latex, var) {
             if let Some(last) = solution.steps.last_mut()
                 && last.latex == solution.result_latex
@@ -1125,8 +1155,9 @@ pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolu
 
             let res = if disc > 0.0 {
                 let s = disc.sqrt();
-                let x1 = (-b - s) / (2.0 * a);
-                let x2 = (-b + s) / (2.0 * a);
+                // -b ∓ s is formed without cancellation; the other root follows from c/a.
+                let q = -0.5 * if b >= 0.0 { b + s } else { b - s };
+                let (x1, x2) = if b >= 0.0 { (q / a, c / q) } else { (c / q, q / a) };
                 push_step(
                     &mut steps,
                     "İki Farklı Reel Kök (Δ > 0)",
@@ -1139,7 +1170,7 @@ pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolu
                         fmt_clean(2.0 * a)
                     ),
                 );
-                let final_r = exact_quadratic_roots(a, b, c, var).unwrap_or_else(|| {
+                let final_r = exact_quadratic_roots(&standard, a, b, c, var).unwrap_or_else(|| {
                     format!("{}_{{1}} = {},\\quad {}_{{2}} = {}", var, fmt_clean(x1), var, fmt_clean(x2))
                 });
                 push_step(&mut steps, "Çözüm Kümesi", "İki reel kök bulundu.", final_r.clone());
@@ -1162,7 +1193,7 @@ pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolu
                 let imag = if im == 1.0 { String::new() } else { fmt_clean(im) };
                 let nice = |v: f64| crate::rational::Rational::from_f64_exact(v).is_some_and(|q| q.den <= 1000);
                 let short = format!(r"{var}_{{1,2}} = {real}\pm {imag}i");
-                let final_r = if nice(re) && nice(im) { short } else { exact_quadratic_roots(a, b, c, var).unwrap_or(short) };
+                let final_r = if nice(re) && nice(im) { short } else { exact_quadratic_roots(&standard, a, b, c, var).unwrap_or(short) };
                 push_step(
                     &mut steps,
                     "Karmaşık Eşlenik Kökler (Δ < 0)",
@@ -1448,10 +1479,15 @@ pub(crate) fn solve_equation_families(expr: &Expr, var: &str) -> Result<StepSolu
                 .join(",\\; ");
             format!("{} \\approx \\left\\{{ {} \\right\\}}", var, joined)
         };
+        let note = crate::cas::search_note(&standard, var);
+        let res = match note {
+            Some(note) => format!("{res}\\quad\\text{{({note})}}"),
+            None => res,
+        };
         push_step(
             &mut steps,
             "Newton-Raphson Sayısal Çözüm",
-            "Analitik kapalı form bulunamadığı için sayısal kök bulma uygulandı.",
+            "Analitik kapalı form bulunamadığı için [-100, 100] aralığında sayısal kök arandı; listenin eksiksiz olduğu kanıtlanmadı.",
             res.clone(),
         );
         Ok(StepSolution {
@@ -1471,6 +1507,19 @@ pub fn solve_inequality_steps(expr: &Expr, var: &str) -> Result<StepSolution, St
         };
         if matches!(op, CmpOp::Eq | CmpOp::Ne) {
             return Err("Eşitsizlik çözümü için <, ≤, > veya ≥ kullanın".into());
+        }
+
+        if crate::build::free_vars(expr).iter().any(|name| name != var) {
+            let standard = simplify(&Expr::Sub(lhs.clone(), rhs.clone()));
+            let result_latex = crate::solve_exact::general::parametric_inequality(&standard, *op, var)?;
+            let mut steps = Vec::new();
+            push_step(
+                &mut steps,
+                "Parametreli Eşitsizlik",
+                "Çözüm, katsayıların ve diskriminantın işaretine göre ayrılır.",
+                result_latex.clone(),
+            );
+            return Ok(StepSolution { title: format!("Adım Adım Eşitsizlik Çözümü ({var})"), steps, result_latex });
         }
 
         let mut steps = Vec::new();
@@ -1651,14 +1700,22 @@ pub fn integrate_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
 }
 
 /// Closed-form roots `(−b ± √Δ)/(2a)` for rational coefficients (e.g. `−2 ± √3`, `1 ± 2i`).
-fn exact_quadratic_roots(a: f64, b: f64, c: f64, var: &str) -> Option<String> {
+///
+/// The coefficients are read from `standard` when it is a rational polynomial, because `a`,
+/// `b` and `c` have already lost the last digits of integers beyond 2^53.
+fn exact_quadratic_roots(standard: &Expr, a: f64, b: f64, c: f64, var: &str) -> Option<String> {
     use crate::rational::Rational;
     let r = |v: f64| {
         let q = Rational::from_f64_exact(v)?;
         (q.den <= 1_000_000).then_some(q)
     };
-    let p = crate::poly::UniPoly::from_coeffs(vec![r(c)?, r(b)?, r(a)?]);
+    let exact = crate::poly::UniPoly::from_expr(standard, var).filter(|p| p.coeffs.iter().all(|c| c.den <= 1_000_000));
+    let large = exact.as_ref().is_some_and(|p| p.coeffs.iter().any(|c| c.num.unsigned_abs() > 1 << 53));
+    let p = match exact {
+        Some(p) => p,
+        None => crate::poly::UniPoly::from_coeffs(vec![r(c)?, r(b)?, r(a)?]),
+    };
     let out = crate::algebra::solve_polynomial_exact(&p, var)?;
-    // Only when it improves on decimals: irrational or complex roots.
-    (out.contains("sqrt") || out.contains('i')).then_some(out)
+    // Only when it improves on decimals: irrational, complex or very large roots.
+    (large || out.contains("sqrt") || out.contains('i')).then_some(out)
 }

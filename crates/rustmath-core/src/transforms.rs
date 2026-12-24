@@ -40,6 +40,7 @@ use crate::poly::{expand, factor_unipoly, rational_to_expr, simplify_radical_int
 use crate::rational::Rational;
 
 mod expansion;
+mod pairs;
 pub(crate) use expansion::gated_sum;
 mod numeric;
 pub use numeric::{InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at};
@@ -57,7 +58,10 @@ pub fn laplace(f: &Expr, t: &str, s: &str) -> Result<Expr, String> {
         }
         let t_var = resolve_input_var(f, t);
         let expanded = expand_for_laplace(f, &t_var);
-        let raw = laplace_expr(&expanded, &t_var, s, 0)?;
+        let raw = match laplace_expr(&expanded, &t_var, s, 0) {
+            Ok(raw) => raw,
+            Err(error) => return pairs::laplace(f, &t_var, s, 0).map(|e| crate::tidy::tidy(&e)).ok_or(error),
+        };
         Ok(simplify_laplace_output(&clean_transform_expr(&raw), s))
     })
 }
@@ -75,7 +79,7 @@ pub fn inverse_laplace(f: &Expr, s: &str, t: &str) -> Result<Expr, String> {
         if let Some(answer) = expansion::formula(&f, &s_var, t) {
             return answer;
         }
-        let raw = inverse_laplace_expr(&f, &s_var, t, 0).map_err(|err| {
+        let raw = inverse_laplace_expr(&f, &s_var, t, 0).or_else(|err| pairs::inverse(&f, &s_var, t).ok_or(err)).map_err(|err| {
             if expansion::candidate(&f, true) {
                 format!("{err}. Sayısal ters dönüşüm için --at ile pozitif bir zaman verin")
             } else {

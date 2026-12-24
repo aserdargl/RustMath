@@ -147,6 +147,11 @@ cargo run -p rustmath-cli -- --to word "\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
 cargo run -p rustmath-cli -- --to eval --var x=3 "x^2 + 2x + 1"
 cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
+cargo run -p rustmath-cli -- --to region "x^2+y^2<1; y>x"
+cargo run -p rustmath-cli -- --to random "X~Normal(mu,sigma); E(X^2); Var(X)"
+cargo run -p rustmath-cli -- --to uncertainty "F/(w*h); F=100±2 N; w=5.0±0.1 mm; h=2.0±0.05 mm; birim=MPa"
+cargo run -p rustmath-cli -- --to codegen "sin(x*y)*exp(x*y); dil=cpp"
+cargo run -p rustmath-cli -- --to integrate --check --time-limit 10 "x^2 e^x"
 ```
 
 ### Textbook algebra and calculus
@@ -232,6 +237,8 @@ cargo build --release --manifest-path crates/rustmath-wasm/Cargo.toml --target w
 - After `m = 15 kg`, `12 m/s` still means metres per second: next to another unit, `m` and `s` keep their unit meaning. A product such as `2*m` uses the variable.
 - `MathWorksheet` passes rows with matrix algebra, sums, calculus or functions of several variables to the scope engine that Studio uses. An undefined name stays an error in `MathWorksheet`, while Studio keeps it symbolic.
 - Evaluating a selected part of a formula in the editor replaces that part by its value. The selection stays unchanged if this would alter the formula, as for `1+2` in `1+2*4`.
+- `--time-limit 10` stops a command after ten seconds with exit code 4 and no partial result. In a program, use `limits::run` with a `Cancel` flag.
+- [`tools/oracle`](tools/oracle) compares random questions with SymPy, mpmath, python-flint and SciPy, and measures the Rubi integration set. Install those packages in a separate Python environment, build `cargo build --release -p rustmath-core --example oracle`, then run `python tools/oracle/check.py target/release/examples/oracle.exe --count 6000`.
 
 Run the [reliability tests](crates/rustmath-core/tests/reliability.rs) with `cargo test -p rustmath-core --test reliability`.
 

@@ -30,6 +30,21 @@ pub(super) fn definite_integrate_with_error_impl(
         return Ok((-v, e, anti));
     }
 
+    // `|p|`, `max`, `floor` … : a smooth integrand on every piece.
+    if base_vars.keys().all(|k| k == var)
+        && let Some(pieces) = piecewise_integral::split(expr, var, lower, upper)
+        && pieces.iter().all(|p| p.2 != *expr)
+        && !piecewise_integral::singular_break(&pieces, var)
+    {
+        let (mut value, mut error) = (0.0, 0.0);
+        for (lo, hi, f) in &pieces {
+            let (v, e, _) = definite_integrate_with_error_impl(f, var, *lo, *hi, base_vars)?;
+            value += v;
+            error += e;
+        }
+        return Ok((value, error, None));
+    }
+
     if let Some((v, error)) = singularities::check(expr, var, lower, upper, base_vars)? {
         return Ok((v, error, None));
     }

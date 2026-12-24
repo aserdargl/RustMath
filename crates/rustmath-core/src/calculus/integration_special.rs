@@ -28,6 +28,9 @@ fn sqrt(a: Expr) -> Expr {
 fn ln_abs(a: Expr) -> Expr {
     call("ln", Expr::Abs(Box::new(a)))
 }
+fn neg_quotient(a: Expr, b: Expr) -> Expr {
+    Expr::Neg(Box::new(div(a, b)))
+}
 fn li2(a: Expr) -> Expr {
     Expr::CallMulti("polylog".into(), vec![n(2.0), a])
 }
@@ -231,10 +234,22 @@ fn trigonometric(p: &Expr, positive: bool, var: &str) -> Option<Expr> {
         ("sin", [a, b, 0.0]) => (a + b, -2.0 * b, sub(div(u, n(2.0)), quarter), 0.5),
         _ => return None,
     };
+    let scale = n(1.0 / (slope * rate));
+    let root = || if positive { sqrt(p.clone()) } else { div(n(1.0), sqrt(p.clone())) };
+    // The radicand is a square: a cos²φ or b sin²φ. The modulus would be 1 or infinite there.
+    if a + b == 0.0 && a > 0.0 {
+        let (s, c) = (call("sin", phi.clone()), call("cos", phi.clone()));
+        let rest = if positive { div(s, c) } else { mul(c, ln_abs(add(call("sec", phi.clone()), call("tan", phi)))) };
+        return Some(mul(scale, mul(root(), rest)));
+    }
+    if a == 0.0 && b > 0.0 {
+        let (s, c) = (call("sin", phi.clone()), call("cos", phi.clone()));
+        let rest = if positive { neg_quotient(c, s) } else { mul(s, ln_abs(call("tan", div(phi, n(2.0))))) };
+        return Some(mul(scale, mul(root(), rest)));
+    }
     if a <= 0.0 {
         return None;
     }
-    let scale = n(1.0 / (slope * rate));
     let (name, front) = if positive { ("EllipticE", sqrt(n(a))) } else { ("EllipticF", div(n(1.0), sqrt(n(a)))) };
     Some(mul(mul(scale, front), elliptic(name, phi, n(-b / a))))
 }

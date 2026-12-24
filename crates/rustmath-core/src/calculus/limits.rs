@@ -237,6 +237,9 @@ fn compose(r: &Series, coeff: impl Fn(usize) -> Expr) -> Series {
 
 /// Taylor composition `f(u)` for functions analytic at the limit of `u`.
 fn call_series(f: &str, u: &Series) -> Option<Series> {
+    if f == "sqrt" {
+        return u.pow(0.5);
+    }
     if u.lead_pow() < -EPS_POW || u.valid_to <= EPS_POW {
         return None;
     }
@@ -271,7 +274,6 @@ fn call_series(f: &str, u: &Series) -> Option<Series> {
         "sinh" => exp(1.0).add(&exp(-1.0).neg()).mul(&half),
         "cosh" => exp(1.0).add(&exp(-1.0)).mul(&half),
         "tanh" => exp(1.0).add(&exp(-1.0).neg()).mul(&exp(1.0).add(&exp(-1.0)).pow(-1.0)?),
-        "sqrt" => u.pow(0.5)?,
         "ln" if c > 0.0 => {
             let scaled = r.mul(&Series::constant(simplify(&div(one(), c0.clone()))));
             let tail = compose(&scaled, |j| if j == 0 { Expr::Num(0.0) } else { ratio(if j % 2 == 1 { 1.0 } else { -1.0 }, j as f64) });
@@ -460,6 +462,18 @@ fn lim_add(whole: &Expr, a: &Expr, b: &Expr, subtract: bool, d: u32) -> Lim {
                 let inner = if subtract { div(*ia.clone(), *ib.clone()) } else { mul(*ia.clone(), *ib.clone()) };
                 return lim0(&Expr::Call(fa.clone(), Box::new(simplify(&inner))), d + 1);
             }
+            // a − ln u = −ln(u e^{−a}), and the exponentials cancel inside.
+            if subtract && let Expr::Call(f, u) = b && f == "ln" && !contains_ln(a) {
+                let inside = scaled_by_exp(u, a);
+                match lim0(&inside, d + 2) {
+                    Lim::Fin(v) if num(&v).is_some_and(|v| v > 0.0) => {
+                        return fin(neg(Expr::Call("ln".into(), Box::new(v))));
+                    }
+                    Lim::PInf => return Lim::NInf,
+                    Lim::Fin(v) if num(&v) == Some(0.0) => return Lim::PInf,
+                    _ => {}
+                }
+            }
             let b = if subtract { neg(b.clone()) } else { b.clone() };
             let ratio = simplify(&div(b, a.clone()));
             match lim0(&ratio, d + 2) {
@@ -520,6 +534,52 @@ fn lim_mul(a: &Expr, b: &Expr, d: u32) -> Lim {
     }
 }
 
+/// `u e^{−a}` with the exponentials of `u` merged.
+fn scaled_by_exp(u: &Expr, a: &Expr) -> Expr {
+    let exp = |e: Expr| Expr::Call("exp".into(), Box::new(simplify(&e)));
+    let shifted = |y: &Expr| exp(Expr::Sub(Box::new(y.clone()), Box::new(a.clone())));
+    match u {
+        Expr::Add(p, q) => add(scaled_by_exp(p, a), scaled_by_exp(q, a)),
+        Expr::Sub(p, q) => Expr::Sub(Box::new(scaled_by_exp(p, a)), Box::new(scaled_by_exp(q, a))),
+        Expr::Mul(c, p) if !contains_var_calc(c, S) => mul((**c).clone(), scaled_by_exp(p, a)),
+        Expr::Call(f, y) if f == "exp" => shifted(y),
+        Expr::Pow(e, y) if matches!(&**e, Expr::Var(v) if v == "e") => shifted(y),
+        other => mul(other.clone(), exp(neg(a.clone()))),
+    }
+}
+
+fn contains_ln(e: &Expr) -> bool {
+    let mut found = matches!(e, Expr::Call(f, _) if f == "ln");
+    e.map_children(&mut |c| {
+        found |= contains_ln(c);
+        one()
+    });
+    found
+}
+
+/// Part of an unbounded `e` with the same growth: `x` for `x + sin x`, `ln p` for `ln(p + q)`
+/// with `q/p → 0`. Dropped terms are bounded, so a quotient by something unbounded keeps its limit.
+fn dominant_part(e: &Expr, d: u32) -> Option<Expr> {
+    match e {
+        Expr::Add(p, q) | Expr::Sub(p, q) => {
+            if matches!(lim0(q, d), Lim::Bounded) {
+                return Some((**p).clone());
+            }
+            matches!(lim0(p, d), Lim::Bounded).then(|| if matches!(e, Expr::Sub(..)) { neg((**q).clone()) } else { (**q).clone() })
+        }
+        Expr::Call(f, u) if f == "ln" => {
+            let Expr::Add(p, q) = &**u else { return None };
+            let small = |p: &Expr, q: &Expr| matches!(lim0(&div(q.clone(), p.clone()), d + 2), Lim::Fin(v) if num(&v) == Some(0.0));
+            let main = if small(p, q) { p } else if small(q, p) { q } else { return None };
+            Some(match &**main {
+                Expr::Call(g, y) if g == "exp" => (**y).clone(),
+                main => Expr::Call("ln".into(), Box::new(main.clone())),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn lim_div(a: &Expr, b: &Expr, d: u32) -> Lim {
     let la = lim0(a, d);
     let lb = lim0(b, d);
@@ -547,7 +607,13 @@ fn lim_div(a: &Expr, b: &Expr, d: u32) -> Lim {
                 None => Lim::Unknown,
             }
         }
-        (Lim::PInf | Lim::NInf, Lim::PInf | Lim::NInf) => lhopital(a, b, d),
+        (Lim::PInf | Lim::NInf, Lim::PInf | Lim::NInf) => match dominant_part(a, d) {
+            Some(main) => lim_div(&main, b, d + 1),
+            None => match dominant_part(b, d) {
+                Some(main) => lim_div(a, &main, d + 1),
+                None => lhopital(a, b, d),
+            },
+        },
         (Lim::Bounded, Lim::Fin(y)) if !is_zero(&y) => Lim::Bounded,
         _ => Lim::Unknown,
     }
@@ -784,7 +850,47 @@ fn defined_on_side(e: &Expr) -> bool {
 fn plausible(e: &Expr, value: &Expr) -> bool {
     let Some(v) = num(value) else { return true };
     let samples: Vec<f64> = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6].iter().filter_map(|&h| sample(e, h)).collect();
-    samples.is_empty() || samples.iter().any(|x| (x - v).abs() <= 1e-2 * (1.0 + v.abs()))
+    let near = |x: f64| (x - v).abs() <= 1e-2 * (1.0 + v.abs());
+    // `(1 - cos(s^10))/s^20` reads 0 in floating point although its limit is 1/2: before a
+    // value is rejected, the samples are repeated with enough digits.
+    samples.is_empty()
+        || samples.iter().any(|&x| near(x))
+        || (1..=6).any(|k| crate::precision::sample(e, S, &power_of_ten(-k)).is_some_and(near))
+}
+
+fn power_of_ten(k: i32) -> crate::BigRational {
+    crate::BigRational::from_int(crate::BigInt::from_i64(10)).pow_i32(k).expect("ten is not zero")
+}
+
+/// The floating-point samples behind a numeric limit have lost their digits to cancellation,
+/// and samples with enough digits do not support the result.
+pub(super) fn contradicts_precise_samples(e: &Expr, var: &str, point: LimitPoint, result: &LimitResult) -> bool {
+    let (center, sides, far): (f64, &[i64], bool) = match point {
+        LimitPoint::Finite(a) => (a, &[1, -1], false),
+        LimitPoint::Right(a) => (a, &[1], false),
+        LimitPoint::Left(a) => (a, &[-1], false),
+        LimitPoint::PosInfinity => (0.0, &[1], true),
+        LimitPoint::NegInfinity => (0.0, &[-1], true),
+    };
+    let Some(center) = crate::BigRational::from_f64_exact(center) else { return false };
+    sides.iter().any(|&side| {
+        [3, 5].iter().any(|&k| {
+            let step = power_of_ten(if far { k } else { -k });
+            let at = center.clone() + step * crate::BigRational::from_int(crate::BigInt::from_i64(side));
+            let env = HashMap::from([(var.to_string(), at.to_f64())]);
+            let Ok(rounded) = eval(e, &env) else { return false };
+            let Some(true_value) = crate::precision::sample(e, var, &at) else { return false };
+            let error = (rounded - true_value).abs();
+            let corrupted = error.is_nan() || error > 1e-3 * true_value.abs().max(1e-3);
+            corrupted
+                && match result {
+                    LimitResult::Finite(v) => (true_value - v).abs() > 1e-2 * (1.0 + v.abs()),
+                    LimitResult::PosInfinity => true_value < 1e6,
+                    LimitResult::NegInfinity => true_value > -1e6,
+                    _ => false,
+                }
+        })
+    })
 }
 
 fn to_result(l: Lim) -> Option<LimitResult> {

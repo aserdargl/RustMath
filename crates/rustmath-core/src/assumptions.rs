@@ -376,17 +376,8 @@ fn simplify_sqrt(arg: &Expr, ctx: &AssumptionContext) -> Expr {
 }
 
 fn extract_square_factor(n: u64) -> (u64, u64) {
-    let mut rem = n;
-    let mut out = 1u64;
-    let mut d = 2u64;
-    while d * d <= rem {
-        while rem.is_multiple_of(d * d) {
-            out *= d;
-            rem /= d * d;
-        }
-        d += if d == 2 { 1 } else { 2 };
-    }
-    (out, rem)
+    let (k, m) = crate::number_theory::square_part(i128::from(n));
+    (k as u64, m as u64)
 }
 
 /// Extract `k` such that `expr == k * pi` where `k` is a `Rational`.

@@ -206,7 +206,7 @@ pub fn directional_derivative(expr: &Expr, vars: &[&str], dir: &[f64]) -> Result
 // Taylor / Maclaurin Series Expansion
 // ============================================================================
 
-fn exact_expr(value: crate::BigRational) -> Expr {
+pub(crate) fn exact_expr(value: crate::BigRational) -> Expr {
     if let Some(r) = value.to_rational() && r.num != i128::MIN {
         return crate::poly::rational_to_expr(r);
     }
@@ -217,6 +217,8 @@ fn exact_expr(value: crate::BigRational) -> Expr {
     if value.num.is_negative() { Expr::Neg(Box::new(result)) } else { result }
 }
 
+mod jets;
+mod piecewise_integral;
 mod removable;
 
 /// Invert (exp(x)-1)/x as a formal power series with constant term 1.
@@ -279,13 +281,17 @@ pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Resul
     let mut fact = BigInt::one();
     let exact_env = BigRational::from_f64_exact(center)
         .map(|v| HashMap::from([(var.to_owned(), v)]));
+    // Rational coefficients come from series arithmetic, without repeated differentiation.
+    let jet = jets::coefficients(&cur, var, center, order);
 
     for k in 0..=order {
         if k > 0 {
             fact = fact * BigInt::from_u128(k as u128);
         }
         let divisor = BigRational::from_int(fact.clone());
-        let coeff = if let Some(value) = exact_env.as_ref()
+        let coeff = if let Some(jet) = &jet {
+            exact_expr(jet[k].clone())
+        } else if let Some(value) = exact_env.as_ref()
             .and_then(|vars| crate::eval_exact_big_rational(&cur, vars))
         {
             exact_expr((value / divisor).expect("factorial is positive"))
@@ -322,13 +328,28 @@ pub fn taylor_series(expr: &Expr, var: &str, center: f64, order: usize) -> Resul
             };
             terms.push(term);
         }
-        if k < order {
+        if k < order && jet.is_none() {
             cur = differentiate(&cur, var)?;
         }
     }
 
     if terms.is_empty() {
         return Ok(Expr::Num(0.0));
+    }
+    if jet.is_some() && center == 0.0 {
+        // Already collected, one term per power; written from the highest power down.
+        return Ok(terms
+            .into_iter()
+            .rev()
+            .reduce(|sum, term| match term {
+                Expr::Neg(t) => Expr::Sub(Box::new(sum), t),
+                Expr::Mul(c, p) => match *c {
+                    Expr::Neg(c) => Expr::Sub(Box::new(sum), Box::new(Expr::Mul(c, p))),
+                    c => Expr::Add(Box::new(sum), Box::new(Expr::Mul(Box::new(c), p))),
+                },
+                term => Expr::Add(Box::new(sum), Box::new(term)),
+            })
+            .unwrap_or(Expr::Num(0.0)));
     }
     let mut iter = terms.into_iter();
     let first = iter.next().unwrap();
@@ -605,7 +626,11 @@ pub fn symbolic_limit_exact(expr: &Expr, var: &str, point: LimitPoint) -> LimitR
     if parameters || limits::has_jump(target) {
         return LimitResult::Undefined("Limit hakkında karar verilemedi".into());
     }
-    numeric_limit(expr, var, point)
+    let result = numeric_limit(expr, var, point);
+    if limits::contradicts_precise_samples(target, var, point, &result) {
+        return LimitResult::Undefined("Limit sayısal olarak güvenilir biçimde hesaplanamadı".into());
+    }
+    result
 }
 
 fn numeric_limit(expr: &Expr, var: &str, point: LimitPoint) -> LimitResult {
@@ -1056,7 +1081,10 @@ pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
     if let Some(result) = &early && !result.conditions.is_empty() {
         return Err(conditional(result));
     }
-    on_big_stack(expr, var, integration::symbolic_integrate_impl).or_else(|original| {
+    symbolic_integrate_plain(expr, var).or_else(|original| {
+        if let Some(anti) = piecewise_integral::integrate(target, var) {
+            return Ok(anti);
+        }
         let result = early.unwrap_or_else(|| crate::risch_integrate_with_conditions(target, var));
         if !result.conditions.is_empty() {
             return Err(conditional(&result));
@@ -1068,6 +1096,18 @@ pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
             crate::RischOutcome::Undecided { .. } => Err(original),
         }
     })
+}
+
+pub(crate) use piecewise_integral::formula_pieces;
+
+/// A sum of fractions as one fraction.
+pub(crate) fn single_fraction(e: &Expr) -> Option<Expr> {
+    let (n, d) = integration_radical::combine_rational(e)?;
+    Some(Expr::Div(Box::new(n), Box::new(d)))
+}
+
+fn symbolic_integrate_plain(expr: &Expr, var: &str) -> Result<Expr, String> {
+    on_big_stack(expr, var, integration::symbolic_integrate_impl)
 }
 
 /// Display additive Risch domain guards as restrictions. Keep the
@@ -1112,16 +1152,18 @@ pub(crate) fn big_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -
     if on_big_stack_now() {
         return f();
     }
+    let limit = crate::limits::current();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 << 20)
             .spawn_scoped(scope, || {
                 BIG.with(|b| b.set(true));
+                crate::limits::adopt(limit);
                 f()
             })
             .map_err(|err| err.to_string())?
             .join()
-            .map_err(|_| "Sembolik hesaplama başarısız oldu".to_string())?
+            .map_err(crate::limits::helper_failed)?
     })
 }
 

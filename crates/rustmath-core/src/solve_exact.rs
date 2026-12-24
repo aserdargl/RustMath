@@ -68,11 +68,13 @@ fn kpi_latex(r: &Rational, k: &str) -> String {
     if r.den == 1 { top } else { format!("\\frac{{{top}}}{{{}}}", r.den) }
 }
 
+pub(crate) mod general;
+
 /// A real number with its exact LaTeX form when known.
 #[derive(Clone, Debug)]
-struct Value {
-    v: f64,
-    latex: String,
+pub(crate) struct Value {
+    pub(crate) v: f64,
+    pub(crate) latex: String,
 }
 
 impl Value {
@@ -98,7 +100,7 @@ fn sqrt_latex(d: i128) -> (i128, i128) {
 }
 
 /// Real roots of a rational polynomial, exact where rational or quadratic.
-fn real_roots(p: &UniPoly) -> Vec<Value> {
+pub(crate) fn real_roots(p: &UniPoly) -> Vec<Value> {
     let mut out = Vec::new();
     let mut cur = p.clone();
     for r in p.rational_roots() {
@@ -155,6 +157,14 @@ fn real_roots(p: &UniPoly) -> Vec<Value> {
             }
         }
         _ => {
+            // Repeated roots are only found reliably factor by factor.
+            if let Some(f) = crate::algebra::factor_poly(&cur)
+                && (f.factors.len() > 1 || f.factors.iter().any(|(_, m)| *m > 1))
+            {
+                out.extend(f.factors.iter().flat_map(|(q, _)| real_roots(q)));
+                out.sort_by(|a, b| a.v.total_cmp(&b.v));
+                return out;
+            }
             let coeffs: Vec<f64> = cur.coeffs.iter().map(|c| c.to_f64()).collect();
             for z in crate::complex::polynomial_roots_complex(&coeffs) {
                 if z.im.abs() < 1e-9 {
@@ -352,7 +362,7 @@ fn choose_kernel(kernels: &[Expr], var: &str) -> Option<Kernel> {
     Some(Kernel::Exp { base, base_latex, g: g? })
 }
 
-fn rational_gcd(a: Rational, b: Rational) -> Rational {
+pub(crate) fn rational_gcd(a: Rational, b: Rational) -> Rational {
     fn gcd(a: i128, b: i128) -> i128 {
         if b == 0 { a.abs() } else { gcd(b, a % b) }
     }
@@ -654,6 +664,11 @@ fn homogeneous_trig(standard: &Expr, var: &str, arg: &Expr) -> Option<Vec<(Trig,
     for t in [-1.3, 0.2, 2.4] {
         let (b, s) = (eval_tc(t, 1.0)?, eval_tc(t, 2.0)?);
         if (s - b * 2f64.powf(n)).abs() > 1e-9 * (1.0 + s.abs()) {
+            return None;
+        }
+        // One ratio can agree by accident: T²C² + 3C − 2 takes the values T² + 1 and 4(T² + 1).
+        let third = eval_tc(t, 3.0)?;
+        if (third - b * 3f64.powf(n)).abs() > 1e-9 * (1.0 + third.abs()) {
             return None;
         }
     }
