@@ -36,6 +36,11 @@ pub(super) fn primitive(e: &Expr, v: &str, a: &mut Answer) -> Run<Expr> {
         a.step("İki doğrusal kökün eşleniği ile rasyonelleştirme");
         return Ok(p);
     }
+    if let Some((p, domain)) = fractional_radical(e, v) {
+        a.step("Rasyonel üs için polinom türevini ayırma");
+        a.condition(domain);
+        return Ok(p);
+    }
     if let Some(p) = reduce_radical(e, v) {
         a.step("Polinom katsayılarıyla R√Q türevini ayırma");
         return Ok(p);
@@ -62,7 +67,7 @@ pub(super) fn primitive(e: &Expr, v: &str, a: &mut Answer) -> Run<Expr> {
 
 // For many cycles a fixed grid can alias the oscillation completely.
 // Integrate the affine phase analytically with a difference identity.
-pub(super) fn wave(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Run<bool> {
+fn wave(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Run<bool> {
     let Expr::Call(name, arg) = e else {
         return Ok(false);
     };
@@ -171,7 +176,7 @@ fn reduce_radical(e: &Expr, v: &str) -> Option<Expr> {
         Call(f, x) if f == "sqrt" => UniPoly::from_expr(x, v),
         _ => None,
     };
-    let (mut p, q) = match e {
+    let (p, q) = match e {
         Div(n, d) => (UniPoly::from_expr(n, v)?, radical(d)?),
         Mul(x, y) => {
             let (a, q) = if let Some(q) = radical(y) {
@@ -192,19 +197,7 @@ fn reduce_radical(e: &Expr, v: &str) -> Option<Expr> {
     if !(2..=16).contains(&degree) || p.degree() > 32 {
         return None;
     }
-    let mut r = UniPoly::zero();
-    let half = (R::from_int(1) / R::from_int(2))?;
-    let dq = q.derivative()?.scale(half)?;
-    while !p.is_zero() && p.degree() + 1 >= degree {
-        let mon = UniPoly::var().pow((p.degree() + 1 - degree) as u32)?;
-        let term = mon.derivative()?.mul(&q)?.add(&mon.mul(&dq)?)?;
-        let k = (p.leading_coeff() / term.leading_coeff())?;
-        r = r.add(&mon.scale(k)?)?;
-        p = p.sub(&term.scale(k)?)?;
-    }
-    if r.is_zero() {
-        return None;
-    }
+    let (r, p) = split_power(p, &q, R::new(1, 2)?)?;
     let root = Call("sqrt".into(), Box::new(q.to_expr(v)));
     let main = Mul(Box::new(r.to_expr(v)), Box::new(root.clone()));
     if p.is_zero() {
@@ -217,9 +210,60 @@ fn reduce_radical(e: &Expr, v: &str) -> Option<Expr> {
     ))
 }
 
+// Solve P = R' Q + alpha R Q' over rational coefficients.
+fn split_power(mut p: UniPoly, q: &UniPoly, alpha: rm::Rational) -> Option<(UniPoly, UniPoly)> {
+    let degree = q.degree();
+    let mut r = UniPoly::zero();
+    let dq = q.derivative()?.scale(alpha)?;
+    while !p.is_zero() && p.degree() + 1 >= degree {
+        let mon = UniPoly::var().pow((p.degree() + 1 - degree) as u32)?;
+        let term = mon.derivative()?.mul(q)?.add(&mon.mul(&dq)?)?;
+        let k = (p.leading_coeff() / term.leading_coeff())?;
+        r = r.add(&mon.scale(k)?)?;
+        p = p.sub(&term.scale(k)?)?;
+    }
+    (!r.is_zero()).then_some((r, p))
+}
+
+fn fractional_radical(e: &Expr, v: &str) -> Option<(Expr, String)> {
+    use Expr::*;
+    use rm::Rational as R;
+    let (p, power, denominator) = match e {
+        Div(a, b) => (a, b, true),
+        Mul(a, b) if matches!(a.as_ref(), Pow(..)) && UniPoly::from_expr(b, v).is_some() => {
+            (b, a, false)
+        }
+        Mul(a, b) => (a, b, false),
+        _ => return None,
+    };
+    let Pow(base, exponent) = power.as_ref() else {
+        return None;
+    };
+    let beta = rm::eval_exact_rational(exponent, &HashMap::new())?;
+    if beta.is_integer() || beta <= R::from_int(0) || beta >= R::from_int(1) {
+        return None;
+    }
+    let q = UniPoly::from_expr(base, v)?;
+    let p = UniPoly::from_expr(p, v)?;
+    if !(1..=16).contains(&q.degree()) || p.degree() > 32 {
+        return None;
+    }
+    let one = R::from_int(1);
+    let alpha = if denominator { (one - beta)? } else { beta };
+    let (r, tail) = split_power(if denominator { p } else { p.mul(&q)? }, &q, alpha)?;
+    if !tail.is_zero() {
+        return None;
+    }
+    let root = Pow(base.clone(), Box::new(rm::poly::rational_to_expr(alpha)));
+    Some((
+        Mul(Box::new(r.to_expr(v)), Box::new(root)),
+        format!("{} > 0", tex(base)),
+    ))
+}
+
 // Phase-aware panels prevent two under-resolved regular grids agreeing
 // spuriously. The order comparison is a numerical estimate, not an enclosure.
-pub(super) fn chirp(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Run<bool> {
+pub(super) fn chirp(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer, q: &Request) -> Run<bool> {
     if !l.is_finite() || !h.is_finite() || l == h {
         return Ok(false);
     }
@@ -243,6 +287,78 @@ pub(super) fn chirp(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Run<bo
     };
     if phase.degree() == 0 || amp.degree() > 12 {
         return Ok(false);
+    }
+    // Integrate by parts over Q while each amplitude is divisible by
+    // the phase derivative. Every step lowers the remaining degree.
+    let mode = q.rounding.unwrap_or_default();
+    let endpoint = || {
+        if q.input.contains('.')
+            || q.input
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_digit() && matches!(w[1], b'e' | b'E'))
+            || [l, h].iter().any(|x| x.fract() != 0. || x.abs() > 1e12)
+            || q.input
+                .split(|c: char| !c.is_ascii_digit())
+                .any(|d| d.len() > 15)
+        {
+            return None;
+        }
+        let d = phase.derivative()?;
+        let mut pending = amp.clone();
+        let mut is_sin = sine;
+        let (mut r, mut s) = (UniPoly::zero(), UniPoly::zero());
+        while !pending.is_zero() {
+            let (quotient, rem) = pending.div_rem(&d)?;
+            if !rem.is_zero() {
+                return None;
+            }
+            if is_sin {
+                s = s.sub(&quotient)?;
+                pending = quotient.derivative()?;
+            } else {
+                r = r.add(&quotient)?;
+                pending = quotient.derivative()?.scale(rm::Rational::from_int(-1))?;
+            }
+            is_sin = !is_sin;
+        }
+        let at = |x| {
+            let x = rm::Rational::from_f64_exact(x)?;
+            let t = phase.eval_rational(x)?;
+            let a = r.eval_rational(x)?;
+            let b = s.eval_rational(x)?;
+            Some(format!("(({a})*sin({t})+({b})*cos({t}))"))
+        };
+        let source = format!("{}-{}", at(h)?, at(l)?);
+        let text = rm::evaluate_decimal_certified(
+            &source,
+            &HashMap::new(),
+            q.digits,
+            match mode {
+                RoundMode::HalfEven => rm::Rounding::HalfEven,
+                RoundMode::HalfAway => rm::Rounding::HalfAway,
+            },
+        )
+        .ok()?;
+        Some((source, text))
+    };
+    if let Some((source, text)) = endpoint() {
+        a.step(format!(
+            "Faz türeviyle kesin uç değerler: {source}. Yuvarlama hatası ≤ 0.5 × 10^(-{})",
+            q.digits
+        ));
+        a.form = Some(SolutionForm::Closed);
+        a.value = text.parse::<f64>().ok().filter(|v| v.is_finite());
+        a.rounding = Some(RoundReport {
+            mode,
+            digits: q.digits,
+            certified: true,
+        });
+        a.success(text, Evidence::Certified);
+        return Ok(true);
+    }
+    if wave(e, v, l, h, a)? {
+        return Ok(true);
     }
     let radius = l.abs().max(h.abs());
     let variation = phase

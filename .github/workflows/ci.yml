@@ -136,7 +136,7 @@ jobs:
           exe=rustmath-cli
           if [[ "$RUNNER_OS" == Windows ]]; then exe+=.exe; fi
           cargo build --locked -p rustmath-cli
-          cargo test --locked -p rustmath-universal --test compatibility --test extensions
+          cargo test --locked -p rustmath-universal --test compatibility --test extensions --test frontiers
           for rev in c09339b819e58829f25ee3d0282213496efbabd6 b1ed0095eb5b44246d5d5b8a9806873488e14d51 827ef5239e82e664b722d213e10379ddc8f967d4; do
             echo "Checking $rev"
             mkdir -p "target/previous/$rev"
@@ -144,6 +144,22 @@ jobs:
             cargo build --locked --manifest-path "target/previous/$rev/Cargo.toml" --target-dir target/legacy -p rustmath-cli
             python tools/check_compatibility.py "target/debug/$exe" --baseline "target/legacy/debug/$exe"
           done
+
+      - name: Check distributed v0.2.0 CLI
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          archive=rustmath-v0.2.0-linux-x86_64.tar.gz
+          exe=rustmath-cli
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            archive=rustmath-v0.2.0-windows-x86_64.zip
+            exe+=.exe
+          fi
+          gh release download v0.2.0 --repo aserdargl/RustMath --pattern "$archive" --dir target
+          python tools/check_distribution.py "target/$archive" --candidate "target/debug/$exe"
 
   package-release:
     name: Package CLI and WASM (${{ matrix.os }})
@@ -173,6 +189,7 @@ jobs:
           cli=target/release/rustmath-cli
           if [[ "$RUNNER_OS" == Windows ]]; then cli+=.exe; fi
           python crates/rustmath-core/tests/check_rounding.py "$cli"
+          python tools/check_enclosures.py "$cli"
       - name: Build the browser module
         run: cargo build --locked --release --manifest-path crates/rustmath-wasm/Cargo.toml --target wasm32-unknown-unknown --target-dir target
       - name: Install matching wasm-bindgen CLI

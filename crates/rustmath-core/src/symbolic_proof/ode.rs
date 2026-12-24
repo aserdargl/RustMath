@@ -240,3 +240,45 @@ fn implicit(
         result_latex: expr_to_latex(&sol.solution),
     })
 }
+
+/// Prove existence and uniqueness for (y^n - g(x)^n)' = 0, y(a) = g(a), including
+/// zeros of g where implicit division by n*y^(n-1) is invalid.
+/// This is uniqueness on the specified level, not for an arbitrary ODE.
+pub fn singular_branch_proof(profile: &str, x: &str, n: u32) -> Result<SymbolicProof, String> {
+    if !(3..=63).contains(&n) || n.is_multiple_of(2) || !variable(x) {
+        return Err("3 ile 63 arasında tek üs ve geçerli değişken gerekli".into());
+    }
+    let g = crate::precision::exact_expression(profile)?;
+    crate::poly::UniPoly::from_expr(&g, x).ok_or("Tek değişkenli polinom gerekli")?;
+    let mut domain = Domain::default();
+    let text = real(&g, &mut domain)?;
+    if !domain.conditions.is_empty() || domain.names.iter().any(|v| v != x) {
+        return Err("Koşulsuz polinom gerekli".into());
+    }
+    let theorem = format!(
+        r#"{}
+import Mathlib.Analysis.Calculus.MeanValue
+open Real
+
+theorem rustmath_singular (a : ℝ) :
+    let g : ℝ → ℝ := fun {x} => {text}
+    ∃! f : ℝ → ℝ, f a = g a ∧
+      ∀ t : ℝ, HasDerivAt (fun z => (f z) ^ {n} - (g z) ^ {n}) 0 t := by
+  intro g
+  refine ⟨g, ⟨rfl, ?_⟩, ?_⟩
+  · intro t
+    simp only [sub_self]
+    exact hasDerivAt_const t (0 : ℝ)
+  · rintro f ⟨ha, hd⟩
+    funext t
+    have ho : Odd ({n} : ℕ) := ⟨{}, by norm_num⟩
+    have h := is_const_of_deriv_eq_zero
+      (f := fun z : ℝ => (f z) ^ {n} - (g z) ^ {n})
+      (fun z => (hd z).differentiableAt) (fun z => (hd z).deriv) t a
+    apply (ho.strictMono_pow (R := ℝ)).injective
+    exact sub_eq_zero.mp (by simpa only [ha, sub_self] using h)
+"#,
+        super::IMPORTS, n / 2
+    );
+    Ok(SymbolicProof { theorem, hypotheses: vec![], result_latex: expr_to_latex(&g) })
+}

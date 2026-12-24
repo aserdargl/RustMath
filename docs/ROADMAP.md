@@ -248,9 +248,18 @@ Son koşuda RustMath’in 651 testi geçti. Harici Lean/Mathlib gerektiren 12 te
 
 Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştırılan 13 Lean/Mathlib testi ve 5 WASM testi geçti. 1.000 referans soru eşleşti. Son eksen ve katsayı düzeltmeleri ayrıca 8 PDE ve 5 çözücü testiyle denetlendi. Windows test arşivi, önceki yerel CLI ile 8 örnek ve şema sürümleri arasında 3 JSON örneği doğrulandı.
 
+### Cebirsel uzantılar, tekil dallar ve sürüm denetimleri
+
+1. **İntegraller** — Rasyonel kuvvetlerde polinom türevi ayrıştırılabiliyor. Salınımlı integrallerde faz türevine art arda kalansız bölme mümkünse uç değerler kesin ifadeye dönüştürülüyor. Garantili yuvarlama başarısızsa sayısal yöntemin hata tahmini ayrı tutuluyor.
+2. **Diferansiyel denklemler** — Tek kuvvetli polinom profilinde türev farkı sıfır ve ilk değerler eşitse varlık ve teklik Lean ile doğrulanıyor. Isı ve dalga kutularında karşılıklı yüzlerden kurulabilen polinom dışı ifadeler de sınanıyor.
+3. **Optimizasyon** — Dışbükey olmayan polinomlarda Sturm işaret denetimi ve negatif olmayan çift kuvvetlerin sıfır minimumu destekleniyor. Garantili yuvarlamaya softplus, logit, normalpdf ve erfcx eklendi.
+4. **Sürümler** — v0.2.0 için yayımlanmış Windows ve Linux arşivlerinin SHA-256 değerleri sabitlendi. Windows ve WSL Ubuntu üzerinde ikililer sekizer örneği geçti. Windows’ta güncel CLI çıktıları ile üç JSON örneği de denetlendi. v0.1.0 ve v0.1.1 için yayımlanmış ikili bulunmadığından CI etiketli kaynakları derliyor.
+
+25 Aralık 2026 yerel doğrulamasında 662 çalışma alanı testi ve ayrı koşudaki 14 Lean/Mathlib testi geçti. Son integral değişiklikleri 13 odaklı test ve CLI testleriyle tekrar denetlendi. 1.000 referans soru ve 80 basamakla hesaplanan 100 bağımsız karşılaştırma eşleşti. Clippy ile Python ve WASM derleme kontrolleri geçti.
+
 ### Açık sınırlar
 
-- Genel cebirsel uzantılar ve salınımlı integrallerde ispatlı hata sınırları.
-- Tekil örtük dallarda varlık ve teklik ispatları, polinomla temsil edilemeyen genel PDE sınırları.
-- Dışbükey olmayan problemlerde genel küresel sertifikalar ve aralık hesabının desteklemediği fonksiyonlar.
-- Geçmişte dağıtılmış ikililerin doğrudan sınanması ve üç işletim sisteminde CI sonuçlarının doğrulanması.
+- Genel cebirsel uzantılar ve kısmi integrasyonun sonlanmadığı salınımlı ifadeler için ispatlı hata sınırı.
+- Çok dallı veya tek olmayan örtük başlangıç değer problemleri ve yüzlerden afin ara değerlemeyle kurulamayan genel PDE koşulları.
+- Çok değişkenli genel dışbükey olmayan optimizasyonda küresel eniyilik ve rasyonel olmayan adayların sertifikaları.
+- Güncel kaynakların üç işletim sisteminde uzak CI doğrulaması. v0.2.0 için macOS ikilisi yayımlanmadı.

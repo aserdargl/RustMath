@@ -335,7 +335,7 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
     let (mut rhs, mut method) = if p.axes.is_empty() { p.whole()? } else { p.separate()? };
     if let Some(w) = carrier {
         rhs = simplify(&add(w, rhs));
-        method.push_str(" + polinom sınır kaldırma");
+        method.push_str(" + doğrulanmış sınır kaldırma");
     }
     if !p.params.is_empty() && !transport {
         method.push_str(" (yayılım katsayısı > 0)");
@@ -347,26 +347,31 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
 }
 
 impl ProblemNd {
-    /// u = w + v. Interpolate a polynomial solution between
+    /// u = w + v. Interpolate a smooth solution between
     /// opposite faces, then check every face before solving for v.
     fn lift_faces(&mut self) -> Result<Option<Expr>, String> {
         if self.initial.is_none() || self.axes.iter().all(|b| is_zero(&b.values.0) && is_zero(&b.values.1)) {
             return Ok(None);
         }
-        let error = "Yüzler tek bir polinom çözümüyle uyuşmuyor.";
+        let error = "Yüzler doğrulanabilen tek bir çözümle uyuşmuyor.";
         let canonical = |f: &Expr| crate::poly::MultiPoly::from_expr(f).map(|p| p.to_expr());
+        let agrees = |l: &Expr, r: &Expr| {
+            let (a, b) = (simplify(l), simplify(r));
+            a == b || crate::algebra::rational_identity(&a, &b) == Some(true)
+        };
         let vars: Vec<_> = self.coordinates.iter().map(String::as_str).collect();
         // A solution may be affine along only one axis. Never clear a face
         // until the candidate satisfies the operator and every trace.
         let candidate = self.axes.iter().zip(&self.coordinates).find_map(|(b, x)| {
             let (l, r) = b.values.clone();
             let s = var(x);
-            let w = canonical(&match b.ends {
+            let interpolant = match b.ends {
                 (End::Dirichlet, End::Dirichlet) => add(l.clone(), mul(s, div(sub(r, l), b.length.clone()))),
                 (End::Dirichlet, End::Neumann) => add(l, mul(s, r)),
                 (End::Neumann, End::Dirichlet) => add(r, mul(sub(s, b.length.clone()), l)),
                 _ => return None,
-            })?;
+            };
+            let w = canonical(&interpolant).unwrap_or_else(|| simplify(&interpolant));
             let lap = crate::calculus::laplacian(&w, &vars).ok()?;
             let dt = differentiate(&w, "t").ok()?;
             let (lhs, rhs) = match &self.op {
@@ -376,7 +381,7 @@ impl ProblemNd {
                 Operator::Wave { speed2 } => (differentiate(&dt, "t").ok()?, mul(speed2.clone(), lap)),
                 _ => return None,
             };
-            if crate::algebra::rational_identity(&lhs, &rhs) != Some(true) {
+            if !agrees(&lhs, &rhs) {
                 return None;
             }
             for (face, coord) in self.axes.iter().zip(&self.coordinates) {
@@ -385,7 +390,7 @@ impl ProblemNd {
                     (face.ends.1, face.length.clone(), &face.values.1),
                 ] {
                     let trace = if kind == End::Dirichlet { w.clone() } else { differentiate(&w, coord).ok()? };
-                    if crate::algebra::rational_identity(&substitute(&trace, coord, &pos), data) != Some(true) {
+                    if !agrees(&substitute(&trace, coord, &pos), data) {
                         return None;
                     }
                 }

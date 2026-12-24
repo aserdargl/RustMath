@@ -91,7 +91,7 @@ pub mod solvers;
 pub mod solve_exact;
 pub mod special;
 pub mod symbolic_proof;
-pub use symbolic_proof::{conditional_symbolic_proof, ode_proof, SymbolicOperation, SymbolicProof, symbolic_proof};
+pub use symbolic_proof::{conditional_symbolic_proof, ode_proof, singular_branch_proof, SymbolicOperation, SymbolicProof, symbolic_proof};
 pub mod speech;
 pub mod stats;
 pub mod steps;

@@ -140,3 +140,16 @@ fn implicit_theorem_includes_partials_and_level() {
 fn regular_implicit_branch_verifies() {
     accept(&[ode_proof("y'=x/(1+y^2)", None, &["y(0)=1"]).unwrap()]);
 }
+
+#[test]
+fn singular_level_rejects_ambiguous_branches() {
+    assert!(rustmath_core::singular_branch_proof("x", "x", 2).is_err());
+    assert!(rustmath_core::singular_branch_proof("1/x", "x", 3).is_err());
+    assert!(rustmath_core::singular_branch_proof("x^2-1", "x", 3).unwrap().theorem.contains("∃!"));
+}
+
+#[test]
+#[ignore = "requires Lean and Mathlib"]
+fn singular_level_verifies() {
+    accept(&[rustmath_core::singular_branch_proof("x^2-1", "x", 3).unwrap()]);
+}

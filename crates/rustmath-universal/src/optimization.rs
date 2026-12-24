@@ -250,7 +250,7 @@ pub(super) fn compute(q: &Request, a: &mut Answer, e: &Expr) -> Run {
         .zip(x.iter().map(f64::to_string))
         .collect();
     let certificate = convex::certify(q, e, opts, x);
-    let global = certificate.is_some();
+    let method = certificate.as_ref().map(|c| c.method);
     a.optimization = Some(OptimizationReport {
         global_certificate: certificate,
         method: opts.method,
@@ -285,10 +285,10 @@ pub(super) fn compute(q: &Request, a: &mut Answer, e: &Expr) -> Run {
         ),
         Evidence::Numeric,
     );
-    if global {
-        a.step(
-            "Kesin rasyonel Hessian ve KKT denetimi, sertifikalı nokta global_certificate alanında",
-        );
+    if let Some(method) = method {
+        a.step(format!(
+            "Küresel minimum denetimi ({method}), kesin nokta global_certificate alanında"
+        ));
     } else {
         a.condition("Yerel aday, küresel eniyilik kanıtlanmadı".into());
     }

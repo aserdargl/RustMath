@@ -18,13 +18,17 @@ def invoke(cli, mode, source):
     ).strip()
 
 
-def compare(candidate, baseline=None):
+def check_values(candidate, baseline=None):
     for expr, expected in CASES.items():
         current = float(Fraction(invoke(candidate, "eval", expr)))
         reference = float(Fraction(invoke(baseline, "eval", expr))) if baseline else expected
         if not all(math.isclose(value, expected, rel_tol=1e-12, abs_tol=1e-14)
                    for value in (reference, current)):
             raise ValueError(f"{expr} expected {expected}, baseline {reference}, current {current}")
+
+
+def compare(candidate, baseline=None):
+    check_values(candidate, baseline)
     for expr in ["x^2=4", "1/3+1/6", "diff(x^3,x)"]:
         legacy = json.loads(invoke(candidate, "universal", expr))
         request = json.dumps({"schema_version": 1, "input": expr})

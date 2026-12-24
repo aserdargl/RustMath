@@ -187,7 +187,7 @@ cargo run -p rustmath-cli -- --to universal-json '{"task":"units","input":"12 [k
 
 `{"task":"ode_system","input":"x'=y;y'=-x","initial_conditions":["x(0)=1","y(0)=0"],"point":1}` isteği RK45 ile t=1 değerlerini verir. `point` yerine `"order":6` ile Taylor açılımı istenebilir. PDE için `task` değeri `pde`, kalan sınır ve başlangıç verileri `initial_conditions` listesidir.
 
-Kutu yüzlerinde karşılıklı iki yüzden üretilen polinom zamana bağlı olabilir. Çözücü bu polinomu bütün yüzlerde ve PDE içinde denetler. Risch yönteminin karar veremediği ifadeler için elementer ilkel fonksiyonun olmadığı sonucuna varılmaz.
+Kutu yüzlerinde karşılıklı iki yüzden üretilen ifade zamana bağlı olabilir. Çözücü bu ifadeyi bütün yüzlerde ve PDE içinde denetler. Risch yönteminin karar veremediği ifadeler için elementer ilkel fonksiyonun olmadığı sonucuna varılmaz.
 
 ## Yedinci geliştirme paketi
 
@@ -245,7 +245,11 @@ Senkron `solve_universal_json` çağrısında tarayıcı zaman aşımı yoktur. 
 
 `integrate((7*x^5+4*x^2+2)/sqrt(x^5+x^2+1),x)` için bir ilkel fonksiyon `2*x*sqrt(x^5+x^2+1)` olur. Çözücü `P/√Q` ifadesinden `(R√Q)'` terimini çıkarıp kalanı yeniden ele alır. Kalan çözülemezse elementer bir ilkel fonksiyonun imkânsız olduğu sonucu çıkarılamaz.
 
-`integrate(x*cos(1000*x^2),x,0,1)` gibi sonlu aralıklı örneklerde faz türevi için hesaplanan üst sınır alt aralık sayısını belirler. 12 ve 20 düğümlü Gauss–Legendre sonuçlarının farkı sayısal hata tahminidir. Bu fark kesin hata sınırı sağlamaz.
+`integrate((13*x^5+3)/(x^5+1)^(1/3),x)` için `3*x*(x^5+1)^(2/3)` elde edilir. `P/Q^b` ve `P*Q^b` biçimlerinde `0 < b < 1`, `Q > 0` koşullarıyla polinom türevinden kalan sıfırsa yöntem çalışır.
+
+`integrate(x*cos(1000*x^2),x,0,1)` için kesin sonuç `sin(1000)/2000` olur. `integrate(x^3*cos(200*x^2),x,0,1)` için iki adım gerekir. Her adımda genlik fazın türevine kalansız bölünürse ve uç değerler aralık hesabıyla yuvarlanabilirse `rounding.certified` doğru döner. Tam sayı sınırlarda metin sonucunun mutlak hata sınırı son ondalık basamağın yarısıdır. `value` ayrıca ikili kayan noktaya dönüştürülür.
+
+`integrate(x*cos(1000*x^3),x,0,1)` gibi diğer sonlu aralıklı örneklerde faz türevi için hesaplanan üst sınır alt aralık sayısını belirler. 12 ve 20 düğümlü Gauss–Legendre sonuçlarının farkı sayısal hata tahminidir. Bu fark kesin hata sınırı sağlamaz.
 
 ### Diferansiyel denklemler
 
@@ -253,15 +257,25 @@ Senkron `solve_universal_json` çağrısında tarayıcı zaman aşımı yoktur. 
 {"task":"ode_system","input":"x'=x*y;y'=-x*y","initial_conditions":["x(0)=0.5","y(0)=0.5"],"point":1}
 ```
 
-Ortak başlangıç zamanlı 2–8 açık birinci derece denklem için RK45 iki toleransta çalışır. Örnekte `x(1) ≈ 0.731058579` bulunur. Örtük polinom ODE dallarında Lean çıktısı kısmi türevleri, başlangıç seviyesini ve düzenli noktadaki `-F_x/F_y` eğiminin denklemi sağladığını denetler. Dalın varlığını ya da tekliğini ispatlamaz.
+Ortak başlangıç zamanlı 2–8 açık birinci derece denklem için RK45 iki toleransta çalışır. Örnekte `x(1) ≈ 0.731058579` bulunur. Örtük polinom ODE dallarında Lean çıktısı kısmi türevleri, başlangıç seviyesini ve düzenli noktadaki `-F_x/F_y` eğiminin denklemi sağladığını denetler. Bu denetim tek başına varlık ve teklik sağlamaz.
 
-`pde(u_t=u_xx+u_yy,u(0,y,t)=y^2+2t,u(1,y,t)=y^2+2t,u(x,0,t)=2t,u(x,1,t)=1+2t,u(x,y,0)=y^2)` için `u=y²+2t` elde edilir. Dalga denkleminde başlangıç hızı da hesaba katılır. Yöntem, yüzlerden kurulabilen ve denklemi sağlayan polinomlarla sınırlıdır.
+`rustmath_core::singular_branch_proof("x^2-1", "x", 3)` özel bir başlangıç değer probleminin Lean ispatını üretir. `g(x)=x²−1` ve herhangi bir `a` için `(yⁿ−gⁿ)′=0`, `y(a)=g(a)` koşullarının tek gerçek çözümü `y=g` olur. İspat, farkın sabit olduğunu ve tek kuvvetin birebirliğini kullanır. Böylece `g=0` noktalarında türeve bölme gerekmez. Profil tek değişkenli polinom, üs 3–63 arasında tek sayı olmalıdır.
+
+`pde(u_t=u_xx+u_yy,u(0,y,t)=y^2+2t,u(1,y,t)=y^2+2t,u(x,0,t)=2t,u(x,1,t)=1+2t,u(x,y,0)=y^2)` için `u=y²+2t` elde edilir. Dalga denkleminde başlangıç hızı da hesaba katılır. Karşılıklı yüzlerden biri boyunca afin bir ifade kurulabiliyorsa polinom dışı sınırlar da denenir. Örneğin `u=sin(y+t)` dalga çözümünde başlangıç değeri `sin(y)`, başlangıç hızı `cos(y)` olur. Denklem veya yüz eşitliklerinden biri doğrulanamazsa bu yöntem sonuç vermez.
 
 ### Küresel minimum ve yuvarlama
 
-`optimize(x^2+2*y^2,x=0,y=0,constraint(x+y=1))` örneğinde `optimization.global_certificate` alanı `(2/3,1/3)` noktasında `2/3` minimumunu verir. Sayısal çözüm etkin kısıtları önerir. Dışbükeylik, uygunluk, çarpan işaretleri ve durağanlık rasyonel aritmetikle denetlenir. Amaç ikinci dereceden dışbükey, kısıtlar afin veya kutu biçiminde olmalıdır. Katsayıları tam sayı veya kesir olarak yazın. Tekil sistemlerde veya aritmetik sınırlar aşılırsa sertifika çıkmayabilir. Sayısal sonuç ve sertifika ayrı alanlardır.
+`optimize(x^2+2*y^2,x=0,y=0,constraint(x+y=1))` örneğinde `optimization.global_certificate` alanı `(2/3,1/3)` noktasında `2/3` minimumunu verir. Sayısal çözüm etkin kısıtları önerir. Dışbükeylik, uygunluk, çarpan işaretleri ve durağanlık rasyonel aritmetikle denetlenir. KKT yönteminde amaç ikinci dereceden dışbükey, kısıtlar afin veya kutu biçiminde olmalıdır. Katsayıları tam sayı veya kesir olarak yazın. Tekil sistemlerde veya aritmetik sınırlar aşılırsa sertifika çıkmayabilir. Sayısal sonuç ve sertifika ayrı alanlardır.
 
-`certified(cbrt(-2),20)` ve `certified(\operatorname{normalcdf}(1),20)` desteklenir. `expm1`, `log1p`, `logistic` ve `sinc` için aynı `\operatorname` biçimini kullanın. Burada `sinc(x)=sin(x)/x` olarak tanımlanır.
+`global_certificate.method` üç yöntemden birini bildirir.
+
+- `convex_kkt` yukarıdaki dışbükeylik ve kısıt denetimini kullanır.
+- `sturm_sign` tek değişkenli, en çok 24. dereceden bir polinomdan aday değeri çıkarır. Farkın baş katsayısı pozitif, derecesi çift ve tek katlılıkta gerçek kökü yoksa fark hiçbir yerde negatif olamaz. Örneğin `optimize(x^4-2*x^2,x=1)` için minimum −1 olur.
+- `nonnegative_powers` negatif olmayan sabitler ve çift kuvvetlerin toplam veya çarpımlarında sıfır değerine ulaşan uygun noktayı doğrular. Örneğin `optimize((x*y-1)^2+(x-y)^2,x=1,y=1)` için minimum sıfırdır.
+
+Son iki yöntemde adayın koordinatları paydası en fazla 1024 olan rasyonellere dönüştürülür. Kısıtlar ve minimum değeri bu noktada yeniden hesaplanır. Bu denetimler tüm yerel minimumları aramaz.
+
+`certified(cbrt(-2),20)` ve `certified(\operatorname{normalcdf}(1),20)` desteklenir. `expm1`, `log1p`, `logistic` ve `sinc` için aynı `\operatorname` biçimini kullanın. Burada `sinc(x)=sin(x)/x` olarak tanımlanır. Aynı sözdizimiyle `softplus`, `logit`, `normalpdf` ve `erfcx` de kullanılabilir. `certified(\operatorname{normalpdf}(0),12)` sonucu `0.398942280401` olur. `logit` girdisi sıfır ile bir arasında olmalıdır.
 
 ## Yanıtın yorumlanması
 

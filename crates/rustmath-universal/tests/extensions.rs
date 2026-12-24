@@ -64,7 +64,7 @@ fn exact_kkt() {
     let b = cert("optimize(x^2+2*y^2,x=0,y=0,constraint(x+y=1))");
     assert_eq!(b["minimum"], "2/3", "{b}");
     assert_eq!(b["point"]["x"], "2/3");
-    assert!(cert("optimize(x^4-2*x^2,x=1)").is_null());
+    assert!(cert("optimize(x^4-2*x^2,x=0)").is_null());
     assert!(cert("optimize(x^2-y^2,x=0,y=0)").is_null());
     assert!(cert("optimize(x^2+y^2,x=0,y=0,constraint(x^2+y^2<=1))").is_null());
     assert!(cert("optimize((x-1.00000000000000001)^2,x=0)").is_null());

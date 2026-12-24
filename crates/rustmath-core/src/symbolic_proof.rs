@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod notation;
 mod ode;
 use notation::{canonical, nonnegative, positive};
-pub use ode::ode_proof;
+pub use ode::{ode_proof, singular_branch_proof};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolicOperation {

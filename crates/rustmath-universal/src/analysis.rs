@@ -67,10 +67,7 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             if l.is_nan() || h.is_nan() || l == h && l.is_infinite() {
                 return Err(fail(Reason::Domain, "Geçersiz integral sınırları"));
             }
-            if integrals::sine_root(e, &v, l, h, a)?
-                || integrals::wave(e, &v, l, h, a)?
-                || integrals::chirp(e, &v, l, h, a)?
-            {
+            if integrals::sine_root(e, &v, l, h, a)? || integrals::chirp(e, &v, l, h, a, q)? {
                 return Ok(());
             }
             if let Some(y) = exact::integral(e, &v, l, h) {

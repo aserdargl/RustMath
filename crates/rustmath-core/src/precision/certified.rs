@@ -403,6 +403,12 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
                 "sinc" if x.0.is_zero() && x.1.is_zero() => one,
                 "sinc" => trig(&x,s)?.0.div(&x,s)?,
                 "normalcdf" => one.add(&increasing(&x.div(&sqrt(&one.times(2),s)?,s)?,|v| erf_point(v,s))?).over(&z(2)),
+                "softplus" => ln(&one.add(&exp(&x, s)?), s)?,
+                "logit" if x.0.is_positive() && x.1 < *s => ln(&x.div(&one.add(&x.neg()), s)?, s)?,
+                "normalpdf" => exp(&x.mul(&x, s).neg().over(&z(2)), s)?
+                    .div(&sqrt(&pi(s)?.times(2), s)?, s)?,
+                "erfcx" => exp(&x.mul(&x, s), s)?.mul(
+                    &one.add(&increasing(&x, |v| erf_point(v, s))?.neg()), s),
                 "exp" => exp(&x, s)?,
                 "ln" => ln(&x, s)?,
                 "log" => ln(&x, s)?.div(&ln(&one.times(10), s)?, s)?,

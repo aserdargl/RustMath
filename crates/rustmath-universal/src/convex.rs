@@ -1,4 +1,4 @@
-//! Exact global minimum certificate for a convex quadratic on a polyhedron.
+//! Exact certificates for quadratic programs and polynomial global minima.
 //! Floating-point values only suggest the active set. All certificate
 //! equations, signs, feasibility and the objective are recomputed over Q.
 use super::*;
@@ -6,6 +6,7 @@ use rm::{Rational as R, poly::MultiPoly};
 type Row = Vec<R>;
 #[derive(Debug, Serialize)]
 pub struct GlobalCertificate {
+    pub method: &'static str,
     pub point: BTreeMap<String, String>,
     pub minimum: String,
     pub active: Vec<String>,
@@ -157,8 +158,6 @@ pub(super) fn certify(
     }
     let vars = &q.variables;
     let n = vars.len();
-    let p = polynomial(e, vars)?;
-    let pivots = psd(p.h.clone())?;
     let mut constraints = opts
         .constraints
         .iter()
@@ -176,6 +175,28 @@ pub(super) fn certify(
             ));
         }
     }
+    let Some(p) = polynomial(e, vars) else {
+        let (x, minimum, method) = nonconvex(e, vars, near)?;
+        for (g, b, eq, _) in &constraints {
+            let value = dot(g, &x)?;
+            if value > *b || (*eq && value != *b) {
+                return None;
+            }
+        }
+        return Some(GlobalCertificate {
+            method,
+            point: vars
+                .iter()
+                .cloned()
+                .zip(x.iter().map(ToString::to_string))
+                .collect(),
+            minimum: minimum.to_string(),
+            active: vec![],
+            multipliers: vec![],
+            hessian_pivots: vec![],
+        });
+    };
+    let pivots = psd(p.h.clone())?;
     let active: Vec<_> = constraints
         .iter()
         .filter(|(g, b, eq, _)| {
@@ -225,6 +246,7 @@ pub(super) fn certify(
     }
     let minimum = ((p.c + dot(&p.g, x)?)? + (dot(&hx, x)? / int(2))?)?;
     Some(GlobalCertificate {
+        method: "convex_kkt",
         minimum: minimum.to_string(),
         point: vars
             .iter()
@@ -235,4 +257,89 @@ pub(super) fn certify(
         multipliers: lambda.iter().map(ToString::to_string).collect(),
         hessian_pivots: pivots.iter().map(ToString::to_string).collect(),
     })
+}
+
+// A real polynomial with positive leading coefficient and even degree is
+// nonnegative iff none of its odd-multiplicity factors has a real root.
+// Yun's successive gcds separate multiplicities. Sturm variations at
+// negative and positive infinity depend only on degree and leading sign.
+fn nonnegative(p: &rm::poly::UniPoly) -> Option<bool> {
+    if p.is_zero() {
+        return Some(true);
+    }
+    if !p.degree().is_multiple_of(2) || p.leading_coeff() < int(0) {
+        return Some(false);
+    }
+    let mut common = p.gcd(&p.derivative()?)?;
+    let mut rest = p.div_rem(&common)?.0;
+    for i in 1..=p.degree() {
+        if rest.degree() == 0 {
+            break;
+        }
+        let next = rest.gcd(&common)?;
+        let factor = rest.div_rem(&next)?.0;
+        if i % 2 == 1 && factor.degree() > 0 {
+            let (mut a, mut b) = (factor.clone(), factor.derivative()?);
+            let mut variations = [0, 0];
+            let signs = |f: &rm::poly::UniPoly| {
+                let positive = f.leading_coeff() > int(0);
+                [positive ^ (f.degree() % 2 == 1), positive]
+            };
+            while !b.is_zero() {
+                for (j, (s, t)) in signs(&a).into_iter().zip(signs(&b)).enumerate() {
+                    variations[j] += usize::from(s != t);
+                }
+                let r = a.div_rem(&b)?.1.scale(int(-1))?;
+                (a, b) = (b, r);
+            }
+            if variations[0] != variations[1] {
+                return Some(false);
+            }
+        }
+        common = common.div_rem(&next)?.0;
+        rest = next;
+    }
+    Some(rest.degree() == 0)
+}
+
+fn nonconvex(e: &Expr, vars: &[String], near: &[f64]) -> Option<(Row, R, &'static str)> {
+    use rm::poly::UniPoly;
+    // Reconstruct small rational candidates only. The exact checks below
+    // do not rely on the rounding tolerance.
+    let x = near
+        .iter()
+        .map(|&v| {
+            if !v.is_finite() || v.abs() > 1e10 {
+                return None;
+            }
+            (1..=1024).find_map(|d| {
+                let t = v * d as f64;
+                if (t - t.round()).abs() > 1e-5 * d as f64 {
+                    return None;
+                }
+                R::new(t.round() as i128, d)
+            })
+        })
+        .collect::<Option<Row>>()?;
+    let env = vars.iter().cloned().zip(x.iter().copied()).collect();
+    let minimum = rm::eval_exact_rational(e, &env)?;
+    fn squares(e: &Expr) -> bool {
+        match e {
+            Expr::Add(x, y) | Expr::Mul(x, y) => squares(x) && squares(y),
+            Expr::Pow(_, n) => matches!(n.as_ref(),Expr::Num(k) if *k>=2. && *k<=24. && k%2.==0.),
+            Expr::Num(k) => *k >= 0.,
+            _ => false,
+        }
+    }
+    if minimum.is_zero() && squares(e) && MultiPoly::from_expr(e).is_some() {
+        return Some((x, minimum, "nonnegative_powers"));
+    }
+    if vars.len() != 1 {
+        return None;
+    }
+    let p = UniPoly::from_expr(e, &vars[0])?;
+    if p.degree() > 24 || !nonnegative(&p.sub(&UniPoly::constant(minimum))?)? {
+        return None;
+    }
+    Some((x, minimum, "sturm_sign"))
 }
