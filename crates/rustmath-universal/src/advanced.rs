@@ -114,6 +114,8 @@ pub(super) fn validate(q: &Request) -> Run {
         Divergence | Curl => {
             (1..=8).contains(&n) && (q.task != Curl || n == 3) && q.input.split(';').count() == n
         }
+        Optimize => (1..=16).contains(&n) && q.bindings.is_empty(),
+        Certified => n == 0 && q.variable.is_none() && q.bindings.is_empty(),
         Laplacian => (1..=8).contains(&n),
         OdeSystem => {
             n == 0

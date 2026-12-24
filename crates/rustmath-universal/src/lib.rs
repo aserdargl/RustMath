@@ -11,6 +11,8 @@ mod editor;
 mod exact;
 mod integrals;
 mod operations;
+mod optimization;
+pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, RoundReport};
 mod plan;
 mod roots;
 pub mod verification;
@@ -42,6 +44,8 @@ pub enum Task {
     Integral,
     Definite,
     Limit,
+    Optimize,
+    Certified,
     Minimize,
     GlobalMinimize,
     Maximize,
@@ -97,6 +101,10 @@ pub struct Request {
     pub direction: Direction,
     pub initial_conditions: Vec<String>,
     pub digits: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<Optimization>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<RoundMode>,
 }
 impl Default for Request {
     fn default() -> Self {
@@ -115,6 +123,8 @@ impl Default for Request {
             direction: Direction::Both,
             initial_conditions: Vec::new(),
             digits: 16,
+            optimization: None,
+            rounding: None,
         }
     }
 }
@@ -176,6 +186,10 @@ pub struct Answer {
     pub evidence: Evidence,
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<OptimizationReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<RoundReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub form: Option<SolutionForm>,
     pub value: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,6 +228,8 @@ impl Answer {
             status: Status::Unknown,
             evidence: Evidence::Unchecked,
             result: String::new(),
+            optimization: None,
+            rounding: None,
             form: None,
             value: None,
             unit: None,

@@ -47,6 +47,12 @@ fn unpack(q: &mut Request) -> Run {
         .split_once('(')
         .and_then(|(a, b)| b.strip_suffix(')').map(|b| (a.trim(), b)))
     {
+        if matches!(op, "optimize" | "certified") {
+            let mut parsed = q.clone();
+            optimization::unpack(op, &arguments(body)?, &mut parsed)?;
+            *q = parsed;
+            return Ok(());
+        }
         if let Some(task) = data::operation(op) {
             q.task = task;
             return Ok(());
@@ -159,11 +165,20 @@ pub fn classify(input: &str) -> Result<Task, String> {
 }
 fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     unpack(q)?;
+    if q.optimization.is_some() && matches!(q.task, Task::Minimize | Task::Auto) {
+        q.task = Task::Optimize;
+    }
+    if q.task != Task::Optimize && q.optimization.is_some()
+        || q.task != Task::Certified && q.rounding.is_some()
+    {
+        return Err(fail(Reason::Syntax, "İşlem seçenekleri uyumsuz"));
+    }
     a.task = q.task;
     advanced::validate(q)?;
     if matches!(
         q.task,
         Task::Ode
+            | Task::Certified
             | Task::OdeSystem
             | Task::Pde
             | Task::Matrix
@@ -572,6 +587,8 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             a.partial(Reason::Unverified, "Sistem sonucu ayrıca doğrulanmalı");
             Ok(())
         }
+        Task::Optimize => optimization::compute(q, a, &es[0]),
+        Task::Certified => optimization::certify(q, a),
         Task::OdeSystem | Task::Pde => differential::compute(q, a),
         Task::Ode => {
             if !q.bindings.is_empty() {
