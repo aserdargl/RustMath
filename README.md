@@ -8,6 +8,8 @@ Use RustMath to evaluate LaTeX, differentiate expressions and render equations i
 
 Run `cargo run -p rustmath-cli -- --to universal "x^5-x-1=0"` or select **Otomatik** in the Qt CAS tools. The [solver](crates/rustmath-universal/README.md) reports the selected method, status, evidence and conditions. Check the status before using a result. A local minimum or a bounded root search can yield a partial answer. Python and WASM expose `solve_universal_json(input)`.
 
+The [second solver package](crates/rustmath-universal/README.md#ikinci-geliştirme-paketi) adds parameter cases for real linear and quadratic equations, bounded root searches, intersecting inequalities, rectangular linear systems, directional limits, improper integrals, ODE initial conditions and bounded extrema. Try `solve(sin(x)=0,x,314,315)`, `ode(y'=y,y(0)=2)` or `global_minimize(2*x^2-3*x,x,-2,2)`.
+
 ## Your first calculation
 
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.

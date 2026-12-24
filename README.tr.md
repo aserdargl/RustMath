@@ -8,6 +8,8 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 
 `cargo run -p rustmath-cli -- --to universal "x^5-x-1=0"` komutunu çalıştırın veya Qt CAS araçlarında **Otomatik** seçeneğini kullanın. [Çözücü](crates/rustmath-universal/README.md) seçilen yöntemi, sonuç durumunu, doğrulama düzeyini ve koşulları bildirir. Yerel minimum veya sınırlı aralıkta kök araması kısmi sonuç verebilir. Python ve WASM için `solve_universal_json(input)` kullanılabilir.
 
+[İkinci çözücü paketi](crates/rustmath-universal/README.md#ikinci-geliştirme-paketi) parametreli doğrusal ve ikinci derece denklemleri, aralıkta kök aramayı, eşitsizlik kesişimlerini, dikdörtgen doğrusal sistemleri, tek yönlü limitleri, uygunsuz integralleri, ODE başlangıç koşullarını ve sınırlı aralıkta optimizasyonu kapsar. `solve(sin(x)=0,x,314,315)`, `ode(y'=y,y(0)=2)` ve `global_minimize(2*x^2-3*x,x,-2,2)` örneklerini deneyebilirsiniz.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.

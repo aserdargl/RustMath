@@ -54,6 +54,8 @@ fn unpack(q: &mut Request) -> Run {
             "limit" => Task::Limit,
             "simplify" => Task::Simplify,
             "minimize" => Task::Minimize,
+            "global_minimize" => Task::GlobalMinimize,
+            "maximize" => Task::Maximize,
             "ode" => Task::Ode,
             _ => return Ok(()),
         };
@@ -64,13 +66,24 @@ fn unpack(q: &mut Request) -> Run {
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| fail(Reason::Syntax, "Sonlu sayı gerekli"))
         };
+        let extended = |s: &str| match s {
+            "inf" | "+inf" | "∞" | "+∞" => Ok(f64::INFINITY),
+            "-inf" | "-∞" => Ok(f64::NEG_INFINITY),
+            _ => num(s),
+        };
         let mut t = task;
         match (task, args.len()) {
-            (Task::Integral, 4) | (Task::Minimize, 4) => {
+            (Task::Equation, 4)
+            | (Task::Integral, 4)
+            | (Task::Minimize | Task::GlobalMinimize | Task::Maximize, 4) => {
                 if q.bounds.is_some() {
                     return Err(fail(Reason::Syntax, "İki kez sınır girildi"));
                 }
-                q.bounds = Some([num(args[2])?, num(args[3])?]);
+                q.bounds = Some(if task == Task::Integral {
+                    [extended(args[2])?, extended(args[3])?]
+                } else {
+                    [num(args[2])?, num(args[3])?]
+                });
                 if task == Task::Integral {
                     t = Task::Definite
                 }
@@ -79,13 +92,33 @@ fn unpack(q: &mut Request) -> Run {
                 if q.point.is_some() {
                     return Err(fail(Reason::Syntax, "İki limit noktası"));
                 }
-                q.point = Some(num(args[2])?)
+                let (at, dir) = if let Some(p) = args[2].strip_suffix('+') {
+                    (p, Direction::Right)
+                } else if let Some(p) = args[2].strip_suffix('-') {
+                    (p, Direction::Left)
+                } else {
+                    (args[2], Direction::Both)
+                };
+                if dir != Direction::Both {
+                    if q.direction != Direction::Both && q.direction != dir {
+                        return Err(fail(Reason::Contradiction, "Limit yönleri çelişiyor"));
+                    }
+                    q.direction = dir;
+                }
+                q.point = Some(extended(at)?);
             }
-            (Task::Ode, 1)
-            | (Task::Equation | Task::Simplify | Task::Derivative | Task::Integral, 1..=2) => {}
+            (Task::Ode, 1..=17) => {
+                if args.len() > 1 {
+                    if !q.initial_conditions.is_empty() {
+                        return Err(fail(Reason::Syntax, "Başlangıç koşulları iki kez girildi"));
+                    }
+                    q.initial_conditions = args[1..].iter().map(|s| s.to_string()).collect();
+                }
+            }
+            (Task::Equation | Task::Simplify | Task::Derivative | Task::Integral, 1..=2) => {}
             _ => return Err(fail(Reason::Syntax, "İşlem argümanları geçersiz")),
         }
-        if args.len() >= 2 {
+        if args.len() >= 2 && task != Task::Ode {
             if q.variable.as_ref().is_some_and(|v| v != args[1]) {
                 return Err(fail(Reason::Contradiction, "Değişkenler çelişiyor"));
             }
@@ -155,7 +188,13 @@ fn prepare_trees(q: &mut Request, a: &mut Answer, mut exprs: Vec<Expr>) -> Run<V
     if (q.variable.is_some()
         || matches!(
             q.task,
-            Task::Derivative | Task::Integral | Task::Definite | Task::Minimize | Task::Limit
+            Task::Derivative
+                | Task::Integral
+                | Task::Definite
+                | Task::Minimize
+                | Task::GlobalMinimize
+                | Task::Maximize
+                | Task::Limit
         ))
         && q.bindings.contains_key(&v)
     {
@@ -181,8 +220,15 @@ fn prepare_trees(q: &mut Request, a: &mut Answer, mut exprs: Vec<Expr>) -> Run<V
     }
     if matches!(
         q.task,
-        Task::Equation | Task::Minimize | Task::Definite | Task::Limit | Task::Inequality
+        Task::Equation
+            | Task::Minimize
+            | Task::GlobalMinimize
+            | Task::Maximize
+            | Task::Definite
+            | Task::Limit
+            | Task::Inequality
     ) && vars.iter().any(|v| *v != a.variable)
+        && !(q.task == Task::Equation && q.variable.is_some() && vars.contains(&a.variable))
     {
         return Err(fail(
             Reason::MissingParameter,
@@ -253,7 +299,23 @@ fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
             ));
         }
     }
-    if q.bounds.is_some() && !matches!(q.task, Task::Definite | Task::Minimize)
+    if !q.initial_conditions.is_empty() && q.task != Task::Ode
+        || q.direction != Direction::Both && q.task != Task::Limit
+    {
+        return Err(fail(
+            Reason::Syntax,
+            "İşlemle uyumsuz yön veya başlangıç koşulu",
+        ));
+    }
+    if q.bounds.is_some()
+        && !matches!(
+            q.task,
+            Task::Definite
+                | Task::Minimize
+                | Task::GlobalMinimize
+                | Task::Maximize
+                | Task::Equation
+        )
         || q.point.is_some() && q.task != Task::Limit
     {
         return Err(fail(
@@ -358,12 +420,62 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             a.partial(Reason::Unverified, "Aralık uçları bağımsız doğrulanmadı");
             Ok(())
         }
+        Task::System if es.iter().any(|e| matches!(e, Expr::Compare(..))) => {
+            if es.len() > 32 {
+                return Err(fail(Reason::ResourceLimit, "En fazla 32 kısıt"));
+            }
+            if es.iter().any(|e| match e {
+                Expr::Compare(l, _, r) | Expr::Equation(l, r) => {
+                    rm::poly::MultiPoly::from_expr(&Expr::Sub(l.clone(), r.clone())).is_none()
+                }
+                _ => true,
+            }) {
+                return Err(fail(Reason::UnsupportedForm, "Polinom kısıtları gerekli"));
+            }
+            if let Some((var, result)) = linear_intersection(&es) {
+                a.variable = var;
+                a.step("Kesin doğrusal sınırların ve açık uçların kesişimi");
+                let empty = result == r"\emptyset";
+                a.success(result, Evidence::Exact);
+                if empty {
+                    a.status = Status::NoSolution;
+                }
+                return Ok(());
+            }
+            a.step("Eşitsizlik kesişimi ve polinom bölge ayrıştırması");
+            let result = rm::cad::solve_inequalities(&es).map_err(missing)?;
+            a.success(result, Evidence::Unchecked);
+            a.partial(Reason::Unverified, "Bölge sınırları bağımsız doğrulanmadı");
+            Ok(())
+        }
         Task::System => {
             if !es.iter().all(|e| matches!(e, Expr::Equation(..))) {
                 return Err(fail(Reason::Syntax, "Denklem sistemi gerekli"));
             }
             a.step("Denklem sistemi");
-            if let Some(values) = linear_system(&es) {
+            if let Some(solution) = linear_system(&es) {
+                let values = match solution {
+                    Linear::Unique(values) => values,
+                    Linear::Empty => {
+                        a.step("Genişletilmiş matrisin satır indirgemesinde çelişki");
+                        a.success("∅".into(), Evidence::Exact);
+                        a.status = Status::NoSolution;
+                        return Ok(());
+                    }
+                    Linear::Family(pivots, free) => {
+                        a.step("Kesin satır indirgeme ve serbest değişkenler");
+                        a.condition(format!("{} ∈ ℝ", free.join(", ")));
+                        a.assignments = pivots;
+                        let mut rows: Vec<_> = a
+                            .assignments
+                            .iter()
+                            .map(|(v, s)| format!("{v} = {s}"))
+                            .collect();
+                        rows.push(format!("{} ∈ ℝ", free.join(", ")));
+                        a.success(rows.join(", "), Evidence::Exact);
+                        return Ok(());
+                    }
+                };
                 a.step("Rasyonel eliminasyon ve her denklemde kesin yerine koyma");
                 for e in &es {
                     let Expr::Equation(l, r) = e else {
@@ -399,18 +511,101 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                     "ODE bağlaması desteklenmiyor",
                 ));
             }
-            let sol =
-                rm::dsolve_latex(&q.input, None, q.variable.as_deref(), &[]).map_err(missing)?;
-            a.step(sol.method);
-            a.success(tex(&sol.solution), Evidence::Unchecked);
-            a.partial(
-                Reason::Unverified,
-                "Genel çözümün eksiksizliği doğrulanmadı",
+            if q.initial_conditions.len() > 16 || q.initial_conditions.iter().any(|s| s.len() > 256)
+            {
+                return Err(fail(
+                    Reason::ResourceLimit,
+                    "Başlangıç koşulu sınırı aşıldı",
+                ));
+            }
+            let ast = rm::parse_auto(&q.input);
+            let expr = rm::mathlist_to_expr(&ast).map_err(|s| fail(Reason::Syntax, s))?;
+            let (func, inferred) = rm::ode::infer_ode_func_and_var(&ast, &expr);
+            let var = q.variable.as_ref().unwrap_or(&inferred);
+            a.variable = var.clone();
+            let mut ics = vec![];
+            for spec in &q.initial_conditions {
+                let (_, x, n, y) =
+                    rm::ode::parse_ic(spec, Some(&func)).map_err(|s| fail(Reason::Syntax, s))?;
+                if n > 16 || !x.is_finite() || !y.is_finite() {
+                    return Err(fail(Reason::Domain, "Geçersiz başlangıç koşulu"));
+                }
+                if ics.iter().any(|&(t, k, b)| t == x && k == n && b != y) {
+                    return Err(fail(Reason::Contradiction, "Çelişen başlangıç koşulları"));
+                }
+                if !ics.contains(&(x, n, y)) {
+                    ics.push((x, n, y));
+                }
+                a.condition(spec.clone());
+            }
+            let sol = rm::ode::dsolve(&expr, &func, var, &ics).map_err(missing)?;
+            a.step(sol.method.clone());
+            let verified = rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
+            a.step("Ana dalın türevlerini denklemde ve başlangıç koşullarında denetleme");
+            a.success(
+                sol.to_latex(),
+                if verified {
+                    Evidence::Sampled
+                } else {
+                    Evidence::Unchecked
+                },
             );
+            if !verified {
+                a.partial(
+                    Reason::Unverified,
+                    "Ana çözüm dalı örneklerle doğrulanamadı",
+                );
+            } else if ics.is_empty() || !sol.constants.is_empty() || !sol.alternatives.is_empty() {
+                a.partial(
+                    Reason::IncompleteSearch,
+                    "Ana dal kontrol edildi, çözüm ailesinin eksiksizliği kanıtlanmadı",
+                );
+            }
             Ok(())
         }
         _ => analysis::compute(&es[0], q, a, &ctx),
     }
+}
+
+fn linear_intersection(es: &[Expr]) -> Option<(String, String)> {
+    use rm::CmpOp::*;
+    let vars: BTreeSet<_> = es.iter().flat_map(names).collect();
+    if vars.len() != 1 {
+        return None;
+    }
+    let v = vars.into_iter().next()?;
+    let mut lo = None;
+    let mut hi = None;
+    for e in es {
+        let (l, op, r) = match e {
+            Expr::Compare(l, op, r) => (l, *op, r),
+            Expr::Equation(l, r) => (l, Eq, r),
+            _ => return None,
+        };
+        let p = rm::poly::UniPoly::from_expr(&Expr::Sub(l.clone(), r.clone()), &v)?;
+        if p.degree() != 1 || op == Ne {
+            return None;
+        }
+        let x = (-p.coeffs[0] / p.coeffs[1])?;
+        let strict = matches!(op, Lt | Gt);
+        let upper = matches!(op, Lt | Le) == (p.coeffs[1].num > 0);
+        if (upper || op == Eq) && hi.is_none_or(|(b, _)| x < b || x == b && strict) {
+            hi = Some((x, strict));
+        }
+        if (!upper || op == Eq) && lo.is_none_or(|(b, _)| x > b || x == b && strict) {
+            lo = Some((x, strict));
+        }
+    }
+    let sign = |strict| if strict { "<" } else { "<=" };
+    let result = match (lo, hi) {
+        (Some((l, a)), Some((h, b))) if l > h || l == h && (a || b) => r"\emptyset".into(),
+        (Some((l, _)), Some((h, _))) if l == h => format!("{v} = {l}"),
+        (Some((l, a)), Some((h, b))) => format!("{l} {} {v} {} {h}", sign(a), sign(b)),
+        (Some((l, a)), None) => format!("{l} {} {v}", sign(a)),
+        (None, Some((h, b))) => format!("{v} {} {h}", sign(b)),
+        _ => return None,
+    };
+    Some((v, result))
 }
 
 fn linear_comparison(l: &Expr, op: rm::CmpOp, r: &Expr, var: &str) -> Option<String> {
@@ -433,12 +628,17 @@ fn linear_comparison(l: &Expr, op: rm::CmpOp, r: &Expr, var: &str) -> Option<Str
     };
     Some(format!("{var} {sign} {boundary}"))
 }
-fn linear_system(es: &[Expr]) -> Option<HashMap<String, rm::BigRational>> {
+enum Linear {
+    Unique(HashMap<String, rm::BigRational>),
+    Empty,
+    Family(BTreeMap<String, String>, Vec<String>),
+}
+fn linear_system(es: &[Expr]) -> Option<Linear> {
     let vars: BTreeSet<_> = es.iter().flat_map(names).collect();
-    if vars.len() != es.len() || vars.len() > 32 {
+    if vars.is_empty() || es.len() > 64 || vars.len() > 32 {
         return None;
     }
-    let mut rows = vec![];
+    let mut rows: Vec<Vec<rm::Rational>> = vec![];
     let mut rhs = vec![];
     for e in es {
         let Expr::Equation(l, r) = e else { return None };
@@ -462,13 +662,38 @@ fn linear_system(es: &[Expr]) -> Option<HashMap<String, rm::BigRational>> {
         );
         rhs.push(-coeff(BTreeMap::new()));
     }
-    let m = rm::linalg::RationalMatrix::new(rows).ok()?;
-    let values = m.solve_linear_system(&rhs).ok()?;
-    Some(
-        vars.into_iter()
-            .zip(values.into_iter().map(rm::BigRational::from_rational))
-            .collect(),
-    )
+    for (row, y) in rows.iter_mut().zip(rhs) {
+        row.push(y);
+    }
+    let (reduced, _) = rm::linalg::RationalMatrix::new(rows).ok()?.rref().ok()?;
+    let vars: Vec<_> = vars.into_iter().collect();
+    let n = vars.len();
+    let mut values = HashMap::new();
+    let mut pivots = BTreeMap::new();
+    for row in reduced.data {
+        let Some(j) = row.iter().position(|k| !k.is_zero()) else {
+            continue;
+        };
+        if j == n {
+            return Some(Linear::Empty);
+        }
+        let mut rhs = row[n].to_string();
+        for i in j + 1..n {
+            if !row[i].is_zero() {
+                rhs.push_str(&format!(" - ({})*{}", row[i], vars[i]));
+            }
+        }
+        values.insert(vars[j].clone(), rm::BigRational::from_rational(row[n]));
+        pivots.insert(vars[j].clone(), rhs);
+    }
+    if values.len() == n {
+        return Some(Linear::Unique(values));
+    }
+    let free = vars
+        .into_iter()
+        .filter(|v| !values.contains_key(v))
+        .collect();
+    Some(Linear::Family(pivots, free))
 }
 
 /// Avoid expanding nested powers before the polynomial solver can inspect the degree.

@@ -31,6 +31,124 @@ fn allowed(q: &Request, var: &str, x: f64) -> bool {
             .is_none_or(|set| plan::accepts(set, x))
 }
 pub(super) fn equation(e: &Expr, q: &Request, a: &mut Answer) -> Run {
+    if names(e).iter().any(|v| v != &a.variable) {
+        return parameters(e, q, a);
+    }
+    let Some([lo, hi]) = q.bounds else {
+        return unrestricted(e, q, a);
+    };
+    if q.domain == Domain::Complex
+        || !lo.is_finite()
+        || !hi.is_finite()
+        || lo >= hi
+        || !(hi - lo).is_finite()
+    {
+        return Err(fail(
+            Reason::Domain,
+            "Kök aralığı sonlu ve artan olmalı, karmaşık alan kullanılamaz",
+        ));
+    }
+    a.condition(format!("{lo} ≤ {} ≤ {hi}", a.variable));
+    unrestricted(e, q, a)?;
+    if !a.roots.is_empty() {
+        a.roots.retain(|r| (lo..=hi).contains(&r.re));
+        if a.roots.is_empty() {
+            if a.evidence == Evidence::Exact && a.status == Status::Solved {
+                empty(a);
+            } else {
+                return Err(fail(
+                    Reason::IncompleteSearch,
+                    "Aralıkta doğrulanmış kök bulunamadı",
+                ));
+            }
+        } else {
+            let status = a.status;
+            finish(a, a.evidence);
+            a.status = status;
+        }
+    } else if a.status == Status::Solved {
+        a.result = format!("{} ∈ [{lo}, {hi}] ∩ {:?}", a.variable, q.domain);
+    }
+    Ok(())
+}
+
+fn parameters(e: &Expr, q: &Request, a: &mut Answer) -> Run {
+    use rm::poly::MultiPoly;
+    if q.domain != Domain::Real || q.bounds.is_some() || q.assumptions.contains_key(&a.variable) {
+        return Err(fail(
+            Reason::UnsupportedDomain,
+            "Parametreli denklem için sınırsız gerçel bilinmeyen gerekli",
+        ));
+    }
+    let diff = match e {
+        Expr::Equation(l, r) => Expr::Sub(l.clone(), r.clone()),
+        _ => e.clone(),
+    };
+    let p = MultiPoly::from_expr(&diff)
+        .ok_or_else(|| fail(Reason::UnsupportedForm, "Polinom katsayıları gerekli"))?;
+    let x = &a.variable;
+    let mut coeff = [MultiPoly::zero(), MultiPoly::zero(), MultiPoly::zero()];
+    for (mut term, k) in p.terms {
+        let degree = term.remove(x).unwrap_or(0) as usize;
+        let c = coeff.get_mut(degree).ok_or_else(|| {
+            fail(
+                Reason::UnsupportedForm,
+                "Parametreli derece en çok iki olabilir",
+            )
+        })?;
+        c.terms.insert(term, k);
+    }
+    let [constant_c, constant_b, constant_d] = coeff
+        .each_ref()
+        .map(|p| p.terms.keys().all(|m| m.is_empty()));
+    let [zero_c, zero_b, zero_d] = coeff.each_ref().map(|p| p.terms.is_empty());
+    let [c, b, d] = coeff.map(|p| tex(&p.to_expr()));
+    let mut rows = Vec::new();
+    let mut guard = String::new();
+    if !zero_d {
+        let delta = format!(r"({b})^2-4({d})({c})");
+        let lead = if constant_d {
+            String::new()
+        } else {
+            format!(r"{d}\ne 0,\ ")
+        };
+        rows.push(format!(r"\Delta={delta}"));
+        rows.push(format!(
+            r"{lead}\Delta\ge 0:\ {x}=\frac{{-({b})\pm\sqrt{{\Delta}}}}{{2({d})}}"
+        ));
+        rows.push(format!(r"{lead}\Delta<0:\ \emptyset"));
+        guard = format!(r"{d}=0,\ ");
+    }
+    if zero_d || !constant_d {
+        if !zero_b {
+            let lead = if constant_b {
+                String::new()
+            } else {
+                format!(r"{b}\ne 0:\ ")
+            };
+            rows.push(format!(r"{guard}{lead}{x}=\frac{{-({c})}}{{{b}}}"));
+            guard.push_str(&format!(r"{b}=0,\ "));
+        }
+        if zero_b || !constant_b {
+            if constant_c {
+                let result = if zero_c {
+                    format!(r"{x}\in\mathbb{{R}}")
+                } else {
+                    r"\emptyset".to_string()
+                };
+                rows.push(format!("{guard}{result}"));
+            } else {
+                rows.push(format!(r"{guard}{c}=0:\ {x}\in\mathbb{{R}}"));
+                rows.push(format!(r"{guard}{c}\ne 0:\ \emptyset"));
+            }
+        }
+    }
+    a.step("Katsayılara ayırma, diskriminant ve derece düşmesi");
+    a.success(rows.join(r";\quad "), Evidence::Symbolic);
+    Ok(())
+}
+
+fn unrestricted(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     let v = a.variable.clone();
     let residual = match e {
         Expr::Equation(l, r) => Expr::Sub(l.clone(), r.clone()),
@@ -55,7 +173,7 @@ pub(super) fn equation(e: &Expr, q: &Request, a: &mut Answer) -> Run {
             "Sabit ilişkinin doğruluğu kesinleştirilemedi",
         ));
     }
-    if !q.assumptions.contains_key(&v) {
+    if q.bounds.is_none() && !q.assumptions.contains_key(&v) {
         a.step("Sembolik ters fonksiyon ve çözüm ailesi");
         if let Some(s) = rm::solve_exact::solve_by_kernel(&residual, &v) {
             let check = rm::verify::roots(e, &v, &s).map_err(checked)?;
@@ -73,7 +191,35 @@ pub(super) fn equation(e: &Expr, q: &Request, a: &mut Answer) -> Run {
         }
     }
     a.step("Gerçel kök taraması ve özgün ifadede yerine koyma");
-    for x in rm::find_roots(&residual, &v, &HashMap::new()) {
+    let candidates = if let Some([lo, hi]) = q.bounds {
+        // Map the core search grid [-100,100] onto the requested interval.
+        let mid = lo.midpoint(hi);
+        let scale = (hi - lo) / 200.;
+        let mapped = Expr::Add(
+            Box::new(Expr::Num(mid)),
+            Box::new(Expr::Mul(
+                Box::new(Expr::Num(scale)),
+                Box::new(Expr::Var(v.clone())),
+            )),
+        );
+        let transformed = rm::calculus::substitute(&residual, &v, &mapped);
+        let mut xs: Vec<_> = rm::find_roots(&transformed, &v, &HashMap::new())
+            .into_iter()
+            .map(|t| scale.mul_add(t, mid))
+            .filter(|x| (lo..=hi).contains(x))
+            .collect();
+        for x in [lo, hi] {
+            if rm::eval(&residual, &HashMap::from([(v.clone(), x)])) == Ok(0.) {
+                xs.push(x);
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() <= 8. * f64::EPSILON * a.abs().max(b.abs()));
+        xs
+    } else {
+        rm::find_roots(&residual, &v, &HashMap::new())
+    };
+    for x in candidates {
         if !x.is_finite() || !allowed(q, &v, x) {
             continue;
         }
@@ -95,7 +241,7 @@ pub(super) fn equation(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     finish(a, Evidence::Sampled);
     a.partial(
         Reason::IncompleteSearch,
-        "[-100,100] taraması tüm kökleri garanti etmez",
+        "Sayısal tarama tüm kökleri garanti etmez",
     );
     Ok(())
 }

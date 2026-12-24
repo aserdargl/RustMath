@@ -112,6 +112,22 @@ pub(super) fn samples(e: &Expr, f: &Expr, q: &Request, v: &str, derivative: bool
 /// Independent composite midpoint rule. It is only a cross-check, not a bound.
 pub(super) fn integral(e: &Expr, v: &str, l: f64, h: f64, n: usize) -> Option<f64> {
     let mut env = HashMap::from([(v.to_owned(), 0.)]);
+    if l > h {
+        return integral(e, v, h, l, n).map(|y| -y);
+    }
+    if l.is_infinite() && h.is_infinite() {
+        return Some(integral(e, v, l, 0., n)? + integral(e, v, 0., h, n)?);
+    }
+    if l.is_infinite() || h.is_infinite() {
+        let (base, sign) = if h.is_infinite() { (l, 1.) } else { (h, -1.) };
+        let mut sum = 0.;
+        for i in 0..n {
+            let u = (i as f64 + 0.5) / n as f64;
+            *env.get_mut(v)? = base + sign * u / (1. - u);
+            sum += rm::eval(e, &env).ok()? / (1. - u).powi(2);
+        }
+        return sum.is_finite().then_some(sum / n as f64);
+    }
     let dx = (h - l) / n as f64;
     let mut sum = 0.;
     for i in 0..n {

@@ -244,6 +244,30 @@ pub fn dsolve_latex(
     dsolve(&expr, f, v, ics)
 }
 
+/// Recheck the main branch by substitution and sampling. This does not
+/// establish uniqueness, completeness or validity of any additional branches.
+pub fn check_solution_samples(
+    equation: &Expr,
+    func: &str,
+    var: &str,
+    solution: &OdeSolution,
+    ics: &[(f64, usize, f64)],
+) -> bool {
+    let residual = normalize_residual(&crate::calculus::products(equation, &[var]), func);
+    let Ok(residual) = reductions::differentials(residual, func, var) else { return false };
+    let order = max_deriv_order(&residual, func);
+    if !(1..=16).contains(&order) || ics.iter().any(|&(x, n, y)| n > 16 || !x.is_finite() || !y.is_finite()) {
+        return false;
+    }
+    let Expr::Equation(lhs, rhs) = &solution.solution else { return false };
+    if solution.is_implicit {
+        order == 1 && verify_implicit_solution(&residual, lhs, rhs, func, var, ics)
+    } else {
+        matches!(lhs.as_ref(), Expr::Var(name) if name == func)
+            && verify_explicit_solution(&residual, rhs, func, var, order, &solution.constants, ics)
+    }
+}
+
 /// Infers `(func, var)` from a parsed ODE `MathList` and `Expr`.
 pub fn infer_ode_func_and_var(ast: &MathList, expr: &Expr) -> (String, String) {
     let mut found_leibniz: Option<(String, String)> = None;

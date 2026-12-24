@@ -24,6 +24,8 @@ pub enum Task {
     Definite,
     Limit,
     Minimize,
+    GlobalMinimize,
+    Maximize,
     Ode,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,14 @@ pub enum Domain {
     Real,
     Complex,
     Integer,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    #[default]
+    Both,
+    Left,
+    Right,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -45,6 +55,8 @@ pub struct Request {
     pub bindings: BTreeMap<String, f64>,
     pub bounds: Option<[f64; 2]>,
     pub point: Option<f64>,
+    pub direction: Direction,
+    pub initial_conditions: Vec<String>,
     pub digits: u32,
 }
 impl Default for Request {
@@ -58,6 +70,8 @@ impl Default for Request {
             bindings: BTreeMap::new(),
             bounds: None,
             point: None,
+            direction: Direction::Both,
+            initial_conditions: Vec::new(),
             digits: 16,
         }
     }
