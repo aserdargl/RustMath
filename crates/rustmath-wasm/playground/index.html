@@ -69,6 +69,18 @@
       </div>
     </div>
 
+    <form class="card" id="solver">
+      <label for="problem"><strong>Ortak çözücü</strong></label>
+      <input id="problem" type="text" value="integrate(cos(2048*x),x,0,1)" required>
+      <div class="toolbar">
+        <label for="deadline">Süre (ms)</label>
+        <input id="deadline" type="number" min="1" max="120000" value="10000" required>
+        <button type="submit" class="primary">Çöz</button>
+        <button type="button" id="cancel" disabled>İptal</button>
+      </div>
+      <output class="out-box" id="answer" aria-live="polite">Hazır.</output>
+    </form>
+
     <div class="card">
       <strong>Sembolik Sadeleştirme &amp; Lean 4 Çıktısı</strong>
       <div class="toolbar">
@@ -88,6 +100,39 @@
       sample_plot_2d_json,
       speech_tr
     } from "./pkg/rustmath_wasm.js";
+
+    import { solveAsync } from "./solver.js";
+    const form = document.getElementById("solver");
+    const cancel = document.getElementById("cancel");
+    const output = document.getElementById("answer");
+    let active;
+    cancel.onclick = () => active?.abort();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      cancel.disabled = false;
+      output.textContent = "Hesaplanıyor…";
+      try {
+        const answer = await solveAsync(document.getElementById("problem").value, {
+          timeoutMs: document.getElementById("deadline").valueAsNumber,
+          signal: controller.signal
+        });
+        if (active === controller) output.textContent = [
+          answer.result, [answer.status, answer.evidence, answer.form].filter(Boolean).join(" · "),
+          ...answer.conditions, answer.message
+        ].filter(Boolean).join("\n");
+      } catch (error) {
+        if (active === controller) output.textContent =
+          error.name === "AbortError" ? "Hesap iptal edildi." : error.message;
+      } finally {
+        if (active === controller) {
+          cancel.disabled = true;
+          active = undefined;
+        }
+      }
+    };
 
     let editor;
 

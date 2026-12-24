@@ -18,6 +18,9 @@ mod roots;
 pub mod verification;
 pub use plan::classify;
 
+/// Stable wire contract. Unversioned requests retain the original response shape.
+pub const SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Task {
@@ -87,6 +90,8 @@ pub enum Direction {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
     pub input: String,
     pub task: Task,
     pub variable: Option<String>,
@@ -109,6 +114,7 @@ pub struct Request {
 impl Default for Request {
     fn default() -> Self {
         Self {
+            schema_version: None,
             input: String::new(),
             task: Task::Auto,
             variable: None,
@@ -179,6 +185,8 @@ pub enum SolutionForm {
 }
 #[derive(Debug, Serialize)]
 pub struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
     pub task: Task,
     pub domain: Domain,
     pub variable: String,
@@ -222,6 +230,7 @@ impl Answer {
     }
     fn new(req: &Request) -> Self {
         Self {
+            schema_version: req.schema_version.map(|_| SCHEMA_VERSION),
             task: req.task,
             domain: req.domain,
             variable: req.variable.clone().unwrap_or_default(),
@@ -352,6 +361,12 @@ fn limited(
 }
 fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
     let mut out = Answer::new(&request);
+    if request.schema_version.is_some_and(|v| v != SCHEMA_VERSION) {
+        out.status = Status::Unsupported;
+        out.reason = Some(Reason::UnsupportedForm);
+        out.message = Some(format!("Desteklenen çözücü şema sürümü {SCHEMA_VERSION}"));
+        return out;
+    }
     if let Err((why, msg)) = plan::dispatch(&mut request, &mut out, tree) {
         out.status = match why {
             Reason::FailedCheck => Status::Rejected,

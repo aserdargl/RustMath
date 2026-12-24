@@ -99,3 +99,114 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
     });
     Ok(())
 }
+
+pub(super) fn scalar(q: &Request, a: &mut Answer) -> Run {
+    if !q.bindings.is_empty() {
+        return Err(fail(
+            Reason::UnsupportedForm,
+            "ODE bağlaması desteklenmiyor",
+        ));
+    }
+    if q.initial_conditions.len() > 16 || q.initial_conditions.iter().any(|s| s.len() > 256) {
+        return Err(fail(
+            Reason::ResourceLimit,
+            "Başlangıç koşulu sınırı aşıldı",
+        ));
+    }
+    let ast = rm::parse_auto(&q.input);
+    let expr = rm::mathlist_to_expr(&ast).map_err(|s| fail(Reason::Syntax, s))?;
+    let (func, inferred) = rm::ode::infer_ode_func_and_var(&ast, &expr);
+    let var = q.variable.as_ref().unwrap_or(&inferred);
+    a.variable = var.clone();
+    let mut ics = vec![];
+    for spec in &q.initial_conditions {
+        let (_, x, n, y) =
+            rm::ode::parse_ic(spec, Some(&func)).map_err(|s| fail(Reason::Syntax, s))?;
+        if n > 16 || !x.is_finite() || !y.is_finite() {
+            return Err(fail(Reason::Domain, "Geçersiz başlangıç koşulu"));
+        }
+        if ics.iter().any(|&(t, k, b)| t == x && k == n && b != y) {
+            return Err(fail(Reason::Contradiction, "Çelişen başlangıç koşulları"));
+        }
+        if !ics.contains(&(x, n, y)) {
+            ics.push((x, n, y));
+        }
+        a.condition(spec.clone());
+    }
+    let sol = rm::ode::dsolve(&expr, &func, var, &ics).map_err(missing)?;
+    a.step(sol.method.clone());
+    a.form = Some(if sol.is_implicit {
+        SolutionForm::Implicit
+    } else {
+        SolutionForm::Closed
+    });
+    let symbolic = if sol.is_implicit {
+        a.step("Örtük dalda y′ = −F_x/F_y ve başlangıç koşulları");
+        a.condition(format!("∂F/∂{func} ≠ 0"));
+        rm::ode::check_implicit_identity(&expr, &func, var, &sol, &ics)
+    } else {
+        rm::ode::check_polynomial_solution(&expr, &func, var, &sol, &ics)
+    };
+    if symbolic == Some(false) {
+        return Err(fail(
+            Reason::FailedCheck,
+            "Polinom dalı denklemi veya başlangıç koşulunu sağlamadı",
+        ));
+    }
+    if symbolic == Some(true) && !sol.is_implicit {
+        a.step("Ana çözümün polinom kalanı ve başlangıç koşulları kesin denetlendi");
+    }
+    let verified =
+        symbolic == Some(true) || rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
+    a.step("Ana dalın türevlerini denklemde ve başlangıç koşullarında denetleme");
+    let mut evidence = if sol.is_implicit && symbolic == Some(true) {
+        Evidence::Symbolic
+    } else if symbolic == Some(true) {
+        Evidence::Exact
+    } else if verified {
+        Evidence::Sampled
+    } else {
+        Evidence::Unchecked
+    };
+    for (i, other) in sol.alternatives.iter().enumerate() {
+        let branch = rm::ode::OdeSolution {
+            solution: other.solution.clone(),
+            method: sol.method.clone(),
+            constants: vec![],
+            is_implicit: false,
+            alternatives: vec![],
+        };
+        let mut kind = "doğrulanmadı";
+        if other.condition.is_none() {
+            match rm::ode::check_polynomial_solution(&expr, &func, var, &branch, &ics) {
+                Some(false) => {
+                    return Err(fail(
+                        Reason::FailedCheck,
+                        format!("Ek dal {} sağlanmadı", i + 1),
+                    ));
+                }
+                Some(true) => kind = "kesin",
+                None if rm::ode::check_solution_samples(&expr, &func, var, &branch, &ics) => {
+                    kind = "örneklerle denetlendi";
+                    if evidence == Evidence::Exact {
+                        evidence = Evidence::Sampled;
+                    }
+                }
+                _ => evidence = Evidence::Unchecked,
+            }
+        } else {
+            evidence = Evidence::Unchecked;
+        }
+        a.step(format!("Ek dal {}: {kind}", i + 1));
+    }
+    a.success(sol.to_latex(), evidence);
+    if evidence == Evidence::Unchecked {
+        a.partial(Reason::Unverified, "Tüm çözüm dalları doğrulanamadı");
+    } else if ics.is_empty() || !sol.constants.is_empty() || !sol.alternatives.is_empty() {
+        a.partial(
+            Reason::IncompleteSearch,
+            "Dallar kontrol edildi, çözüm ailesinin eksiksizliği kanıtlanmadı",
+        );
+    }
+    Ok(())
+}

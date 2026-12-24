@@ -16,6 +16,8 @@ The [fourth solver package](crates/rustmath-universal/README.md#dördüncü-geli
 
 The [fifth solver package](crates/rustmath-universal/README.md#beşinci-geliştirme-paketi) adds factoring, expansion, partial fractions, sets, units, vector calculus, probability and statistics to the shared API. Try `units(12 [kN] / 300 [mm^2] -> [MPa])` or `sample_variance([1,2,3])`.
 
+[Solver packages 6–8](crates/rustmath-universal/README.md#altıncı-geliştirme-paketi) cover differential systems, selected inhomogeneous PDEs, constrained optimization, certified decimals, and cancellable browser jobs. Try `certified(1/8,2,half_even)`.
+
 ## Your first calculation
 
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.

@@ -54,8 +54,49 @@ impl Answer {
             literal(&self.result)
         }
     }
+    pub fn summary(&self) -> String {
+        let status = match self.status {
+            Status::Solved => "Çözüldü",
+            Status::Partial => "Kısmi çözüm",
+            Status::NoSolution => "Çözüm yok",
+            Status::Unknown => "Belirsiz",
+            Status::Unsupported => "Desteklenmiyor",
+            Status::Invalid => "Geçersiz girdi",
+            Status::Rejected => "Doğrulama başarısız",
+        };
+        let evidence = match self.evidence {
+            Evidence::Exact => "Kesin",
+            Evidence::Certified => "Sertifikalı",
+            Evidence::Symbolic => "Sembolik",
+            Evidence::Sampled => "Örneklerle kontrol edildi",
+            Evidence::Numeric => "Sayısal",
+            Evidence::Unchecked => "Doğrulanmadı",
+        };
+        format!("{status} · {evidence}")
+    }
     pub fn explanation(&self) -> String {
-        let mut lines = self.trace.clone();
+        let mut lines = vec![self.summary()];
+        if let Some(form) = self.form {
+            lines.push(
+                match form {
+                    SolutionForm::Closed => "Kapalı biçim",
+                    SolutionForm::Implicit => "Örtük bağıntı",
+                    SolutionForm::Series => "Seri",
+                    SolutionForm::Numerical => "Sayısal yaklaşım",
+                }
+                .into(),
+            );
+        }
+        if let Some(o) = &self.optimization {
+            lines.push(format!(
+                "Yakınsayan başlangıçlar {}/{} · En büyük kısıt ihlali {:.3e}",
+                o.converged_starts, o.starts, o.max_violation
+            ));
+        }
+        if let Some(r) = &self.rounding {
+            lines.push(format!("{} ondalık basamak · {:?}", r.digits, r.mode));
+        }
+        lines.extend(self.trace.iter().cloned());
         lines.extend(self.conditions.iter().map(|c| format!("Koşul: {c}")));
         if let Some(msg) = &self.message {
             lines.push(msg.clone())

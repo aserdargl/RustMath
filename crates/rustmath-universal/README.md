@@ -1,6 +1,6 @@
 # RustMath Universal Solver
 
-Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` çözücü ve referans testlerini de çalıştırır. Qt araçlarında **Otomatik** komutu, MathSheet belgelerinde tek bilinmeyenli denklemler aynı çözüm motorunu kullanır. Python ve WebAssembly bağlayıcıları `solve_universal_json` ile formül veya JSON isteği alır ve JSON metni döndürür. Tarayıcı WASM hedefinde zaman aşımı denetimi yoktur.
+Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` çözücü ve referans testlerini de çalıştırır. Qt araçlarında **Otomatik** komutu, MathSheet belgelerinde tek bilinmeyenli denklemler aynı çözüm motorunu kullanır. Python ve WebAssembly bağlayıcıları `solve_universal_json` ile formül veya JSON isteği alır ve JSON metni döndürür. Tarayıcıda süre sınırı ve iptal için `solveAsync` kullanın.
 
 ## Kullanım
 
@@ -171,6 +171,73 @@ cargo run -p rustmath-cli -- --to universal-json '{"task":"units","input":"12 [k
 Örneklemler `[1,2,3]` biçimindedir. `ks_normal` en az beş gözlem ister. Testlerde `assignments` alanı istatistiği, p değerini ve varsa serbestlik derecelerini ve %95 güven aralığını metin olarak taşır.
 
 [Çözücü testleri](tests/package_five.rs) · [CLI ve JSON karşılaştırmaları](../../apps/rustmath-cli/tests/package_five.rs)
+
+## Altıncı geliştirme paketi
+
+`form` alanı varsa yanıtın biçimini gösterir. `closed` kapalı biçimi, `implicit` örtük bağıntıyı, `series` seriyi, `numerical` sayısal yaklaşımı belirtir. Doğrulama gücünü ayrıca `evidence` alanından okuyun.
+
+| İstek | Yöntem |
+|---|---|
+| `integrate(1/(sqrt(x+1)+sqrt(x+2)),x)` | Eş eğimli doğrusal kökleri eşlenikle rasyonelleştirme ve türev kontrolü |
+| `integrate(cos(2048*x),x,0,1)` | Yüksek frekanslı doğrusal fazda yarım açı ve uç farkı |
+| `integrate(x/sqrt(sin(x)),x,0,1)` | Sıfır ile π'den küçük pozitif bir uç arasında x=t² dönüşümü ve Simpson kuralı. `estimated_error` iki çözünürlük arasındaki farktır. |
+| `ode(y'=x/(1+y^2),y(0)=1)` | Düzenli örtük dalda F_y ≠ 0 koşuluyla y′ = −F_x/F_y kontrolü |
+| `ode_system(x'=y;y'=-x,x(0)=1,y(0)=0)` | Doğrusal sistemde kapalı biçim aranır. Kesilmiş Taylor serisi kısmi kalır. |
+| `pde(u_t=u_xx+u_yy,u(0,y,t)=y,u(1,y,t)=1+y,u(x,0,t)=x,u(x,1,t)=x+1,u(x,y,0)=x+y)` | Uyumlu yüzlerin taşıyıcısı x+y olur. Isı veya dalga denkleminde taşıyıcı çıkarılır, homojen problem çözülür ve taşıyıcı geri eklenir. |
+
+`{"task":"ode_system","input":"x'=y;y'=-x","initial_conditions":["x(0)=1","y(0)=0"],"point":1}` isteği RK45 ile t=1 değerlerini verir. `point` yerine `"order":6` ile Taylor açılımı istenebilir. PDE için `task` değeri `pde`, kalan sınır ve başlangıç verileri `initial_conditions` listesidir.
+
+Kutu yüzlerinde karşılıklı iki yüzden elde edilen durağan harmonik polinom bütün yüzlerde denetlenir. Bu yöntem genel zamana bağlı yüzleri kapsamaz. Risch yönteminin karar veremediği ifadeler için elementer ilkel fonksiyonun olmadığı sonucuna varılmaz.
+
+## Yedinci geliştirme paketi
+
+`optimize((x-2)^2+(y-1)^2,x=0,y=0,constraint(x+y<=1))` yerel bir minimum adayı arar. Çoklu başlangıç için her değişkene sonlu sınırlar verin.
+
+~~~json
+{
+  "task": "optimize",
+  "input": "(x-2)^2+(y-1)^2",
+  "variables": ["x","y"],
+  "optimization": {
+    "initial": [0,0],
+    "bounds": [[-3,3],[-3,3]],
+    "constraints": ["x+y<=1","y>=0"],
+    "method": "bfgs",
+    "scale": true,
+    "starts": 4,
+    "seed": 9
+  }
+}
+~~~
+
+`initial` ve `bounds` dizileri `variables` sırasındadır. Varsayılan yöntem `lbfgs`, ölçekleme açık, başlangıç sayısı 1'dir. En fazla 16 değişken, 32 kısıt, 64 başlangıç ve 5.000 iç iterasyon kullanılabilir. Kısıtlarda artırılmış Lagrange yöntemi kullanılır. `assignments` aday noktayı, `value` amaç değerini verir. `optimization` içinde `converged`, `converged_starts`, `max_violation` (özgün ölçek), `scaled_violation`, `residuals` ve `projected_gradient_norm` ayrı raporlanır. İterasyon ve değerlendirme sayıları seçilen başlangıca aittir. Çoklu başlangıç küresellik garantisi vermez.
+
+`certified(1/8,2,half_even)` sonucu `0.12`, `half_away` sonucu `0.13` olur. Eşdeğer JSON isteği `{"task":"certified","input":"1/8","digits":2,"rounding":"half_even"}` biçimindedir. `rounding.certified` başarısız olduğunda yaklaşık bir sonuç döndürülmez. Hassasiyet için `result` metnini kullanın. `value` yalnızca kayan nokta karşılığıdır.
+
+## Sekizinci geliştirme paketi
+
+Qt Otomatik sonucunda yöntem ve koşullar seçilebilir. MathSheet belge çözümlerinde durum ve doğrulama düzeyi sonuç etiketinin araç ipucunda ve erişilebilir açıklamasında bulunur.
+
+Eski istemciler şema alanını göndermeden çalışır. `"schema_version":1` gönderenler aynı sürümü yanıtta alır. Desteklenmeyen sürüm için `Unsupported` ve desteklenen sürüm numarası döner. Bilinmeyen istek alanları reddedilir.
+
+Tarayıcı dağıtımındaki `solver.js` modülünü HTTP üzerinden kullanın. Her çağrı için ayrı bir Web Worker başlatılır. Varsayılan süre başlatma dahil 10 saniyedir. `timeoutMs` aralığı 1–120000 ms'dir.
+
+~~~js
+import { solveAsync } from "./solver.js";
+const controller = new AbortController();
+const job = solveAsync("certified(1/8,2)", {
+  signal: controller.signal,
+  timeoutMs: 5000
+});
+document.querySelector("#cancel").onclick = () => controller.abort();
+try {
+  console.log(await job);
+} catch (error) {
+  console.log(error.name); // AbortError veya TimeoutError
+}
+~~~
+
+Senkron `solve_universal_json` çağrısında tarayıcı zaman aşımı yoktur. İptal ve süre sınırı için `solveAsync` gerekir. Sunucu `.js` dosyalarını JavaScript, `.wasm` dosyalarını `application/wasm` olarak sunmalıdır.
 
 ## Yanıtın yorumlanması
 

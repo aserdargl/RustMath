@@ -16,6 +16,8 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 
 [Beşinci çözücü paketi](crates/rustmath-universal/README.md#beşinci-geliştirme-paketi) çarpanlara ayırma, açılım, kısmi kesirler, kümeler, birimler, vektör analizi, olasılık ve istatistik işlemlerini ortak API’ye bağlar. `units(12 [kN] / 300 [mm^2] -> [MPa])` veya `sample_variance([1,2,3])` komutunu deneyin.
 
+[Çözücü paketleri 6–8](crates/rustmath-universal/README.md#altıncı-geliştirme-paketi) diferansiyel sistemleri, bazı homojen olmayan sınır koşullarını, kısıtlı optimizasyonu, sertifikalı yuvarlamayı ve tarayıcıda iptal edilebilir hesapları kapsar. `certified(1/8,2,half_even)` komutunu deneyin.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.

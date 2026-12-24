@@ -157,7 +157,7 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 ## Güncel plan
 
-24 Aralık 2026 · Beşinci paket uygulandı. Sıradaki iş, paket 6 kapsamında WP15–16 içindeki cebirsel ve salınımlı integral örneklerini ele almak.
+24 Aralık 2026 · İlk sekiz paket aşağıdaki kapsamda uygulandı. Kalan araştırma konuları ve dağıtım sınırları bu bölümün sonunda yer alıyor.
 
 ### Tamamlanan kapsam
 
@@ -167,7 +167,10 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 | 2 | `98ef7cf` | Parametreli doğrusal ve ikinci derece denklemler, aralıklı kök arama, eşitsizlik ve sistemler, yönlü limitler, uygunsuz integraller, ODE başlangıç koşulları ve sınırlı optimizasyon |
 | 3 | `35545d5` | Matris programları, gradyan, Jacobian, Hessian, çok değişkenli limitler, seriler ve dönüşümler. Uygun girdilerde Sturm aralıkları ve kesin cebirsel kontroller |
 | 4 | `403a7b5` | Bağımsız aday kontrolleri, büyük rasyonellerle kök izolasyonu, integral ve ekstremum aralıkları, CI raporları |
-| 5 | Bu sürüm | Ortak cebir, küme, birim, vektör analizi, olasılık ve istatistik istekleri |
+| 5 | `29fd536` | Ortak cebir, küme, birim, vektör analizi, olasılık ve istatistik istekleri |
+| 6 | `2f440d3` | Cebirsel ve salınımlı integraller, örtük ODE, doğrusal sistemler ve homojen olmayan kutu yüzleri |
+| 7 | `21a896d` | Çok değişkenli ve kısıtlı optimizasyon, ölçekleme, sertifika zorunlu yuvarlama |
+| 8 | Bu sürüm ve MathSheet `c11dda3` | Qt ve MathSheet açıklamaları, Web Worker, modül ayrımı, şema ve arşiv kontrolleri |
 
 [Kullanım ve doğrulama sınırları](../crates/rustmath-universal/README.md) · [İkinci paket testleri](../crates/rustmath-universal/tests/package_two.rs) · [Üçüncü paket testleri](../crates/rustmath-universal/tests/package_three.rs) · [Dördüncü paket testleri](../crates/rustmath-universal/tests/package_four.rs)
 
@@ -212,12 +215,31 @@ RustMath tam koşusunda 642 test geçti. Harici Lean/Mathlib gerektiren 12 test 
 
 12 işlem türünde kısa komut ve yapılandırılmış JSON yanıtları karşılaştırıldı. Python bağlantısında 250 ek sayısal örnek standart kütüphane sonuçlarıyla tolerans içinde eşleşti. Sayısal istatistikler kayan nokta hesabı kullanır. Örneklenen türevler ve sembolik dönüşümler genel doğruluk ispatı sunmaz.
 
-### Sonraki paketler
+### Paket 6 — Analiz ve diferansiyel denklemler
 
-| Sıra | Kapsam | İlk teslim |
-|---|---|---|
-| 6 | Zor sembolik ve sayısal problemler | WP15–16 açıklarından başlayarak cebirsel ve salınımlı integraller, örtük ODE, diferansiyel sistemler ve homojen olmayan PDE sınır koşulları. Kapalı biçim ile sayısal yaklaşım ayırt edilir. |
-| 7 | Çok değişkenli optimizasyon ve hassasiyet | Mevcut kısıtlı çözücüleri ve ölçeklemeyi ortak isteğe bağla. Kısıt ihlali, yakınsama ve sertifikalı yuvarlama alanlarını ayrı raporla. |
-| 8 | Kullanım, bakım ve dağıtım | Qt ve MathSheet içinde koşullar ve kanıt düzeyi, tarayıcı WASM için süre ve iptal denetimi, büyük modüllerin testlerle bölünmesi ve sürümler arası uyumluluk. |
+- [x] Eş eğimli iki doğrusal kökün eşlenikle rasyonelleştirilmesi, Risch yedek yöntemi, yüksek frekanslı doğrusal sinüs ve kosinüs fazları ve sıfır uçlu `x/sqrt(sin(x))` integrali.
+- [x] Düzenli örtük dallarda türev özdeşliği ve başlangıç koşulu kontrolü. Doğrusal sistemlerde kapalı biçim, Taylor açılımı ve RK45 nokta değerleri ayrı etiketlenir.
+- [x] Isı ve dalga kutularında durağan harmonik polinomla taşınabilen yüzler. Taşıyıcı bütün yüzlerde ve Laplace denkleminde sınanır.
 
-Tarihli kayıtlar ve WP15–17 ayrıntıları açık araştırma başlıklarının kaynağıdır. Bu planı her paket sonunda gerçekleşen kapsam, kalan sınırlar ve test sonuçlarıyla güncelleyin.
+### Paket 7 — Optimizasyon ve hassasiyet
+
+- [x] Çok değişkenli BFGS ve L-BFGS, artırılmış Lagrange yöntemi, tekrarlanabilir çoklu başlangıç ve ölçekleme. Yakınsama, özgün ve ölçekli ihlal ile en iyi başlangıç ayrı alanlardır.
+- [x] `certified` isteğinde en yakın çift veya sıfırdan uzağa yarım yuvarlama. Sertifika üretilemezse sonuç boş kalır.
+
+### Paket 8 — Kullanım ve dağıtım
+
+- [x] Qt Otomatik panelinde seçilebilir ayrıntılar, MathSheet belge sonucunda araç ipucu ve erişilebilir açıklama.
+- [x] Tarayıcıda `solveAsync`, zaman aşımı ve iptal. Ekran dışı Chrome ile iptal, süre dolumu ve yeni çözüm sınandı. Senkron WASM dışa aktarımı süre sınırı uygulamaz.
+- [x] Qt otomatik çözüm bağlantısı, skaler ODE yönlendirmesi ve sabit katsayılı sistemler ayrı modüllere taşındı. Eski JSON istekleri ve isteğe bağlı `schema_version` 1 sınandı.
+- [x] Dağıtım betiği tarayıcı modüllerini içeriyor. Yerel test arşivi geliştirme derlemeleriyle doğrulandı. Yayın yapılmadı.
+
+[Komutlar ve JSON örnekleri](../crates/rustmath-universal/README.md#altıncı-geliştirme-paketi) · [Paket 6](../crates/rustmath-universal/tests/package_six.rs) · [Paket 7](../crates/rustmath-universal/tests/package_seven.rs) · [Uyumluluk](../crates/rustmath-universal/tests/compatibility.rs)
+
+Son koşuda RustMath’in 651 testi geçti. Harici Lean/Mathlib gerektiren 12 test bu koşuda atlandı. 1.000 referansın tamamı eşleşti. MathSheet’te 34 yerel ve 25 Python testi geçti. Beş WASM testi, Clippy, tarayıcı denemeleri ve Python üzerinden 50 ek sayısal karşılaştırma başarılı oldu.
+
+### Kalan kapsam
+
+1. Genel cebirsel uzantılar, doğrusal olmayan salınımlı fazlar ve geniş sınıflarda güvenilir hata sınırları.
+2. Örtük ODE dallarında tekillikler, teklik ve Lean ispatları. Genel zamana bağlı çok boyutlu sınırlar ve harmonik polinomla taşınamayan yüzler.
+3. Kısıtlı problemlerde küresel eniyilik sertifikaları ve daha geniş fonksiyon sınıflarında garantili yuvarlama.
+4. Diğer büyük modülleri ayırma, geçmiş yayımlanmış ikililerle uyumluluk matrisi ve platformlara özgü yayın sınamaları.

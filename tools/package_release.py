@@ -54,7 +54,8 @@ def assemble(target, output, tag, profile):
              "half-even", "sin(pi/6)+1"], text=True, timeout=30)
         if result.strip() != "2":
             raise ValueError("CLI failed the decimal midpoint check")
-        shutil.copy2(WASM / "playground/index.html", playground)
+        for asset in ("index.html", "solver.js", "solver-worker.js"):
+            shutil.copy2(WASM / "playground" / asset, playground)
         pkg = playground / "pkg"
         subprocess.run([
             "wasm-bindgen", "--target", "web", "--out-dir", pkg,

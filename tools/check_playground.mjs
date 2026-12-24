@@ -30,3 +30,25 @@ assert.match(JSON.stringify(solved), /x_\{1\} = 2.*x_\{2\} = 3/);
 const integral = new bindings.WasmMathEditor("\\int_0^1 x e^x \\, dx");
 assert.equal(integral.evaluate(), "≈ 1");
 integral.free();
+
+// The legacy wire API and the worker entry point ship in the same archive.
+assert.equal(JSON.parse(bindings.solve_universal_json("x^2=4")).roots.length, 2);
+const req = { schema_version: 1, task: "certified", input: "1/8", digits: 2 };
+const answer = JSON.parse(bindings.solve_universal_json(JSON.stringify(req)));
+assert.equal(answer.rounding.certified, true);
+assert.equal(answer.result, "0.12");
+assert.equal(answer.schema_version, 1);
+assert.match(await readFile(join(root, "solver-worker.js"), "utf8"), /solve_universal_json/);
+const { solveAsync } = await import(pathToFileURL(join(root, "solver.js")));
+let stopped = 0;
+globalThis.Worker = class {
+  postMessage() {}
+  terminate() { stopped++; }
+};
+const controller = new AbortController();
+const pending = solveAsync(req, { signal: controller.signal });
+controller.abort();
+await assert.rejects(pending, { name: "AbortError" });
+await assert.rejects(solveAsync(req, { timeoutMs: 1 }), { name: "TimeoutError" });
+await assert.rejects(solveAsync(req, { timeoutMs: 0 }), RangeError);
+assert.equal(stopped, 2);

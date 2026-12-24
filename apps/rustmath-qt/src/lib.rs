@@ -4,6 +4,7 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 
 mod symbolic;
+mod automatic;
 mod engineering;
 
 use rustmath_core::{
@@ -1746,6 +1747,13 @@ pub unsafe extern "C" fn rm_cas_math_with_options(
         let s = from_c_str(var_name).trim();
         if s.is_empty() { "x" } else { s }
     };
+    if op_id == 41 {
+        let answer = automatic::solve(eng, target_var, assumption_mode);
+        let title = format!("Otomatik · {}", answer.summary());
+        if !out_math.is_null() { unsafe { *out_math=to_c_str(if answer.result.is_empty(){String::new()}else{math_json(answer.math())}) }; }
+        if !out_steps.is_null() { unsafe { *out_steps=to_c_str(answer.explanation()) }; }
+        return to_c_str(title);
+    }
     let point_str = from_c_str(point_spec).trim();
     let lim_point = parse_limit_point_spec(point_str);
     let center_val = match lim_point {
@@ -1955,50 +1963,6 @@ pub unsafe extern "C" fn rm_cas_math_with_options(
         if !out_steps.is_null() {
             unsafe { *out_steps = to_c_str(steps_str) };
         }
-        return to_c_str(title);
-    }
-
-    if op_id == 41 {
-        use rustmath_universal::{Request, run, solve_equation};
-        let assumption = match assumption_mode {
-            1 => Some(Assumption::Positive), 2 => Some(Assumption::NonNegative),
-            3 => Some(Assumption::Real), 4 => Some(Assumption::Integer), _ => None,
-        };
-        let raw = scope.editor_expression(&cell.editor.root).ok()
-            .map(|e| apply_sym_map(&e, &scope.symbolic));
-        let mut vars = std::collections::BTreeSet::new();
-        if let Some(e) = &raw { rustmath_core::cas::collect_vars(e, &mut vars); }
-        let unknowns: Vec<_> = vars.iter().filter(|k| !num_vars.contains_key(*k)
-            && !matches!(k.as_str(), "e" | "pi" | "π")).collect();
-        let var = if unknowns.len()==1 { unknowns[0].as_str() } else { target_var };
-        let answer = if let Some(e @ Expr::Equation(..)) = &raw {
-            let resolved = num_vars.iter().filter(|(name,_)|name.as_str()!=var)
-                .fold(e.clone(), |tree,(name,&x)|rustmath_core::substitute(&tree,name,&Expr::Num(x)));
-            solve_equation(&resolved,var,assumption.as_slice())
-        } else {
-            let mut req = Request {input:cell.source(), digits:if eng.result_digits==0 {16}else{eng.result_digits}, ..Default::default()};
-            req.bindings = num_vars.into_iter().filter(|(k,_)| vars.contains(k)).collect();
-            if let Some(prop)=assumption { req.assumptions.insert(var.into(),vec![prop]); }
-            run(req)
-        };
-        let title = if answer.result.is_empty() { answer.message.clone().unwrap_or_default() }
-            else {
-                use rustmath_universal::{Status, Evidence};
-                let status = match answer.status {
-                    Status::Solved => "Çözüldü", Status::Partial => "Kısmi çözüm",
-                    Status::NoSolution => "Çözüm yok", Status::Unknown => "Belirsiz",
-                    Status::Unsupported => "Desteklenmiyor", Status::Invalid => "Geçersiz girdi",
-                    Status::Rejected => "Doğrulama başarısız",
-                };
-                let evidence = match answer.evidence {
-                    Evidence::Exact => "Kesin", Evidence::Certified => "Sertifikalı",
-                    Evidence::Symbolic => "Sembolik", Evidence::Sampled => "Örneklerle kontrol edildi",
-                    Evidence::Numeric => "Sayısal", Evidence::Unchecked => "Doğrulanmadı",
-                };
-                format!("Otomatik · {status} · {evidence}")
-            };
-        if !out_math.is_null() { unsafe { *out_math=to_c_str(if answer.result.is_empty(){String::new()}else{math_json(answer.math())}) }; }
-        if !out_steps.is_null() { unsafe { *out_steps=to_c_str(answer.explanation()) }; }
         return to_c_str(title);
     }
 
@@ -2827,7 +2791,8 @@ mod transfer_tests {
             let (mut math,mut detail) = (ptr::null_mut(),ptr::null_mut());
             let title=read_string(unsafe{rm_cas_math(&mut engine,id,&mut math,&mut detail)});
             let json=read_string(math);
-            let _ = read_string(detail);
+            let details = read_string(detail);
+            if id==41 { assert!(details.contains("Çözüldü") || details.contains("Kısmi çözüm")); }
             let tree:MathList=serde_json::from_str(&json).unwrap_or_else(|_|panic!("{id} {title} {json}"));
             assert!(!tree.is_empty(),"{id} {title}");
             if id==3 { assert!(matches!(tree.nodes.last(),Some(Node::Fraction{..}))); }

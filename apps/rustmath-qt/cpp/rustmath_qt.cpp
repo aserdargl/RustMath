@@ -3228,6 +3228,8 @@ private:
                 }
                 if (!casSteps_.isEmpty()) {
                     auto* stLbl = new QLabel(casSteps_);
+                    stLbl->setTextFormat(Qt::PlainText);
+                    stLbl->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
                     stLbl->setWordWrap(true);
                     stLbl->setStyleSheet("font-size: 9pt; color: #526378; background: transparent;");
                     cLay->addWidget(stLbl);
