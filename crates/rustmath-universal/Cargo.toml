@@ -1,0 +1,22 @@
+[package]
+name = "rustmath-universal"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Build independently while other worktrees evolve the host workspace.
+[workspace]
+
+[dependencies]
+rustmath-core = { path = "../rustmath-core" }
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+
+[[bin]]
+name = "universal"
+path = "src/main.rs"
+
+[[bin]]
+name = "lab"
+path = "src/lab.rs"
