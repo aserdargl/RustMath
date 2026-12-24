@@ -66,7 +66,7 @@ pub(super) fn definite_integrate_with_error_impl(
     };
 
     // 1. Symbolic FTC when continuous on [lower, upper]
-    if let Ok(anti) = symbolic_integrate(expr, var)
+    if let Ok(anti) = remembered_antiderivative(expr, var)
         && let (Some(lo), Some(hi)) = (
             eval_antideriv_endpoint(&anti, var, lower, 1.0, base_vars),
             eval_antideriv_endpoint(&anti, var, upper, -1.0, base_vars),
@@ -81,9 +81,35 @@ pub(super) fn definite_integrate_with_error_impl(
             }
         }
 
+    if let Some(Some((v, e))) = checked
+        && e <= 1e-10 * (1.0 + v.abs())
+    {
+        return Ok((v, e, None));
+    }
+
     // 2. Numeric quadrature fallback (GK15 + Tanh-Sinh / Exp-Sinh)
     let (val, err) = numeric_definite_integrate(expr, var, lower, upper, base_vars)?;
     Ok((val, err, None))
+}
+
+/// [`symbolic_integrate`] for integrals evaluated again and again with other parameter values, as
+/// in the terms of a series: the search depends on the expression alone.
+fn remembered_antiderivative(expr: &Expr, var: &str) -> Result<Expr, String> {
+    type Entry = (Expr, String, Result<Expr, String>);
+    thread_local! {
+        static RECENT: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let known = RECENT.with_borrow(|r| r.iter().find(|(e, v, _)| v == var && e == expr).map(|x| x.2.clone()));
+    known.unwrap_or_else(|| {
+        let result = symbolic_integrate(expr, var);
+        RECENT.with_borrow_mut(|r| {
+            if r.len() == 8 {
+                drop(r.remove(0));
+            }
+            r.push((expr.clone(), var.to_string(), result.clone()));
+        });
+        result
+    })
 }
 
 /// Convergence-checked value on a finite interval. `Ok(None)` when only an integrable endpoint
@@ -376,6 +402,27 @@ fn numeric_definite_integrate(
     upper: f64,
     base_vars: &HashMap<String, f64>,
 ) -> Result<(f64, f64), String> {
+    if !lower.is_finite() || !upper.is_finite() {
+        // One or two tails starting at a finite point, each written over [a, ∞).
+        let (split, both) = match (lower.is_finite(), upper.is_finite()) {
+            (true, _) => (lower, false),
+            (_, true) => (upper, false),
+            _ => (0.0, true),
+        };
+        let right = || singularities::oscillating_tail(expr, var, split, 1, base_vars);
+        let left = || singularities::oscillating_tail(expr, var, split, -1, base_vars);
+        let found = match (both, lower.is_finite()) {
+            (true, _) => right().zip(left()).map(|(a, b)| {
+                let (a, b) = (a?, b?);
+                Ok((a.0 + b.0, a.1 + b.1))
+            }),
+            (false, true) => right(),
+            (false, false) => left(),
+        };
+        if let Some(result) = found {
+            return result;
+        }
+    }
     match (lower.is_finite(), upper.is_finite()) {
         (true, true) => {
             // Try adaptive GK15 first (fast for smooth integrands)
@@ -510,7 +557,7 @@ fn tanh_sinh_finite(
 /// Exp-Sinh double-exponential quadrature on `[origin, +∞)` (`dir = +1.0`)
 /// or `(-∞, origin]` (`dir = -1.0`):
 /// `x = origin + dir * exp(pi/2 * sinh(t))`, `|dx/dt| = (pi/2) * cosh(t) * exp(pi/2 * sinh(t))`.
-fn exp_sinh_semi_infinite(
+pub(super) fn exp_sinh_semi_infinite(
     expr: &Expr,
     var: &str,
     origin: f64,

@@ -138,6 +138,7 @@ pub fn infinite_sum(
     }
     // Fast (geometric or faster) convergence.
     // Windows rather than single quotients: one factor sin(nx) may vanish at an index.
+    let mut known = probe.clone();
     let peak = |from: usize, to: usize| probe[from..to].iter().fold(0.0f64, |m, v| m.max(v.abs()));
     let (early, late) = (peak(40, 60), peak(60, 80));
     let tail_ratio = if early > 0.0 { (late / early).powf(0.05) } else { 0.0 };
@@ -146,7 +147,11 @@ pub fn infinite_sum(
         let mut k = s;
         let mut small = 0;
         for _ in 0..100_000 {
-            let t = term(body, var, k, vars)?;
+            let index = (k - s) as usize;
+            if index == known.len() {
+                known.push(term(body, var, k, vars)?);
+            }
+            let t = known[index];
             if !t.is_finite() {
                 return Err(undecided());
             }
@@ -160,8 +165,9 @@ pub fn infinite_sum(
                 small = 0;
             }
             k += 1.0;
-            // a power law can look geometric this early; leave it to the tail methods
-            if k - s > 20_000.0 {
+            // A power law can look geometric this early; leave it to the tail methods. A ratio of
+            // 0.95 needs fewer than 900 terms.
+            if k - s > 2_000.0 {
                 break;
             }
         }
@@ -189,7 +195,7 @@ pub fn infinite_sum(
         return Ok(cvz(&b));
     }
     if !same_sign {
-        return oscillating_sum(body, var, s, vars);
+        return oscillating_sum(body, var, s, vars, known);
     }
     if p < 1.02 {
         return Err(undecided());
@@ -237,7 +243,7 @@ pub fn infinite_product(body: &Expr, var: &str, start: i64, vars: &HashMap<Strin
 
 /// Sums such as Fourier series whose signs follow no simple pattern: summed directly when the
 /// envelope decays fast enough for the tail bound `N·a_N/(p−1)` to be negligible.
-fn oscillating_sum(body: &Expr, var: &str, s: f64, vars: &HashMap<String, f64>) -> Result<f64, String> {
+fn oscillating_sum(body: &Expr, var: &str, s: f64, vars: &HashMap<String, f64>, mut terms: Vec<f64>) -> Result<f64, String> {
     let undecided = "Seri işaret değiştiriyor ve yavaş yakınsıyor; toplam hesaplanamadı";
     let envelope = |from: usize| -> Result<f64, String> {
         (0..64).try_fold(0.0f64, |m, i| Ok(m.max(term(body, var, s + (from + i) as f64, vars)?.abs())))
@@ -252,16 +258,19 @@ fn oscillating_sum(body: &Expr, var: &str, s: f64, vars: &HashMap<String, f64>) 
     }
     // A smooth cutoff removes the oscillating part of the tail faster than any power of N; the
     // part that does not oscillate would show as a difference between the two lengths.
-    let smooth = |n: usize| -> Result<f64, String> {
+    let mut smooth = |n: usize| -> Result<f64, String> {
+        for k in terms.len()..n {
+            terms.push(term(body, var, s + k as f64, vars)?);
+        }
         let mut acc = Kahan::new();
-        for k in 0..n {
+        for (k, t) in terms[..n].iter().enumerate() {
             let v = 2.0 * k as f64 / n as f64 - 1.0;
             let weight = if v <= 0.0 { 1.0 } else { 1.0 / (1.0 + (1.0 / (1.0 - v) - 1.0 / v).exp()) };
-            acc.add(weight * term(body, var, s + k as f64, vars)?);
+            acc.add(weight * t);
         }
         Ok(acc.sum)
     };
-    for n in [200, 700, 1_500, 6_000, 24_000] {
+    for n in [200, 400, 700, 1_500, 6_000, 24_000] {
         let (short, long) = (smooth(n)?, smooth(n * 8 / 5)?);
         if (short - long).abs() < 1e-10 * (1.0 + long.abs()) {
             return Ok(long);

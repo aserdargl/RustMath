@@ -184,7 +184,7 @@ pub use transforms::{
     InverseLaplaceEstimate, inverse_laplace_numeric, inverse_laplace_at,
     inverse_z_transform, laplace, z_transform,
 };
-pub use units::{eval_quantity, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
+pub use units::{eval_quantity, eval_quantity_text, lookup_atomic_unit, parse_unit, Dimension, Quantity, UnitDef};
 pub use value::{
     evaluate, evaluate_big, evaluate_latex, evaluate_latex_big, evaluate_latex_symbolic,
     evaluate_symbolic, BigNumber, Exactness, Number, SymbolicValue,

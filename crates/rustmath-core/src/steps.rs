@@ -863,6 +863,17 @@ fn solve_with_general_families(expr: &Expr, var: &str) -> Result<StepSolution, S
 
 pub fn solve_equation_steps(expr: &Expr, var: &str) -> Result<StepSolution, String> {
     crate::calculus::big_stack(move || {
+        if let Some(result) = crate::solve_exact::solve_complex_polynomial(expr, var) {
+            return Ok(StepSolution {
+                title: format!("Karmaşık Katsayılı Denklem ({var})"),
+                steps: vec![SolutionStep {
+                    rule: "Karmaşık Kökler".into(),
+                    explanation: "Katsayılarda i sanal birimdir; polinomun bütün karmaşık kökleri bulunur.".into(),
+                    latex: result.clone(),
+                }],
+                result_latex: result,
+            });
+        }
         let mut solution = solve_with_general_families(expr, var)?;
         if let Some(short) = join_opposite_families(&solution.result_latex, var) {
             if let Some(last) = solution.steps.last_mut()

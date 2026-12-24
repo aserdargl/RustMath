@@ -124,6 +124,16 @@ pub(crate) fn real_roots(p: &UniPoly) -> Vec<Value> {
         2 => {
             let (c, b, a) = (cur.coeffs[0], cur.coeffs[1], cur.coeffs[2]);
             let disc = (b * b).and_then(|bb| (Rational::from_int(4) * a).and_then(|fa| fa * c).and_then(|fac| bb - fac));
+            if disc.is_none() {
+                // The exact discriminant does not fit; the roots exist all the same.
+                let (a, b, c) = (a.to_f64(), b.to_f64(), c.to_f64());
+                let q = -0.5 * (b + b.signum() * (b * b - 4.0 * a * c).sqrt());
+                for v in [q / a, c / q] {
+                    if v.is_finite() {
+                        out.push(Value { v, latex: crate::complex::format_real_precise(v) });
+                    }
+                }
+            }
             if let Some(disc) = disc
                 && disc.num > 0
             {
@@ -152,8 +162,15 @@ pub(crate) fn real_roots(p: &UniPoly) -> Vec<Value> {
                     };
                     Value { v: center.to_f64() + sign * coef.to_f64() * (m as f64).sqrt(), latex }
                 };
-                out.push(rad(-1.0));
-                out.push(rad(1.0));
+                let mut pair = [rad(-1.0), rad(1.0)];
+                // The smaller root loses its digits to cancellation; the product c/a keeps them.
+                if let Some(product) = c / a
+                    && product.num != 0
+                {
+                    let small = usize::from(pair[0].v.abs() > pair[1].v.abs());
+                    pair[small].v = product.to_f64() / pair[1 - small].v;
+                }
+                out.extend(pair);
             }
         }
         _ => {
@@ -552,7 +569,7 @@ pub fn solve_by_kernel(standard: &Expr, var: &str) -> Option<String> {
                 let x = c.v.ln() / base.ln() / g.to_f64();
                 let exact_log = |c: &Value| -> Option<Rational> {
                     let lr = snap(c.v.ln() / base.ln(), 12)?;
-                    ((base.powf(lr.to_f64()) - c.v).abs() < 1e-9 * c.v).then_some(lr)
+                    ((base.powf(lr.to_f64()) - c.v).abs() < 1e-13 * c.v).then_some(lr)
                 };
                 let latex = if let Some(lr) = exact_log(c) {
                     rat_latex(&(lr / *g)?)
@@ -562,10 +579,12 @@ pub fn solve_by_kernel(standard: &Expr, var: &str) -> Option<String> {
                     } else {
                         format!("\\frac{{\\ln\\left({}\\right)}}{{\\ln {}}}", c.latex, base_latex)
                     };
-                    if *g == Rational::from_int(1) { ln_c } else { format!("\\frac{{1}}{{{}}}{}", rat_latex(g), ln_c) }
+                    if *g == Rational::from_int(1) { ln_c } else if *g == Rational::from_int(-1) { format!("-{ln_c}") } else { format!("{}{}", rat_latex(&(Rational::from_int(1) / *g)?), ln_c) }
                 };
-                if at(standard, var, x).is_some_and(|r| r.abs() < 1e-7 * (1.0 + x.abs())) {
+                if solves(standard, var, x) {
                     sols.push((x, latex));
+                } else {
+                    return None;
                 }
             }
             Some(format_roots(var, sols))
@@ -579,13 +598,39 @@ pub fn solve_by_kernel(standard: &Expr, var: &str) -> Option<String> {
                     Some(r) if r.num == 1 && r.den == 1 => "e".into(),
                     _ => format!("e^{{{}}}", c.latex),
                 };
-                if at(standard, var, x).is_some_and(|r| r.abs() < 1e-7 * (1.0 + x.abs())) {
+                if solves(standard, var, x) {
                     sols.push((x, latex));
+                } else {
+                    return None;
                 }
             }
             Some(format_roots(var, sols))
         }
     }
+}
+
+/// `x` satisfies the equation: a small residual, or a sign change within rounding of `x` when the
+/// terms are too large for an absolute test.
+fn solves(standard: &Expr, var: &str, x: f64) -> bool {
+    let h = 1e-9 * (1.0 + x.abs());
+    at(standard, var, x).is_some_and(|r| r.abs() < 1e-7 * (1.0 + x.abs()))
+        || matches!((at(standard, var, x - h), at(standard, var, x + h)), (Some(a), Some(b)) if a * b <= 0.0)
+}
+
+/// Root of `α T + β` whose size is far from one. Interpolation below would round it away.
+fn extreme_linear_root(in_t: &Expr) -> Option<Value> {
+    let slope = simplify(&crate::cas::differentiate(in_t, T).ok()?);
+    if contains(&slope, T) {
+        return None;
+    }
+    let constant = simplify(&crate::calculus::substitute(in_t, T, &Expr::Num(0.0)));
+    let none = HashMap::new();
+    let v = -eval(&constant, &none).ok()? / eval(&slope, &none).ok()?;
+    if !v.is_finite() || v == 0.0 || (1e-6..=1e6).contains(&v.abs()) {
+        return None;
+    }
+    let exact = simplify(&Expr::Div(Box::new(Expr::Neg(Box::new(constant))), Box::new(slope)));
+    Some(Value { v, latex: crate::cas::expr_to_latex(&exact) })
 }
 
 /// Real roots of `in_t` as a polynomial in `T`: exact over ℚ, otherwise (irrational
@@ -596,6 +641,9 @@ fn poly_roots_in_t(in_t: &Expr) -> Option<Vec<Value>> {
             return None;
         }
         return Some(real_roots(&poly));
+    }
+    if let Some(root) = extreme_linear_root(in_t) {
+        return Some(vec![root]);
     }
     let f = |t: f64| at(in_t, T, t);
     // Newton divided differences on 0..=5, then check the fit elsewhere.
@@ -624,6 +672,10 @@ fn poly_roots_in_t(in_t: &Expr) -> Option<Vec<Value>> {
             .collect();
         roots.sort_by(|a, b| a.v.total_cmp(&b.v));
         roots.dedup_by(|a, b| (a.v - b.v).abs() < 1e-10);
+        // Fitted coefficients cannot tell a tiny root from zero.
+        if degree > 1 && roots.iter().any(|r| r.v.abs() < 1e-9) && f(0.0) != Some(0.0) {
+            return None;
+        }
         return Some(roots);
     }
     None
@@ -752,7 +804,7 @@ pub fn solve_lambert(lhs: &Expr, rhs: &Expr, var: &str) -> Option<String> {
     if arg < -1.0 / std::f64::consts::E {
         return Some("\\emptyset".into());
     }
-    let c_r = snap(c, 100)?;
+    let c_r = snap(c, 100).filter(|r| r.num != 0 || c == 0.0)?;
     let w_arg = (a * c_r).map(|r| rat_latex(&r))?;
     let main = if a == Rational::from_int(1) {
         format!("W\\left({w_arg}\\right)")
@@ -772,6 +824,71 @@ pub fn solve_lambert(lhs: &Expr, rhs: &Expr, var: &str) -> Option<String> {
         }
     }
     Some(text)
+}
+
+/// All roots of a polynomial equation whose coefficients contain the imaginary unit `i`.
+pub fn solve_complex_polynomial(equation: &Expr, var: &str) -> Option<String> {
+    use crate::complex::Complex;
+    if var == "i" || !contains(equation, "i") {
+        return None;
+    }
+    let poly = crate::poly::MultiPoly::from_expr(&sides(equation))?;
+    let mut coeffs: Vec<Complex> = Vec::new();
+    for (mono, c) in &poly.terms {
+        if mono.iter().any(|(v, &k)| k > 0 && v != var && v != "i") {
+            return None;
+        }
+        let degree = mono.get(var).copied().unwrap_or(0) as usize;
+        let c = c.to_f64();
+        let term = match mono.get("i").copied().unwrap_or(0) % 4 {
+            0 => Complex::new(c, 0.0),
+            1 => Complex::new(0.0, c),
+            2 => Complex::new(-c, 0.0),
+            _ => Complex::new(0.0, -c),
+        };
+        if coeffs.len() <= degree {
+            coeffs.resize(degree + 1, Complex::ZERO);
+        }
+        coeffs[degree] = coeffs[degree] + term;
+    }
+    if coeffs.len() < 2 || coeffs.len() > 40 {
+        return None;
+    }
+    let at = |z: Complex| coeffs.iter().rev().fold(Complex::ZERO, |acc, c| acc * z + *c);
+    let size: f64 = coeffs.iter().map(|c| c.abs()).sum();
+    let roots = crate::complex::polynomial_roots_complex(&coeffs);
+    let mut items = Vec::new();
+    let mut exact = true;
+    for z in &roots {
+        let part = |v: f64| snap(v, 100);
+        let (re, im) = match (part(z.re), part(z.im)) {
+            (Some(re), Some(im)) if at(Complex::new(re.to_f64(), im.to_f64())).abs() <= 1e-13 * size => {
+                (rat_latex(&re), rat_latex(&im))
+            }
+            _ => {
+                exact = false;
+                (crate::complex::format_real_precise(z.re), crate::complex::format_real_precise(z.im))
+            }
+        };
+        let imaginary = match im.as_str() {
+            "1" => "i".to_string(),
+            "-1" => "-i".to_string(),
+            _ => format!("{im}i"),
+        };
+        items.push(match (re.as_str(), im.as_str()) {
+            (_, "0") => re,
+            ("0", _) => imaginary,
+            _ if imaginary.starts_with('-') => format!("{re} - {}", &imaginary[1..]),
+            _ => format!("{re} + {imaginary}"),
+        });
+    }
+    let relation = if exact { "=" } else { "\\approx" };
+    if let [only] = items.as_slice() {
+        return Some(format!("{var} {relation} {only}"));
+    }
+    let list: Vec<String> =
+        items.iter().enumerate().map(|(k, z)| format!("{var}_{{{}}} {relation} {z}", k + 1)).collect();
+    (!list.is_empty()).then(|| list.join(",\\quad "))
 }
 
 /// `x^n = c` with all `n` complex roots in closed form.

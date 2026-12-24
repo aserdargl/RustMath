@@ -378,7 +378,10 @@ impl MathWorksheet {
                     }
 
                     // Standard unit-aware quantity evaluation
-                    match eval_quantity(&expanded, &qty_vars) {
+                    let typed = crate::units::eval_quantity_typed(rhs_str, &qty_vars, |e| {
+                        expand_user_functions(&e, &user_funcs, 0)
+                    });
+                    match typed.or_else(|_| eval_quantity(&expanded, &qty_vars)) {
                         Ok(mut q) => {
                             if let Some(ref u) = effective_unit
                                 && q.convert_to(u).is_ok() {

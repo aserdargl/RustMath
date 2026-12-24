@@ -177,7 +177,7 @@ The plain-text algebra commands `simplify`, `expand` and `factor` use `parser::p
 
 Limits use one-sided branches, growth comparisons and a work budget. For positive `a,b`, `(a^x-b^x)/x → ln(a)-ln(b)` at zero. The oscillation test uses two sequences for a continuous phase tending to infinity with a nonvanishing amplitude. Unresolved cases can return `karar verilemedi`.
 
-Definite integrals check denominator zeros before endpoint subtraction, including on infinite intervals. Local powers account for numerator zeros. A nonintegrable pole gives `ıraksak` even when a symmetric principal value exists. Integrable singularities can be split for tanh-sinh quadrature. A restriction printed after `+ C` preserves excluded points.
+Definite integrals check denominator zeros before endpoint subtraction, including on infinite intervals. Local powers account for numerator zeros. A nonintegrable pole gives `ıraksak` even when a symmetric principal value exists. Integrable singularities can be split for tanh-sinh quadrature. A restriction printed after `+ C` preserves excluded points. Oscillating tails with an algebraic amplitude, such as `sin(x)^2/x^2`, are summed by half periods; tails that do not decay are reported as divergent.
 
 `eval` and `closed` give finite sums of `k^p` from 1 to a symbolic nonnegative integer `n` for `0 ≤ p ≤ 8`. Geometric sums from 0 or 1 include `r=1`. Local series division handles removable quotients such as `sin(x)/x`. For real `s>0` and positive numeric `c`, the Laplace transform of `ln(ct)` is `(ln(c)-γ-ln(s))/s`.
 

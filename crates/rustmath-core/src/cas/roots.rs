@@ -111,6 +111,11 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
             push_root(&mut roots, root);
         }
     }
+    // Newton lands on an arbitrary few of the infinitely many roots an oscillating equation can
+    // have outside the interval, so only the searched part is reported.
+    if grid_refinement(&substituted, var).2 {
+        roots.retain(|r| r.abs() <= 100.0);
+    }
     roots.sort_by(f64::total_cmp);
     roots
 }
@@ -155,8 +160,21 @@ fn grid_refinement(e: &Expr, var: &str) -> (u32, bool, bool) {
         fastest = fastest.max(rate);
     }
     let parts = (0.5 * fastest * 8.0 / std::f64::consts::TAU).ceil().max(1.0);
-    let capped = rates.iter().any(Option::is_none) || parts > f64::from(MAX_REFINEMENT);
+    let capped = rates.iter().any(Option::is_none) || args.iter().any(|a| unbounded_phase(a, var)) || parts > f64::from(MAX_REFINEMENT);
     (parts.min(f64::from(MAX_REFINEMENT)) as u32, capped, !args.is_empty())
+}
+
+/// The phase grows without bound next to a point of the grid where it is undefined, as in
+/// `sin(1/x)`; the roots then accumulate there.
+fn unbounded_phase(arg: &Expr, var: &str) -> bool {
+    let at = |x: f64| eval(arg, &HashMap::from([(var.to_owned(), x)])).ok().filter(|v| v.is_finite());
+    (-200..=200).any(|k| {
+        let x = f64::from(k) * 0.5;
+        at(x).is_none()
+            && [1.0, -1.0].iter().any(|side| {
+                matches!((at(x + side * 1e-3), at(x + side * 1e-6)), (Some(far), Some(near)) if near.abs() > 5.0 * far.abs() && near.abs() > 10.0)
+            })
+    })
 }
 
 /// What a list from [`find_roots`] leaves open for an oscillating equation, which can have

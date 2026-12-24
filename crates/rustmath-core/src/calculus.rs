@@ -1241,4 +1241,6 @@ pub(crate) fn constant_factor(e: &Expr, var: &str) -> (Expr, Expr) {
 }
 mod multi_limit;
 pub use multi_limit::multivariable_limit;
+mod oscillatory;
 mod quadrature;
+pub(crate) mod repeated;

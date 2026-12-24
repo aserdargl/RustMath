@@ -1146,7 +1146,16 @@ impl Scope {
             if assignment.is_none() { return Some(root.clone()); }
             definition_body(root)
         });
-        let rhs_list = coalesce_known_aliases(&live.unwrap_or_else(|| parse_auto(rhs)), &aliases);
+        let rhs_list = coalesce_known_aliases(
+            &live.unwrap_or_else(|| {
+                if rhs.contains('\\') {
+                    parse_auto(&crate::units::spell_units(rhs, &|name| self.is_bound(name), true))
+                } else {
+                    parse_auto(rhs)
+                }
+            }),
+            &aliases,
+        );
         if let Some(mat_res) = eval_matrix_mathlist(&rhs_list, self) {
             if let Some((name, _)) = assignment {
                 self.definitions.insert(name.into(), row);
@@ -1215,8 +1224,17 @@ impl Scope {
             ast = expand_user_functions(&ast, &self.functions, 0);
             let mut vars = BTreeSet::new();
             crate::cas::collect_vars(&ast, &mut vars);
+            // The typed words tell `m s` from `ms`; a formula edited on screen has only its symbols.
+            let quantity = |ast: &Expr, env: &HashMap<String, Quantity>| {
+                let typed = if editor.is_none() {
+                    crate::units::eval_quantity_typed(rhs, env, |e| expand_user_functions(&e, &self.functions, 0)).ok()
+                } else {
+                    None
+                };
+                typed.map_or_else(|| eval_quantity(ast, env), Ok)
+            };
             if names_literal_unit(&ast, |name| self.is_bound(name))
-                && let Ok(q) = eval_quantity(&ast, &HashMap::new())
+                && let Ok(q) = quantity(&ast, &HashMap::new())
             {
                 let Some((_, target)) = unit_conv else {
                     return Ok(EvalOutcome::Quantity(q, None));
@@ -1267,7 +1285,7 @@ impl Scope {
             };
             if unit_conv.is_some() || refs_qty {
                 let qenv = build_qty_env();
-                let q = eval_quantity(&ast, &qenv)?;
+                let q = quantity(&ast, &qenv)?;
                 if let Some((_, target_u)) = unit_conv {
                     let converted = q.convert_to(target_u)?;
                     let converted_q = Quantity::with_unit(converted, target_u)?;
@@ -1326,12 +1344,12 @@ impl Scope {
                     // An angle such as `sin(30 deg)` ends dimensionless; `eval` failed on it only
                     // because `deg` is no variable. Other failures keep their own message.
                     let names_unit = error.starts_with("Tanımsız değişken");
-                    if let Ok(q) = eval_quantity(&ast, &qenv)
+                    if let Ok(q) = quantity(&ast, &qenv)
                         && q.si_value.is_finite()
                         && (names_unit || !q.dimension.is_dimensionless() || q.display_unit.is_some()) {
                             return Ok(EvalOutcome::Quantity(q, None));
                         }
-                    if let Err(reason) = eval_quantity(&ast, &qenv)
+                    if let Err(reason) = quantity(&ast, &qenv)
                         && reason.contains("ıcaklık nokta")
                         && ["degC", "degF", "°"].iter().any(|unit| rhs.contains(unit)) {
                             return Err(reason);

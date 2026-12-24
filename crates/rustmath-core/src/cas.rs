@@ -2550,6 +2550,11 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     _ => eval(e, vars),
                 }
             }
+            if matches!(body.as_ref(), Expr::Integral { .. })
+                && let Some(v) = crate::calculus::repeated::integrate(expr, vars)
+            {
+                return Ok(v);
+            }
             let a = eval_bound(lower, vars)?;
             let b = eval_bound(upper, vars)?;
             let (val, _) = crate::calculus::definite_integrate(body, var, a, b, vars)?;

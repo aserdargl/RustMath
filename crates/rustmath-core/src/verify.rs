@@ -162,7 +162,10 @@ pub fn roots(equation: &Expr, var: &str, result: &str) -> Result<Certainty, Stri
     let partial = result.contains("aralığı tarandı");
     let mut checked = 0;
     let mut skipped = false;
-    let cleaned = result.replace("\\text{(yalnızca [-100, 100] aralığı tarandı)}", "");
+    let cleaned = match (result.find("\\text{(yalnızca"), result.rfind(')')) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &result[..a], result[b + 1..].trim_start_matches('}')),
+        _ => result.to_string(),
+    };
     let items: Vec<String> = match (cleaned.find("\\{"), cleaned.rfind("\\right\\}").or_else(|| cleaned.rfind("\\}"))) {
         (Some(a), Some(b)) if a < b && !cleaned.contains("\\cup") => cleaned[a + 2..b].split([',', ';']).map(str::to_string).collect(),
         _ => cleaned

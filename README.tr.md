@@ -172,7 +172,7 @@ cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 
 Limit hesabı sağ ve sol dalları ayrı inceler ve işlem sayısını sınırlar. Pozitif `a,b` için `(a^x-b^x)/x` sıfırda `ln(a)-ln(b)` değerine yaklaşır. Faz sürekli olarak sonsuza giderken genlik sıfırdan uzak kalıyorsa iki alt diziyle limitin olmadığı gösterilebilir. Kanıt yetersizse `karar verilemedi` sonucu alınabilir.
 
-Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkarılmadan önce paydanın kökleri aranır. Yerel üs hesabında payın kökleri de dikkate alınır. Simetrik esas değer var olsa bile integrallenemeyen kutuplar `ıraksak` sonucunu verir. İntegrallenebilir tekilliklerde aralık bölünerek tanh-sinh yöntemi uygulanabilir. Belirsiz integralin yanındaki koşullar tanım kümesini korur.
+Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkarılmadan önce paydanın kökleri aranır. Yerel üs hesabında payın kökleri de dikkate alınır. Simetrik esas değer var olsa bile integrallenemeyen kutuplar `ıraksak` sonucunu verir. İntegrallenebilir tekilliklerde aralık bölünerek tanh-sinh yöntemi uygulanabilir. Belirsiz integralin yanındaki koşullar tanım kümesini korur. `sin(x)^2/x^2` gibi cebirsel genlikli salınan kuyruklar yarım periyotlarla toplanır; sönmeyen kuyruklar ıraksak bildirilir.
 
 `eval` ve `closed` ile `0 ≤ p ≤ 8` için `k^p` toplamı 1’den simgesel bir negatif olmayan tam sayı `n`’ye kadar hesaplanabilir. 0 veya 1’den başlayan geometrik toplamda `r=1` ayrıca ele alınır. `sin(x)/x` gibi giderilebilir tekilliklerde yerel seriler bölünür. Gerçel `s>0` ve pozitif sayısal `c` için `ln(ct)` fonksiyonunun Laplace dönüşümü `(ln(c)-γ-ln(s))/s` olur.
 

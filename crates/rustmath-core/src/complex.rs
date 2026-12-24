@@ -1862,7 +1862,21 @@ pub fn eval_complex(expr: &Expr, vars: &HashMap<String, Complex>) -> Result<Comp
                 _ => eval_real_only_multi(name, &vals),
             }
         }
-        Expr::Equation(_, rhs) => eval_complex(rhs, vars),
+        Expr::Equation(lhs, rhs) => {
+            let value = eval_complex(rhs, vars)?;
+            // `z = …` names a value. Anything else on the left is a claim to be checked.
+            if matches!(lhs.as_ref(), Expr::Var(_) | Expr::Call(..) | Expr::CallMulti(..)) {
+                return Ok(value);
+            }
+            let left = eval_complex(lhs, vars).map_err(|e| {
+                format!("{e}. Bu bir denklem; çözmek için --to steps-solve kullanın")
+            })?;
+            if (left - value).abs() <= 1e-12 * (1.0 + left.abs().max(value.abs())) {
+                Ok(value)
+            } else {
+                Err(format!("Eşitlik sağlanmıyor: sol taraf {left}, sağ taraf {value}"))
+            }
+        }
         Expr::Factorial(a) => {
             let z = eval_complex(a, vars)?;
             if z.is_real() && (z.re - z.re.round()).abs() < 1e-12 {

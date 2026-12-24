@@ -582,6 +582,123 @@ fn temperature_point(expr: &Expr, vars: &HashMap<String, Quantity>) -> Option<Qu
     })
 }
 
+thread_local! {
+    /// The source spelled out its unit words, so neighbouring symbols are separate units.
+    static SPELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`eval_quantity`] for typed text. Words decide the units: `m s` is metre times second and
+/// `ms` is a millisecond, also inside `\frac{…}{…}`, where the parsed formula no longer shows it.
+pub fn eval_quantity_text(source: &str, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
+    eval_quantity_typed(source, vars, |e| e)
+}
+
+/// [`eval_quantity_text`] with a rewrite of the parsed formula, such as inlining functions.
+pub(crate) fn eval_quantity_typed(
+    source: &str,
+    vars: &HashMap<String, Quantity>,
+    rewrite: impl FnOnce(Expr) -> Expr,
+) -> Result<Quantity, String> {
+    let latex = source.contains('\\') || source.contains("^{") || source.contains("_{");
+    let spelled = if latex { spell_units(source, &|name| vars.contains_key(name), false) } else { source.to_string() };
+    let expr = rewrite(crate::cas::mathlist_to_expr(&crate::parser::parse_auto(&spelled))?);
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPELLED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(SPELLED.with(|s| s.replace(true)));
+    eval_quantity(&expr, vars)
+}
+
+/// Wrap the unit words of a LaTeX source in `\mathrm{…}` and join neighbours with `\cdot`.
+///
+/// Letters that name variables stay variables, except in a unit written after a number:
+/// `300 mm` is a length also when `m` is a mass. `only_measured` limits the rewrite to those.
+pub(crate) fn spell_units(source: &str, bound: &dyn Fn(&str) -> bool, only_measured: bool) -> String {
+    let letter = |c: char| c.is_alphabetic() || c == '°';
+    // `kNm` is `kN m`: the longest unit first, and the whole word must be used up.
+    fn split(word: &str) -> Option<Vec<&str>> {
+        if word.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut ends: Vec<usize> = word.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+        ends.reverse();
+        ends.into_iter().filter(|&n| lookup_atomic_unit(&word[..n]).is_some()).find_map(|n| {
+            let mut rest = split(&word[n..])?;
+            rest.insert(0, &word[..n]);
+            Some(rest)
+        })
+    }
+    const NAMES: [&str; 14] =
+        ["sin", "cos", "tan", "exp", "ln", "log", "sqrt", "abs", "pi", "arcsin", "arccos", "arctan", "sinh", "tanh"];
+    let mut out = String::new();
+    let mut rest = source;
+    let mut after_unit = false;
+    while let Some(c) = rest.chars().next() {
+        let run = |s: &str| s.find(|c: char| !letter(c)).unwrap_or(s.len());
+        if c == '\\' {
+            let mut end = 1 + run(&rest[1..]).max(usize::from(rest.len() > 1 && rest.is_char_boundary(2)));
+            if matches!(&rest[1..end], "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" | "textrm")
+                && let Some(close) = rest[end..].find('}')
+            {
+                end += close + 1;
+            }
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            after_unit = false;
+        } else if letter(c) {
+            let end = run(rest);
+            let word = &rest[..end];
+            let named = out.ends_with('_')
+                || NAMES.contains(&word)
+                || bound(word);
+            let is_bound = |c: char| bound(c.to_string().as_str());
+            let clash = word.chars().any(is_bound);
+            // `3ms` can still be 3·m·s when both are defined; `3 ms` and `3mm` cannot.
+            let measured = clash
+                && word.chars().count() > 1
+                && lookup_atomic_unit(word).is_some()
+                && out.trim_end().ends_with(|c: char| c.is_ascii_digit())
+                && (out.ends_with(' ')
+                    || !word.chars().all(is_bound)
+                    || word.chars().enumerate().any(|(i, c)| word.chars().skip(i + 1).any(|d| d == c)));
+            let units = if measured { Some(vec![word]) } else { split(word) };
+            match units.filter(|_| !named && (measured || !clash && !only_measured)) {
+                Some(units) => {
+                    for unit in units {
+                        out.push_str(if after_unit { "\\cdot \\mathrm{" } else { "\\mathrm{" });
+                        out.push_str(unit);
+                        out.push('}');
+                        after_unit = true;
+                    }
+                }
+                None => {
+                    out.push_str(word);
+                    after_unit = false;
+                }
+            }
+            rest = &rest[end..];
+        } else {
+            // A power belongs to the unit before it: `m^2 s`.
+            let end = if after_unit && c == '^' {
+                match rest[1..].chars().next() {
+                    Some('{') => rest.find('}').map_or(1, |i| i + 1),
+                    Some(d) => 1 + d.len_utf8(),
+                    None => 1,
+                }
+            } else {
+                after_unit &= c.is_whitespace();
+                c.len_utf8()
+            };
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+    }
+    out
+}
+
 fn eval_factor(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Quantity, String> {
     if temperature_point(expr, vars).is_some() {
         return Err("Sıcaklık noktası çarpma veya bölmede belirsiz; değeri K ile yazın veya önce bir değişkene atayın".into());
@@ -639,7 +756,8 @@ fn eval_quantity_node(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Q
             // Recombine adjacent single/multi-letter symbol chains into compound unit symbols
             // (e.g., `k * g` -> `kg`, `M * P * a` -> `MPa`, `k * N` -> `kN`),
             // UNLESS any individual variable in the chain is already defined (e.g., `m * g` != `mg`).
-            if let Some(combined) = flatten_var_chain(expr)
+            let spelled = SPELLED.with(std::cell::Cell::get);
+            if let Some(combined) = flatten_var_chain(expr).filter(|_| !spelled)
                 && !vars.contains_key(&combined) && !any_var_defined(expr, vars)
                     && let Some(u) = lookup_atomic_unit(&combined) {
                         return Ok(Quantity {
@@ -649,7 +767,8 @@ fn eval_quantity_node(expr: &Expr, vars: &HashMap<String, Quantity>) -> Result<Q
                         });
                     }
             // Also check `expr * (k * g)` pattern when right-associated or left-associated
-            if !any_var_defined(b, vars)
+            if !spelled
+                && !any_var_defined(b, vars)
                 && let Some(q) = try_eval_mul_with_unit_merge(a, b, vars) {
                     return q;
                 }
@@ -766,6 +885,7 @@ fn try_eval_mul_with_unit_merge(
     while i < factors.len() {
         let mut matched_len = 0usize;
         let mut matched_unit: Option<UnitDef> = None;
+        let mut power: Option<&Expr> = None;
 
         if matches!(factors[i], Expr::Var(_)) {
             let mut acc = String::new();
@@ -780,6 +900,18 @@ fn try_eval_mul_with_unit_merge(
                             matched_len = j - i + 1;
                             matched_unit = Some(u);
                         }
+                } else if let Expr::Pow(base, exponent) = fac
+                    && let Expr::Var(s) = base.as_ref()
+                    && j > i
+                    && !vars.contains_key(s)
+                    // `c m²` and `m m²` can only be cm² and mm²; `m s²` is metre times second².
+                    && (acc == *s || lookup_atomic_unit(&acc).is_none())
+                    && let Some(u) = lookup_atomic_unit(&format!("{acc}{s}"))
+                {
+                    matched_len = j - i + 1;
+                    matched_unit = Some(u);
+                    power = Some(exponent);
+                    break;
                 } else {
                     break;
                 }
@@ -788,11 +920,15 @@ fn try_eval_mul_with_unit_merge(
 
         if let Some(u) = matched_unit {
             did_merge = true;
-            merged.push(Ok(Quantity {
+            let unit = Quantity {
                 si_value: u.to_si,
                 dimension: u.dimension,
                 display_unit: Some(u.symbol),
-            }));
+            };
+            merged.push(match power {
+                Some(exponent) => eval_factor(exponent, vars).and_then(|k| unit.pow(&k)),
+                None => Ok(unit),
+            });
             i += matched_len;
         } else {
             merged.push(eval_quantity_node(factors[i], vars));

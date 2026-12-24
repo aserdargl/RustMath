@@ -3,7 +3,7 @@ use std::io::{self, Read};
 
 use rustmath_core::{
     analyze_mathlist, diagnose_latex, differentiate, differentiate_steps, eval_complex,
-    eval_quantity, expr_to_latex, generate_code, generate_lean4_theorem, gradient,
+    expr_to_latex, generate_code, generate_lean4_theorem, gradient,
     gradient_to_latex, parse_auto, parse_lean4, simplify_steps, solve_equation_steps,
     solve_inequality_steps, steps_to_lean4_calc, symbolic_integrate, symbolic_limit_exact, taylor_series,
     to_clipboard_html_mathml, to_latex, to_omml, to_speech_en, to_speech_tr, Complex, Expr,
@@ -98,6 +98,30 @@ fn main() {
 }
 
 /// Print a result, or its error and exit.
+/// `y = …` and `f(x) = …` name the right side; other left sides make the equation a claim.
+fn names_value(lhs: &Expr, vars: &HashMap<String, f64>) -> bool {
+    match lhs {
+        Expr::Var(_) => true,
+        Expr::Mul(f, x) => matches!((f.as_ref(), x.as_ref()), (Expr::Var(_), Expr::Var(_))),
+        Expr::Call(..) | Expr::CallMulti(..) => rustmath_core::eval(lhs, vars).is_err(),
+        _ => false,
+    }
+}
+
+fn equation_holds(lhs: &Expr, rhs: &Expr, vars: &HashMap<String, f64>) -> Result<String, String> {
+    let value = |e: &Expr| {
+        rustmath_core::precision::eval_accurate(e, vars)
+            .map_err(|e| format!("{e}. Bu bir denklem; çözmek için --to steps-solve kullanın"))
+    };
+    let (l, r) = (value(lhs)?, value(rhs)?);
+    let exact = |e: &Expr| rustmath_core::eval_exact_big_rational(e, &HashMap::new());
+    let holds = match (exact(lhs), exact(rhs)) {
+        (Some(a), Some(b)) => a == b,
+        _ => (l - r).abs() <= 1e-12 * l.abs().max(r.abs()),
+    };
+    Ok(if holds { "Doğru".into() } else { format!("Yanlış ({l} ≠ {r})") })
+}
+
 fn finish(result: Result<String, String>) {
     match result {
         Ok(text) => println!("{text}"),
@@ -555,6 +579,18 @@ fn real_main() {
                 return;
             }
             let rep = analyze_mathlist(&ast, &vars);
+            if let Some(Expr::Equation(lhs, rhs)) = &rep.expr
+                && !names_value(lhs, &vars)
+            {
+                match equation_holds(lhs, rhs, &vars) {
+                    Ok(text) => println!("{text}"),
+                    Err(e) => {
+                        eprintln!("Hata: {e}");
+                        std::process::exit(2);
+                    }
+                }
+                return;
+            }
             // Integer factorisation prints a product, not a number: `factorint(360)` -> `2^{3} \cdot 3^{2} \cdot 5`.
             if let Some(rustmath_core::Expr::Call(name, arg)) = rep.expr.as_ref()
                 && matches!(name.as_str(), "factorint" | "factor" | "factorize")
@@ -931,6 +967,13 @@ fn real_main() {
         }
         "complex" => {
             let rep = analyze_mathlist(&ast, &vars);
+            if let Some(Expr::Equation(lhs, _)) = &rep.expr
+                && !names_value(lhs, &vars)
+                && rep.variables.iter().any(|v| v != "i" && !vars.contains_key(v))
+            {
+                eprintln!("Hata: Bu bir denklem; karmaşık kökleri için --to steps-solve kullanın");
+                std::process::exit(2);
+            }
             if let Some(expr) = rep.expr {
                 let cvars: HashMap<String, Complex> = vars
                     .iter()
@@ -955,7 +998,8 @@ fn real_main() {
                     .iter()
                     .map(|(k, &v)| (k.clone(), Quantity::dimensionless(v)))
                     .collect();
-                match eval_quantity(&expr, &qvars) {
+                let _ = &expr;
+                match rustmath_core::eval_quantity_text(&input, &qvars) {
                     Ok(mut q) => {
                         if let Some(ref u) = target_unit {
                             match q.convert_to(u) {

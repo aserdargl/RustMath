@@ -110,6 +110,9 @@ fn real_power(base: &Expr, x: &str, lo: f64, hi: f64) -> Option<()> {
             .filter(|v| v.is_finite() && *v >= 0.)
             .map(|_| ());
     }
+    if ranges(base, x, lo, hi, &|r| r.lo >= -1e-12 * (1. + r.hi.abs())) {
+        return Some(());
+    }
     let p = UniPoly::from_expr(base, x)?;
     if p.is_zero() {
         return Some(());
@@ -136,11 +139,62 @@ fn real_power(base: &Expr, x: &str, lo: f64, hi: f64) -> Option<()> {
 }
 
 fn bounded_away(e: &Expr, x: &str, lo: f64, hi: f64) -> bool {
+    ranges(e, x, lo, hi, &|r| r.lo > 0.) || ranges(e, x, lo, hi, &|r| r.hi < 0.)
+}
+
+/// `accept` holds for the interval enclosure of `e` on every cell of a subdivision of `[lo, hi]`.
+fn ranges(e: &Expr, x: &str, lo: f64, hi: f64, accept: &dyn Fn(crate::interval::Interval) -> bool) -> bool {
     use crate::interval::{Interval, eval_interval};
-    lo.is_finite()
-        && hi.is_finite()
-        && eval_interval(e, &HashMap::from([(x.to_owned(), Interval { lo, hi })]))
-            .is_some_and(|range| range.lo > 0. || range.hi < 0.)
+    if !lo.is_finite() || !hi.is_finite() || lo > hi {
+        return false;
+    }
+    let mut cells = vec![(lo, hi)];
+    let mut left = 2000;
+    while let Some((a, b)) = cells.pop() {
+        if eval_interval(e, &HashMap::from([(x.to_owned(), Interval { lo: a, hi: b })])).is_some_and(accept) {
+            continue;
+        }
+        left -= 1;
+        let mid = a.midpoint(b);
+        // Depth first: a cell that cannot be accepted ends the search quickly.
+        if left == 0 || b - a <= 1e-9 * (hi - lo) || mid <= a || mid >= b {
+            return false;
+        }
+        cells.push((a, mid));
+        cells.push((mid, b));
+    }
+    true
+}
+
+/// `∫` of an oscillating integrand from `at` to `±∞` (`dir`); see [`oscillatory::tail`].
+pub(super) fn oscillating_tail(
+    expr: &Expr,
+    x: &str,
+    at: f64,
+    dir: i128,
+    vars: &HashMap<String, f64>,
+) -> Option<Result<(f64, f64), String>> {
+    let mut e = expr.clone();
+    for (k, v) in vars {
+        if k != x {
+            e = substitute(&e, k, &Num(*v));
+        }
+    }
+    if dir < 0 {
+        e = simplify(&substitute(&e, x, &Neg(Box::new(Var(x.to_owned())))));
+    }
+    let from = if dir < 0 { -at } else { at };
+    oscillatory::tail(
+        &e,
+        x,
+        from,
+        |a| Some(order(a, x, None)?.to_f64()),
+        |a| {
+            let mut roots = Vec::new();
+            scan(a, x, &mut roots, from + 1., f64::INFINITY)?;
+            Some(roots.iter().map(|r| r.at).fold(from, f64::max))
+        },
+    )
 }
 
 fn scan(e: &Expr, x: &str, out: &mut Vec<Root>, lo: f64, hi: f64) -> Option<()> {
@@ -405,7 +459,10 @@ pub(super) fn check(
             };
             let shifted = shifted_at(at, dir).ok_or(UNKNOWN)?;
             let (a, da) = tanh_sinh_finite(&shifted, x, 0., 1., vars)?;
-            let (b, db) = exp_sinh_semi_infinite(&shifted, x, 1., 1., vars)?;
+            let (b, db) = match oscillating_tail(&shifted, x, 1., 1, vars) {
+                Some(tail) => tail?,
+                None => exp_sinh_semi_infinite(&shifted, x, 1., 1., vars)?,
+            };
             value += a + b;
             error += da + db;
             continue;

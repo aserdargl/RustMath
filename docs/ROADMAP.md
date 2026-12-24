@@ -13,6 +13,13 @@ kabul kapısından geçer.
 4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
 5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
 
+## 24 Aralık 2026 — Beşinci tur: yanlış sonuçlar ve belirli integraller
+
+- **Birimler.** `\frac` ve kök içinde birim sözcükleri korunur: `\frac{12 kN}{300 mm^2}` 40 MPa'dır, `m s` metre çarpı saniyedir, `ms` milisaniyedir. Sayıdan sonra yazılan birim, harfleri değişken olarak tanımlıyken de birimdir. Ekranda düzenlenen formülde sözcük aralığı bulunmadığı için bitişik harfler en uzun birim olarak okunur.
+- **Denklemler.** Çok küçük veya çok büyük sabitler (`e^{-x}=10^{-60}`) artık `∅` vermez. Salınan denklemlerde yalnız taranan aralığın kökleri yazılır; köklerin biriktiği durum ayrıca belirtilir. Katsayılardaki `i` sanal birimdir. `--to eval` eşitliğin iki yanını karşılaştırır.
+- **Belirli integraller.** Sınırlı kökler aralık aritmetiğiyle ispatlanır. Cebirsel genlikli salınan sonsuz kuyruklar (`sin²x/x²`, `cos x/(1+x²)`) yarım periyotların hızlandırılmış toplamıyla hesaplanır, sönmeyenler ıraksak sayılır. İç içe integraller çarpım kuralı kullanır. Dar üstel tepeler (`e^{-10⁶(1-x)}`) artık atlanmaz.
+- **Kalan.** Salınan üstel veya logaritmik genlikler, uç noktada sonsuz hızlı salınım (`sin(1/x)`), dörtten çok katlı integraller.
+
 ## 24 Aralık 2026 — Dördüncü tur: zor integraller ve homojen olmayan PDE'ler
 
 - **İntegraller.** `risch/curve.rs`, `R(t)·√P(t)` biçimine inen integralleri Hermite indirgemesiyle çözer; `t`, `x` veya doğrusal argümanlı bir trigonometrik, hiperbolik ya da üstel fonksiyondur. Derece ≤ 2 logaritma ve arktanjant, 3 ve 4 eliptik integral verir. Üçüncü tür için `EllipticPi(n,φ,m)` eklendi. Ters fonksiyonlar, logaritmalar ve `xⁿ` çarpanları kesin parçalı integrasyonla iner; gerçel basit kutuplarda dilogaritma kullanılır. Her sonucun türevi, gerekirse yüksek hassasiyetle, örnek noktalarda denetlenir.
