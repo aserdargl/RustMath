@@ -12,11 +12,18 @@ pub fn pdsolve_at(equation: &str, conditions: &[&str], point: &[(&str, f64)]) ->
     let mut reason = None;
     if let Ok(s) = pdsolve(equation, conditions)
         && let Some((text, domain)) = s.method.rsplit_once("; ")
-        && text.starts_with("Doğrulanmış çözüm")
+        && (text.starts_with("Doğrulanmış çözüm") || carried(text))
     {
         match contains(domain, point) {
             Some(true) => {
                 if let Some(result) = exact(&s, point) {
+                    // series with boundary data are not checked when built: compare with the mesh
+                    if carried(text)
+                        && let Ok(mesh) = numeric::estimate(equation, conditions, point)
+                        && (mesh.value - result.value).abs() > 20. * mesh.error_estimate + 1e-3 * (1. + result.value.abs())
+                    {
+                        return Err("Seri çözüm ile sayısal çözüm uyuşmuyor; değer verilmedi.".into());
+                    }
                     return Ok(result);
                 }
                 reason = Some("Kesin çözüm bulundu, ancak bu noktada güvenilir biçimde hesaplanamadı (yavaş yakınsayan seri).".into());
@@ -26,6 +33,11 @@ pub fn pdsolve_at(equation: &str, conditions: &[&str], point: &[(&str, f64)]) ->
         }
     }
     numeric::estimate(equation, conditions, point).map_err(|e| reason.unwrap_or(e))
+}
+
+/// Solutions made of a lifting function and an eigenfunction series.
+fn carried(text: &str) -> bool {
+    text.contains("verisini taşıyan fonksiyon")
 }
 
 fn exact(s: &PdeSolution, point: &[(&str, f64)]) -> Option<PdeEstimate> {

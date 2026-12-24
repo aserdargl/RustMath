@@ -185,6 +185,17 @@ pub(super) fn expr_to_latex_prec(expr: &Expr, parent_prec: u8) -> String {
                 expr_to_latex_prec(b, 0),
                 expr_to_latex_prec(x, 0)
             ),
+            ("robinzero", [rest @ .., n]) => format!(
+                "\\zeta_{{{}}}\\left({}\\right)",
+                expr_to_latex_prec(n, 0),
+                rest.iter().map(|e| expr_to_latex_prec(e, 0)).collect::<Vec<_>>().join(", ")
+            ),
+            ("EllipticPi" | "ellipticPi", [n, phi, m]) => format!(
+                "\\Pi\\left({}; {} \\mid {}\\right)",
+                expr_to_latex_prec(n, 0),
+                expr_to_latex_prec(phi, 0),
+                expr_to_latex_prec(m, 0)
+            ),
             ("polygamma", [n, x]) => format!(
                 "\\psi^{{\\left({}\\right)}}\\left({}\\right)",
                 expr_to_latex_prec(n, 0),

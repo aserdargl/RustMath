@@ -13,8 +13,8 @@ pub struct PdeEstimate {
     pub method: String,
 }
 
-/// Method-of-lines value for a regular interval problem with homogeneous
-/// ends. A disagreement between grids is an error.
+/// Method-of-lines value for a regular interval problem. Boundary data are
+/// carried by a separate function. A disagreement between grids is an error.
 pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)]) -> Result<PdeEstimate, String> {
     crate::calculus::big_stack(move || {
         let (func, vars, r) = read_equation(equation)?;
@@ -23,10 +23,8 @@ pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)
             .into_iter()
             .filter(|v| *v == p.func || v.starts_with(&format!("{}_", p.func)))
             .collect::<Vec<_>>();
-        if !is_zero(&crate::linear::decompose(&p.residual, &names)?.1) {
-            return Err(UNSUPPORTED.into());
-        }
-        let d = Evolution::parse(&p)?;
+        let rest = crate::linear::decompose(&p.residual, &names)?.1;
+        let d = Evolution::parse(&p, Some(&rest))?;
         let [l, r] = &d.ends[..] else { return Err(DATA.into()) };
         if point.len() != 2 || p.t != "t" || !is_zero(&d.start) || d.ends.iter().any(|e| e.kind == BoundaryKind::Bounded) {
             return Err(DATA.into());
@@ -96,7 +94,8 @@ pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)
             max_a = max_a.max(a.hi);
         }
         if t == 0. {
-            let initial = eval(&d.f, &super::point(&p, x, 0.))?;
+            let env = super::point(&p, x, 0.);
+            let initial = eval(&d.f, &env)? + eval(&d.shift, &env)?;
             return Ok(PdeEstimate {
                 value: initial,
                 error_estimate: 0.,
@@ -111,6 +110,7 @@ pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)
             timed,
             max_a,
         };
+        let lifted = eval(&d.shift, &super::point(&p, x, t))?;
         let mut previous = problem.run(96, false)?;
         let mut delta = f64::INFINITY;
         for n in [192, 384, 768, 1536] {
@@ -123,7 +123,7 @@ pub(super) fn estimate(equation: &str, conditions: &[&str], point: &[(&str, f64)
                 let estimate = error.max((fine - other).abs());
                 if estimate < 2e-5 * (1. + fine.abs()) {
                     return Ok(PdeEstimate {
-                        value: fine,
+                        value: fine + lifted,
                         error_estimate: estimate.max(1e-12 * (1. + fine.abs())),
                         method: format!(
                             "SAYISAL — çizgiler yöntemi, iki şema, {n} aralık; {} ≤ {} ≤ {}, t ≥ 0",
@@ -208,6 +208,9 @@ impl Mesh<'_> {
         // Implicit midpoint on displacement/velocity, or Crank–Nicolson
         // with two backward Euler half-steps for nonsmooth heat data.
         let heat = !self.d.wave;
+        let driven = !is_zero(&self.d.source);
+        let steady = !free(&self.d.source).contains("t");
+        let mut force = vec![0.; n + 1];
         for j in 0..steps + usize::from(heat) {
             let startup = heat && j < 2;
             let step = if startup { dt / 2. } else { dt };
@@ -220,12 +223,19 @@ impl Mesh<'_> {
                 rows = self.operator(n, h, t, fitted)?;
             }
             let alpha = if heat { dt / 2. } else { dt * dt / 4. };
+            if driven && (j == 0 || !steady) {
+                let now = if startup { step * (j + 1) as f64 } else { dt * ((j - usize::from(heat)) as f64 + 0.5) };
+                for (i, value) in force.iter_mut().enumerate() {
+                    let held = (i == 0 && self.d.ends[0].kind == BoundaryKind::Value) || (i == n && self.d.ends[1].kind == BoundaryKind::Value);
+                    *value = if held { 0. } else { eval(&self.d.source, &point(self.p, lo + h * i as f64, now))? };
+                }
+            }
             for i in 0..=n {
                 let [a, b, c] = rows[i];
                 let prev = i.saturating_sub(1);
                 let next = (i + 1).min(n);
                 let lu = a * u[prev] + b * u[i] + c * u[next];
-                let y = u[i] + if heat { 0. } else { step * v[i] } + if startup { 0. } else { alpha * lu };
+                let y = u[i] + if heat { 0. } else { step * v[i] } + if startup { alpha * force[i] } else { alpha * (lu + 2. * force[i]) };
                 let pivot = 1. - alpha * b + if i == 0 { 0. } else { alpha * a * upper[prev] };
                 if !pivot.is_finite() || pivot <= 1e-14 {
                     return Err("Sayısal çözüm kararsız.".into());

@@ -137,8 +137,10 @@ pub fn infinite_sum(
         return Err("Serinin bir terimi tanımsız".into());
     }
     // Fast (geometric or faster) convergence.
-    let ratio = |i: usize| (probe[i + 1] / probe[i]).abs();
-    let tail_ratio = if probe[60] != 0.0 && probe[70] != 0.0 { ratio(70) } else { 0.0 };
+    // Windows rather than single quotients: one factor sin(nx) may vanish at an index.
+    let peak = |from: usize, to: usize| probe[from..to].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let (early, late) = (peak(40, 60), peak(60, 80));
+    let tail_ratio = if early > 0.0 { (late / early).powf(0.05) } else { 0.0 };
     if probe[70..80].iter().all(|v| *v == 0.0) || tail_ratio < 0.95 {
         let mut acc = Kahan::new();
         let mut k = s;
@@ -158,14 +160,18 @@ pub fn infinite_sum(
                 small = 0;
             }
             k += 1.0;
+            // a power law can look geometric this early; leave it to the tail methods
+            if k - s > 20_000.0 {
+                break;
+            }
         }
-        return Err(undecided());
     }
     let alternating = probe[10..80].windows(2).all(|w| w[0] * w[1] < 0.0);
     let same_sign = probe[10..80].iter().all(|v| *v > 0.0) || probe[10..80].iter().all(|v| *v < 0.0);
     // Decay exponent from a_N vs a_{2N}.
     let n = 2000.0;
-    let (a1, a2) = (term(body, var, s + n, vars)?.abs(), term(body, var, s + 2.0 * n, vars)?.abs());
+    let near = |k: f64| (0..4).try_fold(0.0f64, |m, i| Ok::<f64, String>(m.max(term(body, var, k + i as f64, vars)?.abs())));
+    let (a1, a2) = (near(s + n)?, near(s + 2.0 * n)?);
     if a1 == 0.0 && a2 == 0.0 {
         let mut acc = Kahan::new();
         for i in 0..=(n as i64) {
@@ -238,7 +244,30 @@ fn oscillating_sum(body: &Expr, var: &str, s: f64, vars: &HashMap<String, f64>) 
     };
     let (a, b) = (envelope(1000)?, envelope(4000)?);
     let p = (a / b).ln() / 4f64.ln();
-    if b != 0.0 && p.is_nan() || p < 1.5 {
+    if b > 0.0 && p < 0.05 {
+        return Err("Serinin yakınsaklığı hakkında karar verilemedi".into());
+    }
+    if b != 0.0 && p.is_nan() || p < 0.5 {
+        return Err(undecided.into());
+    }
+    // A smooth cutoff removes the oscillating part of the tail faster than any power of N; the
+    // part that does not oscillate would show as a difference between the two lengths.
+    let smooth = |n: usize| -> Result<f64, String> {
+        let mut acc = Kahan::new();
+        for k in 0..n {
+            let v = 2.0 * k as f64 / n as f64 - 1.0;
+            let weight = if v <= 0.0 { 1.0 } else { 1.0 / (1.0 + (1.0 / (1.0 - v) - 1.0 / v).exp()) };
+            acc.add(weight * term(body, var, s + k as f64, vars)?);
+        }
+        Ok(acc.sum)
+    };
+    for n in [200, 700, 1_500, 6_000, 24_000] {
+        let (short, long) = (smooth(n)?, smooth(n * 8 / 5)?);
+        if (short - long).abs() < 1e-10 * (1.0 + long.abs()) {
+            return Ok(long);
+        }
+    }
+    if p < 1.5 {
         return Err(undecided.into());
     }
     let mut acc = Kahan::new();

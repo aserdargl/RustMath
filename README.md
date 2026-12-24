@@ -48,7 +48,7 @@ Open **Mühendislik** in the left panel. Pick one of 17 operations across six ar
   * Symbolic integration (substitution, partial fractions, Hermite reduction, special integrals `erf`, `Si`, `Ei`), limits (L'Hôpital), Taylor & Laurent series, gradient, Jacobian, Hessian, divergence, curl, Laplacian.
   * Univariate & multivariate polynomial algebra (`UniPoly`, `MultiPoly`, factoring, GCD, partial fractions) and arbitrary-precision **Gröbner bases** (`groebner_basis`, `groebner_basis_with_order` with `Lex` / `Grevlex`, `solve_poly_system`).
 * **Differential Equations, Transforms & Special Functions**
-  * `dsolve` for first- and higher-order equations and linear systems (Airy, Bessel, Legendre and Jacobi solutions included), `ode::series` for Frobenius and Taylor series, `pde::pdsolve` for transport, heat, wave and Laplace problems.
+  * `dsolve` for first- and higher-order equations and linear systems (Airy, Bessel, Legendre and Jacobi solutions included), `ode::series` for Frobenius and Taylor series, `pde::pdsolve` for transport, heat, wave, Laplace and Poisson problems, with sources and time-dependent, flux or Robin boundary data on an interval.
   * Laplace, Fourier, Z, Mellin and Hankel transforms with inverses where tabulated, plus FFT and convolution.
   * One-variable and multivariable limits, multiple and contour integrals, dilogarithm and elliptic antiderivatives, closed forms of definite integrals and series (`calculus::closed_form`).
   * Matrices as values (`A := …; A^{-1}B`, exact eigenvalues, Jordan form, matrix functions), sets and intervals.

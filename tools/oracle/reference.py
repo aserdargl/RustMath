@@ -89,7 +89,7 @@ def cube_root(x):
 
 FUNCTIONS = {
     "sin": mp.sin, "cos": mp.cos, "tan": mp.tan, "cot": mp.cot, "sec": mp.sec, "csc": mp.csc,
-    "asin": mp.asin, "arcsin": mp.asin, "acos": mp.acos, "arccos": mp.acos, "atan": mp.atan, "arctan": mp.atan,
+    "asin": mp.asin, "arcsin": mp.asin, "acos": mp.acos, "arccos": mp.acos, "atan": mp.atan, "arctan": mp.atan, "arccot": mp.acot,
     "sinh": mp.sinh, "cosh": mp.cosh, "tanh": mp.tanh, "coth": mp.coth, "sech": mp.sech, "csch": mp.csch,
     "asinh": mp.asinh, "arsinh": mp.asinh, "arcsinh": mp.asinh, "acosh": mp.acosh, "arcosh": mp.acosh,
     "arccosh": mp.acosh, "atanh": mp.atanh, "artanh": mp.atanh, "arctanh": mp.atanh,

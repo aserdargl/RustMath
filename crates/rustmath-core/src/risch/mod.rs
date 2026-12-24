@@ -6,6 +6,7 @@
 //! Chebyshev's theorem on binomial differentials.
 mod algebraic;
 mod binomial;
+pub(crate) mod curve;
 mod field;
 mod linear;
 mod mixed;
@@ -13,6 +14,7 @@ mod parameters;
 mod radical;
 mod rational;
 mod rde;
+mod real;
 mod reduce;
 mod render;
 mod tower;
@@ -214,7 +216,18 @@ fn verify(
     e: &Expr,
     out: &Expr,
     var: &str,
+    env: std::collections::HashMap<String, f64>,
+) -> Option<bool> {
+    verify_with(e, out, var, env, 5)
+}
+
+/// As [verify], stopping after `enough` matching samples.
+fn verify_with(
+    e: &Expr,
+    out: &Expr,
+    var: &str,
     mut env: std::collections::HashMap<String, f64>,
+    enough: usize,
 ) -> Option<bool> {
     let mut count = 0;
     // Check the rendered AST independently of field arithmetic. A symmetric
@@ -256,7 +269,7 @@ fn verify(
             }
         }
         count += 1;
-        if count >= 5 {
+        if count >= enough {
             return Some(true);
         }
     }

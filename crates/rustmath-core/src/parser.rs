@@ -1998,6 +1998,7 @@ pub(crate) fn is_callable_latex_command(cmd: &str) -> bool {
             | "cn"
             | "dn"
             | "EllipticF"
+            | "EllipticPi"
             | "EllipticE"
             | "li"
             | "Ai"

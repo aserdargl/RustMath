@@ -13,6 +13,13 @@ kabul kapısından geçer.
 4. Yanlış sonuç yerine açık Türkçe hata. Tanım kümesi genişletilmez (`x/x` sadeleşmez).
 5. Worksheet ve Calculus belge biçimleri uyumlu kalır.
 
+## 24 Aralık 2026 — Dördüncü tur: zor integraller ve homojen olmayan PDE'ler
+
+- **İntegraller.** `risch/curve.rs`, `R(t)·√P(t)` biçimine inen integralleri Hermite indirgemesiyle çözer; `t`, `x` veya doğrusal argümanlı bir trigonometrik, hiperbolik ya da üstel fonksiyondur. Derece ≤ 2 logaritma ve arktanjant, 3 ve 4 eliptik integral verir. Üçüncü tür için `EllipticPi(n,φ,m)` eklendi. Ters fonksiyonlar, logaritmalar ve `xⁿ` çarpanları kesin parçalı integrasyonla iner; gerçel basit kutuplarda dilogaritma kullanılır. Her sonucun türevi, gerekirse yüksek hassasiyetle, örnek noktalarda denetlenir.
+- **Ölçüm.** Rubi'den 1000'er soruluk üç örneklem (tohum 1, 2, 7): %79,4, %81,6, %78,0; yanlış yok. Geliştirmede yalnız ilk örneklem incelendi. Önceki motor aynı kuralla 1. örneklemde %47,3, 7. örneklemde %45,5 verir. `rubi.py` artık ara değerleri karmaşık olan noktaları saymaz ve 60 basamakla kıyaslar.
+- **PDE.** Aralıkta ısı ve dalga denklemleri zamana bağlı değer, akı ve Robin verisi ile kaynak terimini, dikdörtgende Poisson denklemi karışık kenarları kabul eder. Yarı sonsuz ortamda sabit başlangıç değeri gerekir. `--at` sayısal çözücüsü de kaynak ve homojen olmayan uç verisi alır.
+- **Kalan.** `1/3`, `1/4` kuvvetli kökler (hipergeometrik), karmaşık kutuplu üçüncü tür eliptik integral, dört karmaşık dal noktası, hipereliptik integraller, karmaşık kutuplu dilogaritma, `Li₃`. Üç ve daha çok değişkenli kutularda homojen olmayan yüzler.
+
 ## 24 Aralık 2026 — Üçüncü tur: güvence, çözüm aileleri, yeni alanlar
 
 - **Bağımsız karşılaştırma.** `tools/oracle/check.py` rastgele soruları SymPy, mpmath ve python-flint ile, `stats.py` istatistiği SciPy ile kıyaslar. 6000 soruluk son koşuda yanlış yanıt yok. `ode.py` kendi ders kitabı kümemizde 61/62, `rubi.py` Rubi'den 1000'er soruluk iki örneklemde %47,3 ve %50,0 başarı verir; ikisinde de yanlış yoktur. Rubi kalanında motor çözemediğini söyler. Ters hiperbolik (%8) ve ters trigonometrik (%11) bölümler en zayıf yerlerdir. Kamke kümesi kullanılmadı.
@@ -119,8 +126,7 @@ kabul kapısından geçer.
   noktada hesaplar; kapalı form yoksa iki şemayla denetlenmiş, `SAYISAL` etiketli değer verir.
 - **Yapıldı (6):** açık skaler ODE çözümlerinin Lean 4 ispatı (`--to lean4-dsolve`): türevler, denklem ve başlangıç koşulları.
 - **Kalan (Lean):** örtük çözümler, lineer sistemler, özel fonksiyonlu çözümler, teklik.
-- **Kalan:** ısı/dalgada homojen olmayan sınır koşulları, genel Kirchhoff başlangıç verisi, silindirik halkada özfonksiyonlar, genel
-  Robin spektrumları, değişken katsayılı genel operatörlerde kapalı form (sayısal değer yalnız sonlu aralıkta).
+- **Kalan:** çok boyutlu kutularda homojen olmayan yüzler, genel Kirchhoff başlangıç verisi, silindirik halkada özfonksiyonlar, değişken katsayılı genel operatörlerde kapalı form (sayısal değer yalnız sonlu aralıkta).
 
 ## WP17 — Sertifikalı hassasiyet
 - atan, asin, acos, sinh ailesi, Γ, erf için aralık aritmetiğiyle kanıtlı kapsama (certified mode).

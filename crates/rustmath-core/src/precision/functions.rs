@@ -120,18 +120,25 @@ pub fn acot(x: &BigFloat) -> BigFloat {
     finish(atan(&int(1, g).div(&x.with_prec(g)).unwrap()), p)
 }
 
+/// `|x|`, so that `e^{|x|} ≥ 1` never rounds to zero.
+fn magnitude(x: &BigFloat, g: u32) -> BigFloat {
+    let x = x.with_prec(g);
+    if x.mantissa.is_negative() { int(0, g).sub(&x) } else { x }
+}
+
 pub fn sinh(x: &BigFloat) -> BigFloat {
     let p = x.prec.max(10);
     let g = p + GUARD;
-    let e = x.with_prec(g).exp();
+    let e = magnitude(x, g).exp();
     let inv = int(1, g).div(&e).unwrap();
-    finish(e.sub(&inv).div(&int(2, g)).unwrap(), p)
+    let half = finish(e.sub(&inv).div(&int(2, g)).unwrap(), p);
+    if x.mantissa.is_negative() { int(0, p).sub(&half) } else { half }
 }
 
 pub fn cosh(x: &BigFloat) -> BigFloat {
     let p = x.prec.max(10);
     let g = p + GUARD;
-    let e = x.with_prec(g).exp();
+    let e = magnitude(x, g).exp();
     let inv = int(1, g).div(&e).unwrap();
     finish(e.add(&inv).div(&int(2, g)).unwrap(), p)
 }

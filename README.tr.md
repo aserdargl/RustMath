@@ -48,7 +48,7 @@ Sol panelde **Mühendislik** bölümünü açın. Altı alandaki 17 işlemden bi
   * Sembolik integral (değişken değiştirme, kısmi kesirler, Hermite indirgemesi, `erf`/`Si`/`Ei`), L'Hôpital limitleri, Taylor/Laurent serileri, gradyan, Jakobiyen, Hessian, diverjans, rotasyonel ve Laplasyen.
   * Tek ve çok değişkenli polinom cebiri (`UniPoly`, `MultiPoly`, çarpanlara ayırma, EBOB, kısmi kesirler) ve keyfî hassasiyetli **Gröbner tabanları** (`groebner_basis`, `groebner_basis_with_order` — `Lex`/`Grevlex`, `solve_poly_system`).
 * **Diferansiyel Denklemler, Dönüşümler ve Özel Fonksiyonlar**
-  * Birinci ve yüksek mertebeden denklemler ile doğrusal sistemler için `dsolve` (Airy, Bessel, Legendre ve Jacobi çözümleri dahil), Frobenius ve Taylor serileri için `ode::series`; taşınım, ısı, dalga ve Laplace problemleri için `pde::pdsolve`.
+  * Birinci ve yüksek mertebeden denklemler ile doğrusal sistemler için `dsolve` (Airy, Bessel, Legendre ve Jacobi çözümleri dahil), Frobenius ve Taylor serileri için `ode::series`; taşınım, ısı, dalga, Laplace ve Poisson problemleri için `pde::pdsolve` (aralıkta kaynak terimi ve zamana bağlı, akı veya Robin sınır verisi dahil).
   * Laplace, Fourier, Z, Mellin ve Hankel dönüşümleri, tablodaki ters dönüşümler, FFT ve konvolüsyon.
   * Tek ve çok değişkenli limitler, çok katlı ve kontur integralleri, dilogaritma ve eliptik integraller, belirli integral ve serilerin kapalı biçimleri (`calculus::closed_form`).
   * Değer olarak matrisler (`A := …; A^{-1}B`, kesin özdeğerler, Jordan biçimi, matris fonksiyonları), kümeler ve aralıklar.

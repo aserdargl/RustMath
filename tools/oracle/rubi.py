@@ -68,6 +68,12 @@ def problems(folder):
 
 
 def judge(job):
+    # hyperbolic answers cancel terms like cosh(64)^2, far beyond 15 digits
+    with mp.workdps(60):
+        return compare(job)
+
+
+def compare(job):
     question, (state, text) = job
     if state != "ok":
         return state, text
@@ -76,7 +82,9 @@ def judge(job):
         x = mp.mpf(p)
         try:
             want = source_value(question, x=x)
-            if abs(mp.im(want)) > 1e-15 or not mp.isfinite(want) or abs(want) > 1e15:
+            # primitives are promised on the real domain only: a complex type means that some
+            # intermediate value left it, as in sqrt(-2)*sqrt(-3)
+            if isinstance(want, mp.mpc) or not mp.isfinite(want) or abs(want) > 1e15:
                 continue
             got = mp.diff(lambda t: value(text, x=t), x)
         except (ValueError, ZeroDivisionError, OverflowError):

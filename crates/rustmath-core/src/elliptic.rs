@@ -86,6 +86,66 @@ pub fn elliptic_e_inc(phi: f64, m: f64) -> Result<f64, String> {
     Ok(whole + part)
 }
 
+/// Carlson `R_C(x, y)` for `x ≥ 0`, `y > 0`.
+fn carlson_rc(x: f64, y: f64) -> f64 {
+    let d = (y - x).abs().sqrt();
+    if d < 1e-4 * y.sqrt() {
+        return carlson_rf(x, y, y);
+    }
+    if y > x { (d / x.sqrt()).atan() / d } else { ((x.sqrt() + d) / y.sqrt()).ln() / d }
+}
+
+/// Carlson `R_J(x, y, z, p)`; the Cauchy principal value when `p < 0`.
+pub fn carlson_rj(mut x: f64, mut y: f64, mut z: f64, mut p: f64) -> f64 {
+    if p < 0.0 {
+        let mut s = [x, y, z];
+        s.sort_by(f64::total_cmp);
+        let ([x, y, z], q) = (s, -p);
+        let p = (z * (x + y + q) - x * y) / (z + q);
+        let c = x * y + p * q;
+        return ((p - z) * carlson_rj(x, y, z, p) - 3.0 * carlson_rf(x, y, z) + 3.0 * (x * y * z / c).sqrt() * carlson_rc(c, p * q)) / (q + z);
+    }
+    let (mut sum, mut scale) = (0.0, 1.0);
+    for _ in 0..60 {
+        let l = (x * y).sqrt() + (y * z).sqrt() + (z * x).sqrt();
+        let a = (p * (x.sqrt() + y.sqrt() + z.sqrt()) + (x * y * z).sqrt()).powi(2);
+        let b = p * (p + l).powi(2);
+        sum += scale * carlson_rc(a, b);
+        scale /= 4.0;
+        (x, y, z, p) = ((x + l) / 4.0, (y + l) / 4.0, (z + l) / 4.0, (p + l) / 4.0);
+        let m = (x + y + z + 2.0 * p) / 5.0;
+        let (dx, dy, dz, dp) = (1.0 - x / m, 1.0 - y / m, 1.0 - z / m, 1.0 - p / m);
+        if [dx, dy, dz, dp].iter().all(|d| d.abs() < 1e-3) {
+            let ea = dx * dy + dy * dz + dz * dx;
+            let eb = dx * dy * dz;
+            let ec = dp * dp;
+            let e2 = ea - 3.0 * ec;
+            let e3 = eb + 2.0 * dp * (ea - ec);
+            let poly = 1.0 + e2 * (-3.0 / 14.0 + 9.0 / 88.0 * e2 - 4.5 / 26.0 * e3)
+                + eb * (1.0 / 6.0 + dp * (-6.0 / 22.0 + dp * 3.0 / 26.0))
+                + dp * ea * (1.0 / 3.0 - dp * 3.0 / 22.0)
+                - dp * ec / 3.0;
+            return 3.0 * sum + scale * poly / (m * m.sqrt());
+        }
+    }
+    f64::NAN
+}
+
+/// `Π(n; φ | m) = ∫₀^φ dθ / ((1 − n sin²θ) √(1 − m sin²θ))`, a principal value past a pole.
+pub fn elliptic_pi(n: f64, phi: f64, m: f64) -> Result<f64, String> {
+    let (turns, r) = reduce(phi, m)?;
+    let part = |s: f64, c2: f64| -> Result<f64, String> {
+        let (q, p) = ((1.0 - m * s * s).max(0.0), 1.0 - n * s * s);
+        if !n.is_finite() || p == 0.0 || (q == 0.0 && c2 == 0.0) {
+            return Err(DOMAIN.into());
+        }
+        Ok(s * carlson_rf(c2, q, 1.0) + n * s * s * s / 3.0 * carlson_rj(c2, q, 1.0, p))
+    };
+    let (s, c) = r.sin_cos();
+    let whole = if turns == 0.0 { 0.0 } else { 2.0 * turns * part(1.0, 0.0)? };
+    Ok(whole + part(s, c * c)?)
+}
+
 /// Jacobi `(sn, cn, dn)(u | m)` for real `u` and `m`.
 pub fn jacobi(u: f64, m: f64) -> Result<(f64, f64, f64), String> {
     if !u.is_finite() || !m.is_finite() {
@@ -172,6 +232,7 @@ pub(crate) fn eval_call(name: &str, args: &[f64]) -> Option<Result<f64, String>>
     Some(match (name, args) {
         ("EllipticF" | "ellipticF", [p, m]) => elliptic_f(*p, *m),
         ("EllipticE" | "ellipticE", [p, m]) => elliptic_e_inc(*p, *m),
+        ("EllipticPi" | "ellipticPi", [n, p, m]) => elliptic_pi(*n, *p, *m),
         ("sn", [u, m]) => jacobi(*u, *m).map(|r| r.0),
         ("cn", [u, m]) => jacobi(*u, *m).map(|r| r.1),
         ("dn", [u, m]) => jacobi(*u, *m).map(|r| r.2),

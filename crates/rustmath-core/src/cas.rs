@@ -2040,6 +2040,8 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     }
                     crate::special::polygamma(ni as u32, *x)
                 }
+                ("robinzero", [a,b,n]) => crate::pde::robin_zero(*a,*b,*n),
+                ("robinzero", [a,n]) => crate::pde::robin_zero(*a,f64::INFINITY,*n),
                 ("jzero" | "legendre_p" | "chebyshev_t" | "laguerre_l", [a,b]) => crate::pde::spectral_value(name,*a,*b),
                 ("bessel_j" | "besselj" | "J", [n, x]) => crate::special::bessel_j(*n, *x),
                 ("bessel_y" | "bessely" | "Y", [n, x]) => crate::special::bessel_y(*n, *x),
@@ -2051,6 +2053,9 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                 }
                 ("polylog" | "Li", [s, x]) => crate::special::polylog(*s, *x),
                 ("EllipticF" | "ellipticF" | "EllipticE" | "ellipticE" | "sn" | "cn" | "dn", args @ [_, _]) => {
+                    crate::elliptic::eval_call(name, args).ok_or("Bilinmeyen fonksiyon")?
+                }
+                ("EllipticPi" | "ellipticPi", args @ [_, _, _]) => {
                     crate::elliptic::eval_call(name, args).ok_or("Bilinmeyen fonksiyon")?
                 }
                 ("gcd", list) if !list.is_empty() => {
@@ -3585,6 +3590,15 @@ fn diff_call_multi(name: &str, args: &[Expr], var: &str) -> Result<Expr, String>
         }
         ("EllipticF" | "ellipticF" | "EllipticE" | "ellipticE" | "sn" | "cn" | "dn", [u, m]) => {
             diff_elliptic(name, u, m, var)
+        }
+        ("EllipticPi" | "ellipticPi", [n, u, m]) => {
+            if contains_var(n, var) || contains_var(m, var) {
+                return Err("Üçüncü tür eliptik integralin yalnız açıya göre türevi destekleniyor".into());
+            }
+            let sin2 = Expr::Pow(Box::new(Expr::Call("sin".into(), Box::new(u.clone()))), Box::new(Expr::Num(2.0)));
+            let rest = |c: &Expr| Expr::Sub(Box::new(Expr::Num(1.0)), Box::new(Expr::Mul(Box::new(c.clone()), Box::new(sin2.clone()))));
+            let den = Expr::Mul(Box::new(rest(n)), Box::new(Expr::Call("sqrt".into(), Box::new(rest(m)))));
+            Ok(chain_mul(Expr::Div(Box::new(Expr::Num(1.0)), Box::new(den)), diff_raw(u, var)?))
         }
         ("polylog" | "Li", [s, u]) => {
             if contains_var(s, var) {

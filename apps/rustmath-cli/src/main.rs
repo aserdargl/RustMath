@@ -1111,7 +1111,7 @@ fn real_main() {
             }
             match rustmath_core::pde::pdsolve(&input, &conditions) {
                 Ok(sol) => {
-                    if sol.method.contains("yayılım katsayısı > 0") || sol.method.starts_with("Doğrulanmış çözüm") {
+                    if sol.method.contains("yayılım katsayısı > 0") || sol.method.contains("robinzero") || sol.method.starts_with("Doğrulanmış çözüm") {
                         eprintln!("{}", sol.method);
                     }
                     println!("{}", sol.to_latex());

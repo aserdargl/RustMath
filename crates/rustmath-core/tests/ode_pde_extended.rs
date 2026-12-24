@@ -192,11 +192,11 @@ fn partial_differential_equations() {
 fn unsupported_pdes_are_refused() {
     for (eq, ics) in [
         ("u_t = -u_{xx}", &["u(x,0)=x"][..]),
-        ("u_t = u_{xx} + x", &["u(x,0)=x"][..]),
+        ("u_t = u_{xx} + x", &[][..]),
         ("u_t = u u_{xx}", &[][..]),
         ("y' = y", &[][..]),
         ("u_t = u_{xx}", &["u(x,0)=x", "u(0,t)=0"][..]),
-        ("u_t = u_{xx}", &["u(x,0)=x", "u(0,t)=t", "u(1,t)=0"][..]),
+        ("u_t = u_{xx}", &["u(x,0)=x", "u(0,t)=x", "u(1,t)=0"][..]),
     ] {
         assert!(pdsolve(eq, ics).is_err(), "{eq}");
     }

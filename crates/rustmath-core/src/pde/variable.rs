@@ -212,27 +212,34 @@ fn spectral_data(e: &Expr) -> Expr {
     e.map_children(&mut spectral_data)
 }
 
-pub(super) fn condition(raw: &str, func: &str, x: &str) -> Result<Condition, String> {
+pub(super) fn condition(raw: &str, func: &str, x: &str, second: &str) -> Result<Condition, String> {
     let text = raw.replace("\\theta", "θ").replace("theta", "θ");
     let (lhs, rhs) = text.split_once('=').ok_or(DATA)?;
     let lhs = lhs.split_whitespace().collect::<String>();
-    let mut c = if lhs.matches(')').count() == 2 && lhs.contains(&format!("{func}_{x}(")) {
+    // time derivatives are initial data, so only a second space variable has Robin sides
+    let normal = [x, second].into_iter().find(|v| *v != "t" && lhs.contains(&format!("{func}_{v}(")));
+    let mut c = if lhs.matches(')').count() == 2 && let Some(v) = normal {
         // Convert αu+βu_x=0 to u_x+h u=0; both traces must be at the same end.
         let start = lhs.find('(').ok_or(DATA)?;
         let end = lhs.find(')').filter(|&i| i > start).ok_or(DATA)?;
         let args = &lhs[start..=end];
         let form = lhs
-            .replace(&format!("{func}_{x}{args}"), "B")
+            .replace(&format!("{func}_{v}{args}"), "B")
             .replace(&format!("{func}{args}"), "A");
         let e = mathlist_to_expr(&crate::parse_auto(&form))?;
         let (a, r) = crate::linear::decompose(&e, &["A".into(), "B".into()])?;
-        if !is_zero(&r) || !is_zero(&mathlist_to_expr(&crate::parse_auto(rhs))?) {
+        if is_zero(&a[1]) {
             return Err(DATA.into());
         }
+        let right = sub(mathlist_to_expr(&crate::parse_auto(rhs))?, r);
         let h = value(&div(a[0].clone(), a[1].clone())).ok_or(DATA)?;
         let mut c = parse_condition(&format!("{func}{args}=0"), func)?;
+        if c.args.get(usize::from(v != x)).is_none_or(|a| *a == var(v)) {
+            return Err(DATA.into());
+        }
         c.derivative = "robin".into();
-        c.value = Expr::Num(h);
+        c.robin = Some(num(h));
+        c.value = simplify(&div(right, a[1].clone()));
         c
     } else {
         parse_condition(&text, func)?
@@ -279,6 +286,9 @@ struct Evolution {
     f: Expr,
     g: Expr,
     ends: Vec<Boundary>,
+    /// source term and boundary carrier; both zero for the exact solvers
+    source: Expr,
+    shift: Expr,
 }
 
 #[derive(Clone)]
@@ -313,7 +323,7 @@ fn sphere_limit(e: &Expr, x: &str) -> Expr {
 }
 
 impl Evolution {
-    fn parse(p: &Problem) -> Result<Self, String> {
+    fn parse(p: &Problem, rest: Option<&Expr>) -> Result<Self, String> {
         let (x, t) = (&p.x, &p.t);
         let xx = x.repeat(2);
         let tt = t.repeat(2);
@@ -328,6 +338,7 @@ impl Evolution {
         let mut initial = None;
         let mut velocity = None;
         let mut ends = vec![];
+        let mut loads = vec![];
         for cond in &p.conditions {
             if cond.args[0] == var(x) && !free(&cond.value).contains(t) {
                 if cond.derivative.is_empty() && initial.is_none() {
@@ -340,23 +351,22 @@ impl Evolution {
             } else if cond.args[1] == var(t) {
                 let pos = cond.args[0].clone();
                 let kind = match cond.derivative.as_str() {
-                    "robin" => BoundaryKind::Slope(value(&cond.value).ok_or(DATA)?),
-                    _ if !is_zero(&cond.value) => return Err("Homojen sınır koşulu gerekli.".into()),
+                    _ if !is_zero(&cond.value) && (rest.is_none() || free(&cond.value).contains(x)) => return Err("Homojen sınır koşulu gerekli.".into()),
+                    "robin" => BoundaryKind::Slope(cond.robin.as_ref().and_then(value).ok_or(DATA)?),
                     "" => BoundaryKind::Value,
                     d if d == x => BoundaryKind::Slope(0.),
                     "bounded" => BoundaryKind::Bounded,
                     _ => return Err(DATA.into()),
                 };
-                ends.push(Boundary {
-                    at: value(&pos).ok_or(DATA)?,
-                    pos,
-                    kind,
-                });
+                let at = value(&pos).ok_or(DATA)?;
+                loads.push((at, cond.value.clone()));
+                ends.push(Boundary { at, pos, kind });
             } else {
                 return Err(DATA.into());
             }
         }
         ends.sort_by(|a, b| a.at.total_cmp(&b.at));
+        loads.sort_by(|a, b| a.0.total_cmp(&b.0));
         let initial = initial.ok_or(DATA)?;
         let start = initial.args[1].clone();
         if wave && (velocity.is_none() || !is_zero(&start)) || ends.len() > 2 || ends.len() == 2 && ends[0].at >= ends[1].at {
@@ -369,16 +379,31 @@ impl Evolution {
         let spherical =
             ends.last().is_some_and(|r| r.at > 0.) && value(&ratio(&at(&radial_dimension, "k", num(1.)))) == Some(2.);
         let profile = |e: &Expr| if spherical { sphere_limit(e, x) } else { e.clone() };
-        Ok(Self {
-            wave,
-            a,
-            b,
-            c: normalize(""),
-            start,
-            f: profile(&initial.value),
-            g: velocity.map_or(num(0.), |c| profile(&c.value)),
-            ends,
-        })
+        let c = normalize("");
+        let (mut f, mut g) = (profile(&initial.value), velocity.map_or(num(0.), |c| profile(&c.value)));
+        let mut source = rest.map_or(num(0.), |r| simplify(&neg(div(r.clone(), get(p, lead)))));
+        let mut shift = num(0.);
+        if let [l, r] = &ends[..]
+            && loads.iter().any(|v| !is_zero(&v.1))
+        {
+            let end = |b: &Boundary, load: &Expr| {
+                let slope = match b.kind {
+                    BoundaryKind::Value => None,
+                    BoundaryKind::Slope(h) => Some(h),
+                    BoundaryKind::Bounded => return Err(DATA.to_string()),
+                };
+                Ok((b.pos.clone(), slope, load.clone()))
+            };
+            let w = forced::carrier(x, end(l, &loads[0].1)?, end(r, &loads[1].1)?)?;
+            let (dt, dx) = (diff(&w, t)?, diff(&w, x)?);
+            let rate = if wave { diff(&dt, t)? } else { dt.clone() };
+            let carried = add(add(mul(a.clone(), diff(&dx, x)?), mul(b.clone(), dx)), mul(c.clone(), w.clone()));
+            source = simplify(&add(source, sub(carried, rate)));
+            f = simplify(&sub(f, at(&w, t, num(0.))));
+            g = if wave { simplify(&sub(g, at(&dt, t, num(0.)))) } else { g };
+            shift = w;
+        }
+        Ok(Self { wave, a, b, c, start, f, g, ends, source, shift })
     }
 }
 
@@ -389,6 +414,6 @@ pub(super) fn solve(p: &Problem) -> Answer {
     if p.t != "t" || p.conditions.is_empty() || p.coeffs.contains_key("tt") && p.coeffs.contains_key("t") {
         return geometry::solve(p);
     }
-    let data = Evolution::parse(p)?;
+    let data = Evolution::parse(p, None)?;
     evolution::solve(p, &data)
 }

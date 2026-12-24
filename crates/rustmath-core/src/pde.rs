@@ -6,7 +6,12 @@
 //! | `u_t + k u u_x = 0` | none / `u(x,0)=f` | implicit, characteristics |
 //! | `u_t = k u_xx + r u` | `u(x,0)=f`, line or `[a,b]` with Dirichlet/Neumann ends | heat kernel / eigenfunction series |
 //! | `u_tt = c² u_xx` | `u(x,0)=f`, `u_t(x,0)=g`, line or `[a,b]` | d'Alembert / eigenfunction series |
-//! | `u_xx + u_yy = 0` | `u` on the four sides of a rectangle | sine series |
+//! | `u_t = k u_xx + r u + F(x,t)`, `u_tt = c² u_xx + r u + F(x,t)` | time-dependent values, fluxes or Robin data at the ends of `[a,b]` | lifting + eigenfunctions + Duhamel |
+//! | the same without `r` | half line, constant initial value | `erfc` |
+//! | `u_xx + u_yy = F(x,y)` | value, flux or Robin data on the four sides of a rectangle | eigenfunction series |
+//!
+//! Robin eigenvalues are written `robinzero(A,B,n)`, the root of
+//! `z + arctan(z/A) + arctan(z/B) = nπ`; `robinzero(A,n)` has no `B` term.
 //!
 //! Derivatives are written `u_t`, `u_{xx}` or `\frac{\partial^2 u}{\partial x^2}`.
 //! Three or more arguments use tensor products on boxes or whole-space evolution.
@@ -27,10 +32,12 @@ use crate::calculus::{nice_number as num, substitute, symbolic_integrate};
 use crate::cas::{Expr, collect_vars, differentiate, eval, mathlist_to_expr, simplify};
 use crate::poly::UniPoly;
 
+mod forced;
 mod multidim;
 mod variable;
 mod waves;
 pub use variable::{PdeEstimate, pdsolve_at};
+pub(crate) use forced::robin_zero;
 pub(crate) use variable::special as spectral_value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +150,8 @@ struct Condition {
     derivative: String,
     args: Vec<Expr>,
     value: Expr,
+    /// `H` of `u_x + H u = value`, when `derivative` is `robin`
+    robin: Option<Expr>,
 }
 
 fn parse_condition(text: &str, func: &str) -> Result<Condition, String> {
@@ -158,6 +167,7 @@ fn parse_condition(text: &str, func: &str) -> Result<Condition, String> {
         derivative,
         args: args.split(',').map(|a| mathlist_to_expr(&crate::parse_auto(a))).collect::<Result<_, _>>()?,
         value: mathlist_to_expr(&crate::parse_auto(rhs.trim()))?,
+        robin: None,
     })
 }
 
@@ -212,7 +222,7 @@ fn read_problem(func: String, vars: Vec<char>, residual: Expr, conditions: &[&st
     let conditions = conditions
         .iter()
         .map(|c| {
-            let mut c = variable::condition(c, &func, &x)?;
+            let mut c = variable::condition(c, &func, &x, &t)?;
             c.value = crate::calculus::products(&c.value, &[&x, &t]);
             if c.args.len() != 2 {
                 return Err("Koşulda iki argüman olmalı: u(x,0)".to_string());
@@ -260,9 +270,6 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
         if p.coeffs.keys().all(|d| d.chars().count() <= 1) && (!is_zero(&rest) || variable) {
             return variable::transport(&p.func, &[p.x.clone(),p.t.clone()], &p.residual, &p.conditions);
         }
-        if !is_zero(&rest) {
-            return Err("Kaynak terimli (homojen olmayan) kısmi diferansiyel denklem desteklenmiyor".into());
-        }
         let orders: Vec<&str> = p.coeffs.iter().filter(|(k, c)| !k.is_empty() && !is_zero(c)).map(|(k, _)| k.as_str()).collect();
         let (x, t) = (p.x.as_str(), p.t.as_str());
         let (xx, tt) = (format!("{x}{x}"), format!("{t}{t}"));
@@ -270,6 +277,9 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
             return p.transport();
         }
         if variable || (orders.contains(&xx.as_str()) && orders.contains(&x) && orders.contains(&t)) {
+            if !is_zero(&rest) {
+                return Err("Kaynak terimli değişken katsayılı veya sürüklenmeli denklemde kapalı çözüm yok; sayısal değer için nokta verin (--at \"x=0.3,t=0.1\")".into());
+            }
             return variable::solve(&p);
         }
         let has = |a: &str, b: &str| orders.len() == 2 && orders.contains(&a) && orders.contains(&b);
@@ -281,9 +291,30 @@ pub fn pdsolve(equation: &str, conditions: &[&str]) -> Result<PdeSolution, Strin
             if value(&k).is_some_and(|k| k <= 0.0) {
                 return Err("Geriye doğru ısı denklemi kötü konulmuş (k > 0 olmalı)".into());
             }
+            let source = simplify(&neg(div(rest, p.coeffs[t].clone())));
+            if !p.conditions.is_empty() && forced::needed(&p, &source) || !is_zero(&source) {
+                return forced::evolve(&p, false, &k, &r, &source);
+            }
             return p.heat(&k, &r);
         }
-        if has(&xx, &tt) && p.coeffs.get("").is_none_or(is_zero) {
+        if has(&xx, &tt) {
+            let lead = p.coeffs[&tt].clone();
+            let source = simplify(&neg(div(rest, lead.clone())));
+            let r = p.coeffs.get("").map_or(num(0.0), |c| simplify(&neg(div(c.clone(), lead))));
+            let ratio = simplify(&neg(div(p.coeffs[&xx].clone(), p.coeffs[&tt].clone())));
+            let elliptic = value(&ratio).is_some_and(|v| v < 0.0);
+            if elliptic && is_zero(&r) && !p.conditions.is_empty() && (!is_zero(&source) || p.conditions.iter().any(|c| !c.derivative.is_empty())) {
+                if value(&ratio) != Some(-1.0) {
+                    return Err("Dikdörtgen problemi yalnızca u_xx + u_yy = s için destekleniyor".into());
+                }
+                return forced::rectangle(&p, &source);
+            }
+            if !elliptic && !p.conditions.is_empty() && (forced::needed(&p, &source) || !is_zero(&r)) {
+                return forced::evolve(&p, true, &ratio, &r, &source);
+            }
+            if !is_zero(&source) || !is_zero(&r) {
+                return Err("Bu kaynak terimli denklem için başlangıç veya sınır koşulları gerekli".into());
+            }
             let c2 = simplify(&neg(div(p.coeffs[&xx].clone(), p.coeffs[&tt].clone())));
             return match value(&c2) {
                 Some(v) if v < 0.0 => p.laplace(-v),
@@ -415,8 +446,8 @@ impl Problem {
                 _ => return Err("Sınır koşulu u(a,t) veya u_x(a,t) biçiminde olmalı".into()),
             };
             let at = value(&c.args[0]).ok_or("Sınır noktası sayı olmalı")?;
-            if free(&c.value).contains(&self.t) {
-                return Err("Zamana bağlı sınır koşulu desteklenmiyor".into());
+            if free(&c.value).contains(&self.t) || free(&c.value).contains(&self.x) {
+                return Err("Sınır verisi x'e bağlı olamaz".into());
             }
             ends.push((at, kind, c.args[0].clone(), c.value.clone()));
         }

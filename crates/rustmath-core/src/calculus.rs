@@ -1081,8 +1081,16 @@ pub fn symbolic_integrate(expr: &Expr, var: &str) -> Result<Expr, String> {
     if let Some(result) = &early && !result.conditions.is_empty() {
         return Err(conditional(result));
     }
+    let by_curve = || big_stack(|| crate::risch::curve::integrate(target, var).ok_or_else(String::new));
+    let heavy = crate::risch::curve::heavy(target);
+    if heavy && let Ok(anti) = by_curve() {
+        return Ok(anti);
+    }
     symbolic_integrate_plain(expr, var).or_else(|original| {
         if let Some(anti) = piecewise_integral::integrate(target, var) {
+            return Ok(anti);
+        }
+        if !heavy && let Ok(anti) = by_curve() {
             return Ok(anti);
         }
         let result = early.unwrap_or_else(|| crate::risch_integrate_with_conditions(target, var));
