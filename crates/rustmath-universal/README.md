@@ -105,7 +105,7 @@ JSON isteklerinde `task` için matrix, gradient, jacobian, hessian, multi_limit,
 
 Jacobian için işlevleri noktalı virgülle ayırın. `variables` sırası türevlerin sırasıdır. Dönüşümlerde ilk değişken kaynak, ikincisi hedeftir. Gradyan sütun vektörüdür. Vektör ve matris bileşenleri `components` içinde satır satır LaTeX olarak verilir. En fazla sekiz değişken ve sekiz Jacobian satırı desteklenir. Serilerde ve Hankel dönüşümünde `order` 0–16 arasında tam sayıdır. Matris programı kendi tanımlarını kullanır, dışarıdan `bindings` almaz.
 
-### Doğrulama kapsamı
+### Üçüncü pakette doğrulama kapsamı
 
 - **Kökler.** Uygun gerçel polinomlarda (derece en çok 12, ek varsayım yok) Sturm dizisi farklı kökleri sayar. `root_intervals` küçükten büyüğe sıralı rasyonel uç çiftleridir. Tek nokta bir kesin kökü gösterir. Aralıklar sayısal kök değerlerinin bütün basamaklarını garanti etmez. Kesin aritmetik sınırları aşılırsa aralık alanı atlanır.
 - **Eşitsizlikler.** Rasyonel doğrusal çarpanlara tamamen ayrılan polinomlarda derece 12'ye kadar katlılığa göre işaret denetlenir. Diğer biçimlerde genel işaret tablosu gerekebilir.
@@ -113,7 +113,18 @@ Jacobian için işlevleri noktalı virgülle ayırın. `variables` sırası tür
 - **Limit ve integral.** Rasyonel fonksiyonların uygun limitleri ve polinomların çok değişkenli limitleri kesin aritmetikle değerlendirilir. Sonlu sınırlı polinom integrallerinde derece 64'e kadar ilkel fonksiyonun türevi ve uç değer farkı denetlenir.
 - **ODE.** Açık polinom çözüm dalı, sekizinci mertebeye ve 32. polinom derecesine kadar başlangıç koşullarıyla birlikte kesin olarak sınanabilir. Diğer dallarda örnek kontrolü kullanılabilir.
 - **Optimizasyon.** Derece 13'e kadar tek değişkenli polinomlarda tüm iç durağan noktalar rasyonel olarak bulunup sayıları doğrulanırsa uç noktalarla kesin karşılaştırma yapılır. Aksi durumda sayısal aday kısmi sonuçtur.
-- **Yeni işlemler.** Kısmi türevler merkezî farklarla, Laplace çiftleri uygun örneklerde sayısal integralle denetlenir. Matris sonuçları ve bağımsız kontrolü olmayan dönüşümler `Partial` döner. Seri çıktısı belirtilen derecede kesilir, kalan terime hata sınırı verilmez.
+- **Yeni işlemler.** Kısmi türevler merkezî farklarla, Laplace çiftleri uygun örneklerde sayısal integralle denetlenir. Bu pakette matris sonuçları ve bağımsız kontrolü olmayan dönüşümler `Partial` döner. Seri çıktısı belirtilen derecede kesilir, kalan terime hata sınırı verilmez.
+
+## Dördüncü geliştirme paketi
+
+- Doğrudan matris işlemlerinde ters, determinant, ayrışım ve gerçel özçiftler sayısal olarak denetlenir. Fourier, Z, Mellin ve Hankel çiftleri tanımdan örneklenir. `Sampled` tüm tanım bölgesinde geçerlilik garantisi vermez.
+- Eşitsizliklerde sınırın iki yanı, polinom sistemlerinde adayların özgün denklemlerdeki kalanı sınanır. `components` alanında görülen adaylar çözüm kümesinin tamamı olmayabilir.
+- Sturm denetimi uygun polinomlarda 32. dereceye kadar büyük rasyoneller kullanabilir. Örneğin `x^14=2` için iki ayrık aralık döner. Girdi katsayıları ve aralık uçları hâlâ sabit genişlikli rasyonellere sığmalıdır.
+- `mlimit(x^2*y/(x^4+y^2),x,0,y,0)` için farklı yol limitleri iki değişkenli limiti çürütür. Sıfır merkezli sinüs, kosinüs ve üstel Taylor açılımlarında kalan sınırı `conditions` alanına yazılır. Bazı rasyonel serilerde kalan doğrudan hesaplanır.
+- `enclosure` varsa sonuç değeri için alt ve üst sınırları verir. `integrate(exp(x),x,0,1)` için integral, `global_minimize(x^4-4*x^2,x,-3,3)` için minimum değer aralığıdır. Durağan noktanın konumunu göstermez. Genel uygunsuz integrallerde hata garantisi yoktur.
+- Açık ODE dalları ayrı sınanır. Denetlenemeyen dallar veya küreselliği kesinleşmeyen optimumlar `Partial` kalır.
+
+[Regresyon örnekleri](tests/package_four.rs)
 
 ## Yanıtın yorumlanması
 

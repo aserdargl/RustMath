@@ -82,6 +82,20 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             if !y.is_finite() || !err.is_finite() {
                 return Err(fail(Reason::NoConvergence, "Sonlu integral elde edilemedi"));
             }
+            if let Some(expected) = checks::exponential_area(e, &v, l, h) {
+                let difference = (expected - y).abs();
+                if difference > err.abs() + 1e-10 * expected.abs().max(f64::MIN_POSITIVE) {
+                    return Err(fail(
+                        Reason::FailedCheck,
+                        "Analitik üstel integral ile sonuç uyuşmadı",
+                    ));
+                }
+                a.step("Doğrusal üstel integrali uç noktalarda taşma ve çıkarma kaybı olmadan denetlendi");
+                a.value = Some(y);
+                a.estimated_error = Some(err.abs().max(difference));
+                a.success(y.to_string(), Evidence::Sampled);
+                return checks::integral(e, &v, l, h, y, a);
+            }
             let coarse = verification::integral(e, &v, l, h, 128);
             let fine = verification::integral(e, &v, l, h, 512);
             let mut evidence = Evidence::Numeric;
@@ -100,7 +114,7 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             if evidence == Evidence::Numeric {
                 a.partial(Reason::Unverified, "Orta nokta denetimi kararsız")
             }
-            Ok(())
+            checks::integral(e, &v, l, h, y, a)
         }
         Task::Limit => {
             let point = q
@@ -294,7 +308,8 @@ fn global(e: &Expr, q: &Request, a: &mut Answer) -> Run {
             .map_or(f64::INFINITY, |y| sign * y)
     };
     let result = rm::search::differential_evolution(|x| eval(x[0]), &[(l, h)], 36, 90, 42);
-    let mut candidates = vec![l, h, l.midpoint(h)];
+    let mut candidates = checks::extrema(e, &v, l, h, max, a).unwrap_or_else(|| vec![l, h]);
+    candidates.push(l.midpoint(h));
     if let Ok(m) = result {
         candidates.push(m.x[0]);
     }
@@ -314,6 +329,15 @@ fn global(e: &Expr, q: &Request, a: &mut Answer) -> Run {
             }
         }
         step *= 0.5;
+    }
+    if let Some([lo, hi]) = a.enclosure {
+        let tol = 1e-9 * (1. + y.abs());
+        if sign * y < lo - tol || sign * y > hi + tol {
+            return Err(fail(
+                Reason::FailedCheck,
+                "Aday durağan nokta sınırları dışında",
+            ));
+        }
     }
     a.value = Some(sign * y);
     a.assignments.insert(v.clone(), x.to_string());

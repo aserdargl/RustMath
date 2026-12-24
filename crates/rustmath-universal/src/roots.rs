@@ -154,7 +154,7 @@ fn unrestricted(e: &Expr, q: &Request, a: &mut Answer) -> Run {
         Expr::Equation(l, r) => Expr::Sub(l.clone(), r.clone()),
         other => other.clone(),
     };
-    if let Some(p) = UniPoly::from_expr(&residual, &v) {
+    if let Some(p) = exact::univariate(&residual, &v) {
         return polynomial(p, &residual, q, a);
     }
     if let Some(p) = rational_numerator(&residual, &v) {

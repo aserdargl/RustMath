@@ -135,8 +135,18 @@ fn matrix(q: &Request, a: &mut Answer) -> Run {
         MatValue::Matrix(rows) => a.components = entries(rows),
         MatValue::Named(_) => {}
     }
-    a.success(result.to_latex(), Evidence::Unchecked);
-    a.partial(Reason::Unverified, "Matris sonucu bağımsız doğrulanmadı");
+    let verified = checks::matrix(&q.input, &result, a)?;
+    a.success(
+        result.to_latex(),
+        if verified {
+            Evidence::Numeric
+        } else {
+            Evidence::Unchecked
+        },
+    );
+    if !verified {
+        a.partial(Reason::Unverified, "Matris sonucu bağımsız doğrulanmadı");
+    }
     Ok(())
 }
 fn entries(rows: &[Vec<Expr>]) -> Vec<Vec<String>> {
@@ -211,6 +221,10 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
                     return Ok(());
                 }
             }
+            let path = checks::paths(q, e, a)?;
+            if a.status == Status::NoSolution {
+                return Ok(());
+            }
             let limit = calc::multivariable_limit(e, &q.variables, &q.coordinates);
             a.value = match &limit {
                 calc::LimitResult::Finite(v) => Some(*v),
@@ -218,7 +232,23 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
                 calc::LimitResult::Undefined(s) => return Err(missing(s.clone())),
                 _ => None,
             };
-            a.success(limit.to_latex(), Evidence::Unchecked);
+            if let Some(expected) = path
+                && a.value
+                    .is_none_or(|z| (expected.to_f64() - z).abs() > 1e-8 * (1. + z.abs()))
+            {
+                return Err(fail(
+                    Reason::FailedCheck,
+                    "Yol limitleri ile sonuç uyuşmadı",
+                ));
+            }
+            a.success(
+                limit.to_latex(),
+                if path.is_some() {
+                    Evidence::Sampled
+                } else {
+                    Evidence::Unchecked
+                },
+            );
             a.partial(
                 Reason::Unverified,
                 "Tüm yaklaşım yolları için bağımsız ispat yok",
@@ -239,6 +269,7 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
             .map_err(missing)?;
             a.step(format!("Merkez {at}, kesme derecesi {order}"));
             a.success(tex(&poly), Evidence::Symbolic);
+            checks::series(e, &poly, order, at, a);
             a.expression = Some(poly);
             return Ok(());
         }
@@ -251,6 +282,7 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
             "Dönüşüm hedefi girdide kullanılmış",
         ));
     }
+    let mut strip = None;
     let image = match q.task {
         Laplace => tr::laplace(e, v, w),
         InverseLaplace => tr::inverse_laplace(e, v, w),
@@ -260,6 +292,7 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
         InverseZTransform => tr::inverse_z_transform(e, v, w),
         Mellin => {
             let m = rm::transforms_mellin::mellin(e, v, w).map_err(missing)?;
+            strip = Some(m.strip);
             a.condition(format!("{} < Re({w}) < {}", m.strip.0, m.strip.1));
             Ok(m.transform)
         }
@@ -270,7 +303,7 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     let check = match q.task {
         Laplace => rm::verify::laplace(e, &image, v, w).map_err(checked)?,
         InverseLaplace => rm::verify::laplace(&image, e, w, v).map_err(checked)?,
-        _ => Certainty::Unchecked,
+        _ => checks::transform(q, e, &image, strip, a)?,
     };
     let verified = matches!(check, Certainty::Checked | Certainty::Proven);
     a.step(format!("Dönüşüm {v} → {w}"));

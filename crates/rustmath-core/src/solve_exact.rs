@@ -1067,6 +1067,21 @@ pub fn solve_system(equations: &[Expr]) -> Result<String, String> {
 /// equations are kept. Real solutions come first. `None` when there are infinitely many
 /// solutions or the search would be too large.
 fn solve_polynomial_system(polys: &[crate::poly::MultiPoly], vars: &[String]) -> Option<String> {
+    let found = polynomial_candidates(polys, vars)?;
+    if found.is_empty() {
+        return Some("\\emptyset\\;\\text{(tutarsız sistem)}".into());
+    }
+    let rows: Vec<String> = found.iter().map(|s| {
+        let vals: Vec<&str> = s.iter().map(|r| r.0.as_str()).collect();
+        format!("\\left({}\\right) = \\left({}\\right)", vars.join(", "), vals.join(", "))
+    }).collect();
+    Some(rows.join(",\\quad "))
+}
+
+/// Candidate tuples in variable order, prior to display formatting.
+/// The caller must check each tuple against the original equations.
+pub fn polynomial_candidates(polys: &[crate::poly::MultiPoly], vars: &[String])
+    -> Option<Vec<Vec<(String, crate::complex::Complex)>>> {
     use crate::complex::Complex;
     type Root = (String, Complex);
     let mut choices: Vec<Vec<Root>> = Vec::new();
@@ -1075,7 +1090,7 @@ fn solve_polynomial_system(polys: &[crate::poly::MultiPoly], vars: &[String]) ->
         order.push(v.clone());
         let basis = crate::groebner::groebner_basis(polys, &order)?;
         if basis.iter().any(|g| g.terms.len() == 1 && g.terms.keys().all(|m| m.values().all(|&e| e == 0))) {
-            return Some("\\emptyset\\;\\text{(tutarsız sistem)}".into());
+            return Some(vec![]);
         }
         let eliminated = basis.iter().find(|g| g.terms.keys().all(|m| m.iter().all(|(w, &e)| w == v || e == 0)))?;
         let mut coeffs = Vec::new();
@@ -1133,14 +1148,7 @@ fn solve_polynomial_system(polys: &[crate::poly::MultiPoly], vars: &[String]) ->
             a.iter().zip(b).map(|(p, q)| p.1.re.total_cmp(&q.1.re).then(q.1.im.total_cmp(&p.1.im))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let rows: Vec<String> = found
-        .iter()
-        .map(|s| {
-            let vals: Vec<&str> = s.iter().map(|r| r.0.as_str()).collect();
-            format!("\\left({}\\right) = \\left({}\\right)", vars.join(", "), vals.join(", "))
-        })
-        .collect();
-    Some(rows.join(",\\quad "))
+    Some(found.into_iter().map(|row| row.into_iter().cloned().collect()).collect())
 }
 
 fn solve_linear(polys: &[crate::poly::MultiPoly], vars: &[String]) -> Result<String, String> {
@@ -1328,7 +1336,8 @@ pub fn solve_inequality_chart(
     inequality_chart(lhs, op, rhs, var, None)
 }
 
-pub(crate) fn inequality_chart(
+/// Return the sign chart, optionally retaining its finite list of intervals for validation.
+pub fn inequality_chart(
     lhs: &Expr,
     op: CmpOp,
     rhs: &Expr,

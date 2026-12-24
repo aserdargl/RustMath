@@ -33,6 +33,27 @@ jobs:
           python-version: '3.12'
       - name: Run RustMath library and CLI tests
         run: cargo test --locked --workspace --exclude rustmath-qt
+      - name: Record solver accuracy and timings
+        if: always()
+        shell: bash
+        run: |
+          status=0
+          cargo run --locked -p rustmath-universal --bin lab > solver-report.json || status=$?
+          python - <<'PY'
+          import json, os
+          with open("solver-report.json", encoding="utf-8") as file:
+              r = json.load(file)
+          c, t = r["counts"], r["time_ns"]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"Matched {c['matched']}/{c['total']}, wrong {c['wrong']}, partial {c['partial']}, unresolved {c['unresolved']}", file=summary)
+              print(f"Median {t['median']} ns, p95 {t['p95']} ns", file=summary)
+          PY
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: solver-report-${{ matrix.os }}
+          path: solver-report.json
       - name: Check CarbonPlot scene creation and sampling
         run: cargo test --locked -p rustmath-plot --features carbonplot
       - name: Run Clippy

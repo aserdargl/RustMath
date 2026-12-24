@@ -4,10 +4,32 @@ use rm::{Rational as R, poly::UniPoly as Poly};
 fn int(x: i128) -> R {
     R::from_int(x)
 }
+/// Permit higher pure powers here without raising the general expansion limit.
+pub(super) fn univariate(e: &Expr, v: &str) -> Option<Poly> {
+    if let Some(p) = Poly::from_expr(e, v) {
+        return Some(p);
+    }
+    match e {
+        Expr::Add(l, r) => univariate(l, v)?.add(&univariate(r, v)?),
+        Expr::Sub(l, r) => univariate(l, v)?.sub(&univariate(r, v)?),
+        Expr::Pow(x, n) if matches!(x.as_ref(),Expr::Var(name) if name==v) => {
+            let Expr::Num(d) = n.as_ref() else {
+                return None;
+            };
+            if d.fract() != 0. || !(25.0..=32.0).contains(d) {
+                return None;
+            }
+            let mut c = vec![int(0); *d as usize];
+            c.push(int(1));
+            Some(Poly::from_coeffs(c))
+        }
+        _ => None,
+    }
+}
 fn residual(e: &Expr, v: &str) -> Option<Poly> {
     match e {
-        Expr::Equation(l, r) => Poly::from_expr(l, v)?.sub(&Poly::from_expr(r, v)?),
-        _ => Poly::from_expr(e, v),
+        Expr::Equation(l, r) => univariate(l, v)?.sub(&univariate(r, v)?),
+        _ => univariate(e, v),
     }
 }
 fn variations(seq: &[Poly], at: Option<R>, negative: bool) -> Option<usize> {
@@ -28,7 +50,10 @@ fn variations(seq: &[Poly], at: Option<R>, negative: bool) -> Option<usize> {
     }
     Some(count)
 }
-fn isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
+pub(super) fn isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
+    small_isolate(p, bounds).or_else(|| big_isolate(p, bounds))
+}
+fn small_isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
     if p.degree() == 0 || p.degree() > 12 {
         return None;
     }
@@ -45,21 +70,122 @@ fn isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
         }
         seq.push(rem.scale(int(-1))?);
     }
+    bisect(
+        bounds,
+        |at, neg| variations(&seq, at, neg),
+        |x| Some(square.eval_rational(x)?.is_zero()),
+    )
+}
+
+use rm::BigRational as B;
+type Coeffs = Vec<B>;
+fn big(n: i128) -> B {
+    B::from_rational(int(n))
+}
+fn diff(p: &[B]) -> Coeffs {
+    p.iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, x)| x.clone() * big(i as i128))
+        .collect()
+}
+fn divide(p: &[B], d: &[B]) -> Option<(Coeffs, Coeffs)> {
+    let lead = d.last()?;
+    let mut r = p.to_vec();
+    let mut q = vec![big(0); p.len().saturating_sub(d.len()) + 1];
+    while r.len() >= d.len() {
+        let i = r.len() - d.len();
+        let k = (r.last()?.clone() / lead.clone())?;
+        q[i] = k.clone();
+        for (j, c) in d.iter().enumerate() {
+            if !c.is_zero() {
+                r[i + j] = r[i + j].clone() - c.clone() * k.clone();
+            }
+        }
+        while r.last().is_some_and(B::is_zero) {
+            r.pop();
+        }
+    }
+    Some((q, r))
+}
+fn chain(p: Coeffs) -> Option<Vec<Coeffs>> {
+    let mut seq = vec![p.clone(), diff(&p)];
+    while seq.last()?.len() > 1 {
+        let (_, r) = divide(&seq[seq.len() - 2], seq.last()?)?;
+        if r.is_empty() {
+            break;
+        }
+        // Normalize by a positive constant, never change the Sturm signs.
+        let scale = r.last()?.abs();
+        let next = r
+            .into_iter()
+            .map(|v| -v / scale.clone())
+            .collect::<Option<Coeffs>>()?;
+        if next
+            .iter()
+            .any(|x| x.num.to_string().len() > 512 || x.den.to_string().len() > 512)
+        {
+            return None;
+        }
+        seq.push(next);
+    }
+    Some(seq)
+}
+fn big_sign(p: &[B], at: R) -> i64 {
+    let x = B::from_rational(at);
+    p.iter()
+        .rev()
+        .fold(big(0), |v, c| v * x.clone() + c.clone())
+        .signum()
+}
+fn big_isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
+    if !(1..=32).contains(&p.degree()) {
+        return None;
+    }
+    let mut seq = chain(p.coeffs.iter().copied().map(B::from_rational).collect())?;
+    if seq.last()?.len() > 1 {
+        let (q, r) = divide(&seq[0], seq.last()?)?;
+        if !r.is_empty() {
+            return None;
+        }
+        seq = chain(q)?;
+    }
+    let count = |at: Option<R>, neg: bool| {
+        let mut prev = 0;
+        let mut changes = 0;
+        for p in &seq {
+            let sign = match at {
+                Some(x) => big_sign(p, x),
+                None if neg && p.len() % 2 == 0 => -p.last()?.signum(),
+                None => p.last()?.signum(),
+            };
+            if sign != 0 {
+                if prev != 0 && prev != sign {
+                    changes += 1;
+                }
+                prev = sign;
+            }
+        }
+        Some(changes)
+    };
+    bisect(bounds, count, |x| Some(big_sign(&seq[0], x) == 0))
+}
+fn bisect(
+    bounds: Option<[f64; 2]>,
+    count: impl Fn(Option<R>, bool) -> Option<usize>,
+    is_root: impl Fn(R) -> Option<bool>,
+) -> Option<Vec<(R, R)>> {
     let (lo, hi) = if let Some([l, h]) = bounds {
         (R::from_f64_exact(l)?, R::from_f64_exact(h)?)
     } else {
-        let total = variations(&seq, None, true)?.checked_sub(variations(&seq, None, false)?)?;
+        let total = count(None, true)?.checked_sub(count(None, false)?)?;
         if total == 0 {
             return Some(vec![]);
         }
         let mut k = 1;
         while k <= 1 << 30 {
-            if !square.eval_rational(int(-k))?.is_zero()
-                && variations(&seq, Some(int(-k)), false)?.checked_sub(variations(
-                    &seq,
-                    Some(int(k)),
-                    false,
-                )?)? == total
+            if !is_root(int(-k))?
+                && count(Some(int(-k)), false)?.checked_sub(count(Some(int(k)), false)?)? == total
             {
                 break;
             }
@@ -70,9 +196,9 @@ fn isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
         }
         (int(-k), int(k))
     };
-    let variation = |x| variations(&seq, Some(x), false);
+    let variation = |x| count(Some(x), false);
     let mut out = vec![];
-    if square.eval_rational(lo)?.is_zero() {
+    if is_root(lo)? {
         out.push((lo, lo));
     }
     // V(l)-V(h) counts the distinct roots in (l,h].
@@ -82,11 +208,16 @@ fn isolate(p: &Poly, bounds: Option<[f64; 2]>) -> Option<Vec<(R, R)>> {
         if n == 0 {
             continue;
         }
-        if n == 1 && square.eval_rational(h)?.is_zero() {
+        if n == 1 && is_root(h)? {
             out.push((h, h));
             continue;
         }
-        if n == 1 && !square.eval_rational(l)?.is_zero() && h.to_f64() - l.to_f64() <= 1. / 1024. {
+        // Closed intervals must not share a subdivision point.
+        if n == 1
+            && !is_root(l)?
+            && out.last().is_none_or(|(_, prev)| *prev != l)
+            && h.to_f64() - l.to_f64() <= 1. / 1024.
+        {
             out.push((l, h));
             continue;
         }

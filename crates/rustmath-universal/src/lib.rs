@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod advanced;
 mod analysis;
+mod checks;
 mod editor;
 mod exact;
 mod plan;
@@ -158,6 +159,8 @@ pub struct Answer {
     pub reason: Option<Reason>,
     pub message: Option<String>,
     pub estimated_error: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enclosure: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -190,6 +193,7 @@ impl Answer {
             reason: None,
             message: None,
             estimated_error: None,
+            enclosure: None,
             components: vec![],
             variables: vec![],
             expression: None,
@@ -317,6 +321,8 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.assignments.clear();
         out.components.clear();
         out.value = None;
+        out.enclosure = None;
+        out.estimated_error = None;
         out.expression = None;
         out.evidence = Evidence::Unchecked;
     }

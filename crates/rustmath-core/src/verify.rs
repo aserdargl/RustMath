@@ -158,7 +158,11 @@ pub fn limit(f: &Expr, var: &str, point: LimitPoint, result: &LimitResult) -> Re
     // 1e9 - x² can grow monotonically as x approaches zero.
     let converging = close <= 0.5 * near && near <= 0.5 * far;
     let roundoff = expected.is_finite() && close <= 32.0 * f64::EPSILON * scale && near <= 32.0 * f64::EPSILON * scale;
-    Ok(if roundoff || (converging && close <= 1e-5 * scale) {
+    // A steep but smooth function may need a smaller step. Keep the
+    // same tolerance and demand continued improvement on both sides.
+    let refined = expected.is_finite() && converging && close > 1e-5 * scale
+        && distance(1e-8).is_some_and(|d| d <= close * 0.5 && d <= 1e-5 * scale);
+    Ok(if roundoff || refined || (converging && close <= 1e-5 * scale) {
         Certainty::Checked
     } else {
         Certainty::Unchecked

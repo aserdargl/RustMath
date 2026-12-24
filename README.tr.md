@@ -12,6 +12,8 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 
 [Üçüncü çözücü paketi](crates/rustmath-universal/README.md#üçüncü-geliştirme-paketi) matris programlarını, çok değişkenli türev ve limitleri, serileri ve dönüşümleri ekler. `jacobian(x+y;x*y,x,y)` örneğini deneyin. Uygun polinomlarda çözücü farklı gerçel kökleri bağımsız olarak sayar ve rasyonel uçlu aralıkları `root_intervals` alanında verir.
 
+[Dördüncü çözücü paketi](crates/rustmath-universal/README.md#dördüncü-geliştirme-paketi) aday sonuçları bağımsız sınar, uygun polinomlarda 32. dereceye kadar kökleri ayırır ve bazı integral ve ekstremum değerlerinin sınırlarını `enclosure` alanında verir.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.

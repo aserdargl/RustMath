@@ -12,6 +12,8 @@ The [second solver package](crates/rustmath-universal/README.md#ikinci-geliştir
 
 The [third solver package](crates/rustmath-universal/README.md#üçüncü-geliştirme-paketi) adds matrix programs, multivariable derivatives and limits, series and transforms. Try `jacobian(x+y;x*y,x,y)`. For supported polynomials the solver independently counts real roots and returns rational isolating intervals in `root_intervals`.
 
+The [fourth solver package](crates/rustmath-universal/README.md#dördüncü-geliştirme-paketi) checks candidate results independently, isolates roots of supported polynomials up to degree 32 and reports value bounds in `enclosure` for selected integrals and extrema.
+
 ## Your first calculation
 
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.

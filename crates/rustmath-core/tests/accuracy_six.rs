@@ -42,6 +42,8 @@ fn approaching_a_nonzero_error_does_not_check_a_limit() {
     use LimitResult::{Finite, PosInfinity};
     let check =
         |s: &str, candidate| verify::limit(&e(s), "x", LimitPoint::Finite(0.), &candidate).unwrap();
+    assert_eq!(check("(exp(25*x)-1)/x", Finite(25.)), Certainty::Checked);
+    assert_eq!(check("(exp(25*x)-1)/x", Finite(24.)), Certainty::Unchecked);
     assert_eq!(check("x^2", Finite(-1.)), Certainty::Unchecked);
     assert_eq!(check("x^2+1", Finite(0.)), Certainty::Unchecked);
     assert_eq!(check("x^2", Finite(0.)), Certainty::Checked);

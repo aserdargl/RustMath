@@ -444,11 +444,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 return Ok(());
             }
             a.step("İşaret tablosu");
-            let result =
-                rm::solve_exact::solve_inequality_chart(l, *op, r, &a.variable).map_err(missing)?;
-            a.success(result, Evidence::Unchecked);
-            a.partial(Reason::Unverified, "Aralık uçları bağımsız doğrulanmadı");
-            Ok(())
+            checks::inequality(l, *op, r, a)
         }
         Task::System if es.iter().any(|e| matches!(e, Expr::Compare(..))) => {
             if es.len() > 32 {
@@ -529,6 +525,9 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 a.success(text, Evidence::Exact);
                 return Ok(());
             }
+            if checks::nonlinear(&es, a)? {
+                return Ok(());
+            }
             let s = rm::solve_exact::solve_system(&es).map_err(missing)?;
             a.success(s, Evidence::Unchecked);
             a.partial(Reason::Unverified, "Sistem sonucu ayrıca doğrulanmalı");
@@ -583,25 +582,54 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             let verified = symbolic == Some(true)
                 || rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
             a.step("Ana dalın türevlerini denklemde ve başlangıç koşullarında denetleme");
-            a.success(
-                sol.to_latex(),
-                if symbolic == Some(true) {
-                    Evidence::Exact
-                } else if verified {
-                    Evidence::Sampled
+            let mut evidence = if symbolic == Some(true) {
+                Evidence::Exact
+            } else if verified {
+                Evidence::Sampled
+            } else {
+                Evidence::Unchecked
+            };
+            for (i, other) in sol.alternatives.iter().enumerate() {
+                let branch = rm::ode::OdeSolution {
+                    solution: other.solution.clone(),
+                    method: sol.method.clone(),
+                    constants: vec![],
+                    is_implicit: false,
+                    alternatives: vec![],
+                };
+                let mut kind = "doğrulanmadı";
+                if other.condition.is_none() {
+                    match rm::ode::check_polynomial_solution(&expr, &func, var, &branch, &ics) {
+                        Some(false) => {
+                            return Err(fail(
+                                Reason::FailedCheck,
+                                format!("Ek dal {} sağlanmadı", i + 1),
+                            ));
+                        }
+                        Some(true) => kind = "kesin",
+                        None if rm::ode::check_solution_samples(
+                            &expr, &func, var, &branch, &ics,
+                        ) =>
+                        {
+                            kind = "örneklerle denetlendi";
+                            if evidence == Evidence::Exact {
+                                evidence = Evidence::Sampled;
+                            }
+                        }
+                        _ => evidence = Evidence::Unchecked,
+                    }
                 } else {
-                    Evidence::Unchecked
-                },
-            );
-            if !verified {
-                a.partial(
-                    Reason::Unverified,
-                    "Ana çözüm dalı örneklerle doğrulanamadı",
-                );
+                    evidence = Evidence::Unchecked;
+                }
+                a.step(format!("Ek dal {}: {kind}", i + 1));
+            }
+            a.success(sol.to_latex(), evidence);
+            if evidence == Evidence::Unchecked {
+                a.partial(Reason::Unverified, "Tüm çözüm dalları doğrulanamadı");
             } else if ics.is_empty() || !sol.constants.is_empty() || !sol.alternatives.is_empty() {
                 a.partial(
                     Reason::IncompleteSearch,
-                    "Ana dal kontrol edildi, çözüm ailesinin eksiksizliği kanıtlanmadı",
+                    "Dallar kontrol edildi, çözüm ailesinin eksiksizliği kanıtlanmadı",
                 );
             }
             Ok(())

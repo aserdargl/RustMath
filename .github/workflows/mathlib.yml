@@ -5,6 +5,7 @@ on:
     paths:
       - "crates/rustmath-core/**"
       - "crates/rustmath-lean/**"
+      - "crates/rustmath-universal/**"
       - ".github/workflows/mathlib.yml"
 permissions:
   contents: read
@@ -33,4 +34,18 @@ jobs:
       - name: Check generated proofs and negative cases
         env:
           RUSTMATH_LEAN_MODE: stdin
-        run: cargo test --locked -p rustmath-lean --test symbolic --test ode --test verify -- --include-ignored --test-threads=1
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p rustmath-lean --test symbolic --test ode --test verify --no-fail-fast -- --ignored --test-threads=1 2>&1 | tee lean-live.log
+          test "$(grep -c '^test .* [.]\{3\} ok$' lean-live.log)" -ge 12
+      - name: Publish live proof results
+        if: always()
+        run: |
+          echo '### Lean and Mathlib' >> "$GITHUB_STEP_SUMMARY"
+          grep '^test result:' lean-live.log >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-live
+          path: lean-live.log

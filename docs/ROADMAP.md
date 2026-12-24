@@ -157,7 +157,7 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 ## Güncel plan
 
-24 Aralık 2026 · İncelenen yerel `main` sürümü `35545d5`. Aşağıdaki sıra bir geliştirme önerisidir. Bir özelliğin çekirdekte bulunması, evrensel çözücüden erişilebildiği veya sonucunun bağımsız doğrulandığı anlamına gelmez.
+24 Aralık 2026 · Dördüncü paket uygulandı. Sıradaki iş, paket 5 kapsamında çarpanlara ayırma, açılım ve kısmi kesirleri ortak çözücüye bağlamak.
 
 ### Tamamlanan kapsam
 
@@ -166,34 +166,31 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 | 1 | `6a66f72` | Ortak istek, yöntem seçimi, durum ve kanıt düzeyi, varsayımlar, 1.000 referans vakası, CLI, Qt, Python ve WASM bağlantıları |
 | 2 | `98ef7cf` | Parametreli doğrusal ve ikinci derece denklemler, aralıklı kök arama, eşitsizlik ve sistemler, yönlü limitler, uygunsuz integraller, ODE başlangıç koşulları ve sınırlı optimizasyon |
 | 3 | `35545d5` | Matris programları, gradyan, Jacobian, Hessian, çok değişkenli limitler, seriler ve dönüşümler. Uygun girdilerde Sturm aralıkları ve kesin cebirsel kontroller |
+| 4 | Bu sürüm | Bağımsız aday kontrolleri, büyük rasyonellerle kök izolasyonu, integral ve ekstremum aralıkları, CI raporları |
 
-[Kullanım ve doğrulama sınırları](../crates/rustmath-universal/README.md) · [İkinci paket testleri](../crates/rustmath-universal/tests/package_two.rs) · [Üçüncü paket testleri](../crates/rustmath-universal/tests/package_three.rs)
+[Kullanım ve doğrulama sınırları](../crates/rustmath-universal/README.md) · [İkinci paket testleri](../crates/rustmath-universal/tests/package_two.rs) · [Üçüncü paket testleri](../crates/rustmath-universal/tests/package_three.rs) · [Dördüncü paket testleri](../crates/rustmath-universal/tests/package_four.rs)
 
-Son tam RustMath koşusunda 603 test geçti. Harici Lean/Mathlib gerektiren 12 test atlandı. 1.000 referansın tamamı beklenen durumla eşleşti. Dağılım 900 çözüm, 40 çözümsüzlük, 40 kısmi sonuç ve 20 geçersiz girdidir. Bu oran genel çözme başarısını ölçmez. Yeni alanların testlerini bu kümeden ayrı raporlayın.
+### Tamamlanan entegrasyonlar
 
-### Önce bekleyen değişiklikleri ayır
-
-- [ ] `codex/accuracy-six` dalındaki `cc2960c` değişikliklerini güncel çekirdekle karşılaştır. FEM yakınsaması, limit ve Laplace kontrolleri, korelasyon ve F dağılımı kuyrukları için regresyon testlerini çalıştır. Çakışan düzeltmeleri iki kez uygulama.
-- [ ] `claude/unit-boxes` çalışma ağacındaki birim altyapısını incele. `rustmath-units` henüz `main` içinde yok. Sıcaklık değeri ve farkı ayrımını (`4fa807f`) bu altyapıyla birlikte doğrula. Geçici test anlık görüntüsünü (`179f1e7`) doğrudan birleştirme.
-- [ ] `claude/pde-integrals` çalışma ağacındaki yerel değişikliklerle ana dalda bulunan integral ve PDE düzeltmelerini karşılaştır. Yalnız eksik ve test edilmiş değişiklikleri taşı.
-- [ ] MathSheet deposunda çözücü bağlantısını diğer yerel değişikliklerden ayır. Kaydetme, yeniden açma, denklem ağacı ve kısmi sonuç uyarısını doğrula. RustMath ve MathSheet için birbiriyle uyumlu sürümleri kaydet.
+- [x] `28b412e` ile `cc2960c` düzeltmeleri alındı. FEM yakınsaması, limit, Laplace, korelasyon ve F dağılımı test edildi.
+- [x] `1478b93` ile birim kutuları, `rustmath-units` ve sıcaklık değeri ile farkını ayıran `4fa807f` düzeltmesi birlikte alındı. Geçici test kaydı `179f1e7` dışarıda bırakıldı.
+- [x] PDE ve integral değişiklikleri `5546dc5` ile karşılaştırıldı. Zaten ana dalda olan dosyalar korundu. Zor integraller ve zorlanmış PDE testleri geçti.
+- [x] MathSheet `fb6699a` ile belge çözücüsü, kısmi sonuç uyarısı ve denklem ağacının kaydedilip açılması sınandı. Yerel çalışma ağacında 34 yerel uygulama testi ve 25 Python testi geçti.
 
 ### Paket 4 — Sonuçların bağımsız doğrulanması
 
-Öncelik, [işlem yönlendiricisinde](../crates/rustmath-universal/src/plan.rs) ve [ileri işlemlerde](../crates/rustmath-universal/src/advanced.rs) hâlâ `Partial` veya `Unchecked` dönen sonuçlardır. İlk iş aşağıdaki ilk satırdır.
-
-| Sıra | Geliştirme | Kabul ölçütü |
+| Sıra | Uygulanan kontrol | Kapsam sınırı |
 |---|---|---|
-| 4.1 | Matris sonuçları | Ters için birim matris, ayrışımlar için yeniden çarpım, özçiftler için kalan denetimi. Tekil ve kötü koşullu örnekler ile bozulmuş sonuçlar sınanır. |
-| 4.2 | Fourier, Z, Mellin ve Hankel dönüşümleri | Yakınsama koşulları kaydedilir. Desteklenen çiftler bağımsız örneklerle sınanır. Aynı kuralın tersini uygulamak tek başına yeterli sayılmaz. |
-| 4.3 | Eşitsizlikler ve doğrusal olmayan sistemler | İrrasyonel uç, kutup, açık veya kapalı sınır ve sahte kök örnekleri denetlenir. Her aday özgün ilişkilerde sınanır. |
-| 4.4 | Kök izolasyonu | Mevcut 12. derece ve sabit genişlikli rasyonel aritmetik sınırlarının ötesinde büyük rasyonel desteği eklenir. Yakın ve katlı köklerde aralık sayısı, ayrıklık ve uçlar doğrulanır. |
-| 4.5 | Limitler ve seri hatası | Farklı yollarda farklı limitler veren örnekler reddedilir. Desteklenen Taylor ve Laurent açılımlarında geçerlilik bölgesi ve kalan sınırı belirtilir. |
-| 4.6 | Belirli ve uygunsuz integraller | İç tekillik, dar tepe, salınım ve sonsuz kuyruk örneklerinde yakınsama ve hata sınırı ayrı ayrı denetlenir. |
-| 4.7 | ODE ve küresel optimizasyon | ODE alternatif dalları ve başlangıç koşulları ayrı kontrol edilir. Optimizasyonda irrasyonel durağan noktalar ve uçlar karşılaştırılır. Kanıtlanmamış küresellik kısmi kalır. |
-| 4.8 | Bağımsız testler ve CI | Her alan için doğru, yanlış ve belirsiz vakalar eklenir. Yanlış kesin sonuç, kısmi sonuç ve süre ayrı raporlanır. [Lean iş akışında](../.github/workflows/mathlib.yml) 12 canlı testin sonucu ayrıca kaydedilir. |
+| 4.1 | Tersin iki yönde çarpımı, determinant, LU, QR, Cholesky, SVD ve özçift kalanları | Doğrudan matris işlemleri sayısal olarak sınanır. Kötü koşullu terslerde sonuç kısmi kalır. |
+| 4.2 | Fourier, Z, Mellin ve Hankel için tanımdan integral veya toplam | Sonlu kesimlerle örnekleme genel yakınsamayı kanıtlamaz. |
+| 4.3 | Eşitsizlik uçları ve komşulukları, doğrusal olmayan sistemlerin özgün denklemlerinde aday kontrolü | Bütün çözümlerin bulunduğu gösterilemezse sonuç kısmi kalır. |
+| 4.4 | Büyük rasyonel Sturm dizisi, katlı ve yakın kökler, kapalı uçlar | Desteklenen polinomlarda üst sınır 32. derecedir. Girdi, uç aritmetiği ve işlem bütçesi sınırlıdır. |
+| 4.5 | İki değişkenli limitte farklı yollar, Taylor ve Laurent kalanları | Yolların uyuşması tek başına limitin varlığını göstermez. |
+| 4.6 | Sonlu integral için aralık toplamı, doğrusal üstel fonksiyon için analitik kontrol | Genel tekillikler ve sonsuz kuyruklar için garanti yoktur. |
+| 4.7 | Açık ODE dalları ve başlangıç koşulları, polinomlarda durağan nokta aralıkları ve uç değerleri | Koşullu dallar ve kesinleşmeyen küresel sonuçlar kısmi kalır. |
+| 4.8 | [CI raporu](../.github/workflows/ci.yml) ve [canlı Lean günlüğü](../.github/workflows/mathlib.yml) | Referans kümesi yeni alanların bağımsız testlerinden ayrı değerlendirilir. |
 
-Her satır için yöntem ve kapsam sınırı sonuçta görünmelidir. Adayı doğrulamak, başka çözüm olmadığını göstermeye yetmez. Kanıt düzeyi artmadıkça yalnızca durum etiketini değiştirmeyin.
+1.000 referansın tamamı beklenen durumla eşleşti. Dağılım 900 çözüm, 40 çözümsüzlük, 40 kısmi sonuç ve 20 geçersiz girdidir. Bu oran genel çözme başarısını ölçmez. RustMath tam koşusunda 631 test geçti. Bu koşuda atlanan 12 canlı test ayrıca yerel Lean/Mathlib ile geçti. Son kök aralığı ve integral değişikliklerinden sonra çözücü ve CLI testleri tekrar geçti.
 
 ### Sonraki paketler
 
