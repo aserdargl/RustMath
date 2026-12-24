@@ -1,8 +1,8 @@
-# RustMath — Mükemmelliğe Yol Haritası
+# RustMath geliştirme planı
 
-WP1–WP19 çekirdekleri tamamlandı. Her paketin altında
-**Yapıldı** / **Kalan** satırları var. Bu belge kalan eksikleri iş paketlerine (WP) böler; her paket aynı
-kabul kapısından geçer.
+[İlk üç paketin durumu ve sıradaki işler](#güncel-plan) belgenin sonundadır.
+Aşağıdaki WP numaraları ve tarihli turlar çekirdeğin geliştirme geçmişini gösterir.
+Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 ## Kabul kapısı (her WP için)
 
@@ -155,5 +155,53 @@ kabul kapısından geçer.
 - Performans ölçümleri (büyük polinom, 100 basamak, 50×50 matris) ve CI'da regresyon eşiği.
 - **Yapıldı:** `tests/fuzz_properties.rs`, `tests/performance.rs`; özyinelemeli çözücüler geniş yığınlı iş parçacığında çalışır.
 
-## Sıra
-Sıradaki: her paketin **Kalan** satırları.
+## Güncel plan
+
+24 Aralık 2026 · İncelenen yerel `main` sürümü `35545d5`. Aşağıdaki sıra bir geliştirme önerisidir. Bir özelliğin çekirdekte bulunması, evrensel çözücüden erişilebildiği veya sonucunun bağımsız doğrulandığı anlamına gelmez.
+
+### Tamamlanan kapsam
+
+| Paket | Yerel commit | Teslim edilenler |
+|---|---|---|
+| 1 | `6a66f72` | Ortak istek, yöntem seçimi, durum ve kanıt düzeyi, varsayımlar, 1.000 referans vakası, CLI, Qt, Python ve WASM bağlantıları |
+| 2 | `98ef7cf` | Parametreli doğrusal ve ikinci derece denklemler, aralıklı kök arama, eşitsizlik ve sistemler, yönlü limitler, uygunsuz integraller, ODE başlangıç koşulları ve sınırlı optimizasyon |
+| 3 | `35545d5` | Matris programları, gradyan, Jacobian, Hessian, çok değişkenli limitler, seriler ve dönüşümler. Uygun girdilerde Sturm aralıkları ve kesin cebirsel kontroller |
+
+[Kullanım ve doğrulama sınırları](../crates/rustmath-universal/README.md) · [İkinci paket testleri](../crates/rustmath-universal/tests/package_two.rs) · [Üçüncü paket testleri](../crates/rustmath-universal/tests/package_three.rs)
+
+Son tam RustMath koşusunda 603 test geçti. Harici Lean/Mathlib gerektiren 12 test atlandı. 1.000 referansın tamamı beklenen durumla eşleşti. Dağılım 900 çözüm, 40 çözümsüzlük, 40 kısmi sonuç ve 20 geçersiz girdidir. Bu oran genel çözme başarısını ölçmez. Yeni alanların testlerini bu kümeden ayrı raporlayın.
+
+### Önce bekleyen değişiklikleri ayır
+
+- [ ] `codex/accuracy-six` dalındaki `cc2960c` değişikliklerini güncel çekirdekle karşılaştır. FEM yakınsaması, limit ve Laplace kontrolleri, korelasyon ve F dağılımı kuyrukları için regresyon testlerini çalıştır. Çakışan düzeltmeleri iki kez uygulama.
+- [ ] `claude/unit-boxes` çalışma ağacındaki birim altyapısını incele. `rustmath-units` henüz `main` içinde yok. Sıcaklık değeri ve farkı ayrımını (`4fa807f`) bu altyapıyla birlikte doğrula. Geçici test anlık görüntüsünü (`179f1e7`) doğrudan birleştirme.
+- [ ] `claude/pde-integrals` çalışma ağacındaki yerel değişikliklerle ana dalda bulunan integral ve PDE düzeltmelerini karşılaştır. Yalnız eksik ve test edilmiş değişiklikleri taşı.
+- [ ] MathSheet deposunda çözücü bağlantısını diğer yerel değişikliklerden ayır. Kaydetme, yeniden açma, denklem ağacı ve kısmi sonuç uyarısını doğrula. RustMath ve MathSheet için birbiriyle uyumlu sürümleri kaydet.
+
+### Paket 4 — Sonuçların bağımsız doğrulanması
+
+Öncelik, [işlem yönlendiricisinde](../crates/rustmath-universal/src/plan.rs) ve [ileri işlemlerde](../crates/rustmath-universal/src/advanced.rs) hâlâ `Partial` veya `Unchecked` dönen sonuçlardır. İlk iş aşağıdaki ilk satırdır.
+
+| Sıra | Geliştirme | Kabul ölçütü |
+|---|---|---|
+| 4.1 | Matris sonuçları | Ters için birim matris, ayrışımlar için yeniden çarpım, özçiftler için kalan denetimi. Tekil ve kötü koşullu örnekler ile bozulmuş sonuçlar sınanır. |
+| 4.2 | Fourier, Z, Mellin ve Hankel dönüşümleri | Yakınsama koşulları kaydedilir. Desteklenen çiftler bağımsız örneklerle sınanır. Aynı kuralın tersini uygulamak tek başına yeterli sayılmaz. |
+| 4.3 | Eşitsizlikler ve doğrusal olmayan sistemler | İrrasyonel uç, kutup, açık veya kapalı sınır ve sahte kök örnekleri denetlenir. Her aday özgün ilişkilerde sınanır. |
+| 4.4 | Kök izolasyonu | Mevcut 12. derece ve sabit genişlikli rasyonel aritmetik sınırlarının ötesinde büyük rasyonel desteği eklenir. Yakın ve katlı köklerde aralık sayısı, ayrıklık ve uçlar doğrulanır. |
+| 4.5 | Limitler ve seri hatası | Farklı yollarda farklı limitler veren örnekler reddedilir. Desteklenen Taylor ve Laurent açılımlarında geçerlilik bölgesi ve kalan sınırı belirtilir. |
+| 4.6 | Belirli ve uygunsuz integraller | İç tekillik, dar tepe, salınım ve sonsuz kuyruk örneklerinde yakınsama ve hata sınırı ayrı ayrı denetlenir. |
+| 4.7 | ODE ve küresel optimizasyon | ODE alternatif dalları ve başlangıç koşulları ayrı kontrol edilir. Optimizasyonda irrasyonel durağan noktalar ve uçlar karşılaştırılır. Kanıtlanmamış küresellik kısmi kalır. |
+| 4.8 | Bağımsız testler ve CI | Her alan için doğru, yanlış ve belirsiz vakalar eklenir. Yanlış kesin sonuç, kısmi sonuç ve süre ayrı raporlanır. [Lean iş akışında](../.github/workflows/mathlib.yml) 12 canlı testin sonucu ayrıca kaydedilir. |
+
+Her satır için yöntem ve kapsam sınırı sonuçta görünmelidir. Adayı doğrulamak, başka çözüm olmadığını göstermeye yetmez. Kanıt düzeyi artmadıkça yalnızca durum etiketini değiştirmeyin.
+
+### Sonraki paketler
+
+| Sıra | Kapsam | İlk teslim |
+|---|---|---|
+| 5 | Çekirdekteki işlemleri ortak çözücüye taşıma | Çarpanlara ayırma, açılım, kısmi kesirler, kümeler ve birimler için ortak istekler. Sonra vektör analizi, olasılık ve istatistik. CLI ile JSON sonuçları aynı örneklerde karşılaştırılır. |
+| 6 | Zor sembolik ve sayısal problemler | WP15–16 açıklarından başlayarak cebirsel ve salınımlı integraller, örtük ODE, diferansiyel sistemler ve homojen olmayan PDE sınır koşulları. Kapalı biçim ile sayısal yaklaşım ayırt edilir. |
+| 7 | Çok değişkenli optimizasyon ve hassasiyet | Mevcut kısıtlı çözücüleri ve ölçeklemeyi ortak isteğe bağla. Kısıt ihlali, yakınsama ve sertifikalı yuvarlama alanlarını ayrı raporla. |
+| 8 | Kullanım, bakım ve dağıtım | Qt ve MathSheet içinde koşullar ve kanıt düzeyi, tarayıcı WASM için süre ve iptal denetimi, büyük modüllerin testlerle bölünmesi ve sürümler arası uyumluluk. |
+
+Tarihli kayıtlar ve WP15–17 ayrıntıları açık araştırma başlıklarının kaynağıdır. Bu planı her paket sonunda gerçekleşen kapsam, kalan sınırlar ve test sonuçlarıyla güncelleyin.
