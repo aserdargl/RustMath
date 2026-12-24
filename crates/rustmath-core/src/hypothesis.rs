@@ -110,8 +110,11 @@ pub fn f_test(xs: &[f64], ys: &[f64]) -> Result<TestResult, String> {
         return Err(CONSTANT.into());
     }
     let f = s / r;
+    // The reciprocal swaps degrees of freedom. Evaluate both tails directly:
+    // subtracting a rounded upper probability from 1 loses small p-values.
     let upper = f_upper(f, n - 1.0, l - 1.0)?;
-    Ok(TestResult { name: "F testi (H₀: σ₁² = σ₂²)".into(), symbol: "F", statistic: f, df: vec![n - 1.0, l - 1.0], p_value: (2.0 * upper.min(1.0 - upper)).min(1.0), interval: None })
+    let lower = f_upper(r / s, l - 1.0, n - 1.0)?;
+    Ok(TestResult { name: "F testi (H₀: σ₁² = σ₂²)".into(), symbol: "F", statistic: f, df: vec![n - 1.0, l - 1.0], p_value: (2.0 * upper.min(lower)).min(1.0), interval: None })
 }
 
 pub fn anova(groups: &[Vec<f64>]) -> Result<TestResult, String> {

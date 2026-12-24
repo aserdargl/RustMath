@@ -102,10 +102,8 @@ pub fn propagate(f: &Expr, inputs: &HashMap<String, Measured>, correlations: &[(
     }
     let mut variance: f64 = parts.iter().map(|p| p.1 * p.1).sum();
     let plain = variance;
+    validate_correlations(inputs, correlations)?;
     for (a, b, r) in correlations {
-        if !(-1.0..=1.0).contains(r) {
-            return Err("Korelasyon −1 ile 1 arasında olmalı".into());
-        }
         let find = |k: &String| parts.iter().find(|p| p.0 == *k).map_or(0.0, |p| p.1);
         variance += 2.0 * r * find(a) * find(b);
     }
@@ -115,6 +113,47 @@ pub fn propagate(f: &Expr, inputs: &HashMap<String, Measured>, correlations: &[(
     let mut shares: Vec<(String, f64)> = parts.into_iter().map(|(k, u)| (k, if plain > 0.0 { u * u / plain } else { 0.0 })).collect();
     shares.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(Propagated { value, deviation: variance.max(0.0).sqrt(), shares, nonlinear })
+}
+
+// Unspecified pairs are independent. Check the matrix, not only the
+// variance in the particular direction selected by the current formula.
+fn validate_correlations(inputs: &HashMap<String, Measured>, pairs: &[(String, String, f64)]) -> Result<(), String> {
+    use std::collections::BTreeMap;
+    let mut rows: BTreeMap<&str, BTreeMap<&str, f64>> = BTreeMap::new();
+    for (a, b, r) in pairs {
+        if !inputs.contains_key(a) || !inputs.contains_key(b) {
+            return Err(format!("Korelasyon için bilinmeyen girdi: {a}, {b}"));
+        }
+        if a == b || !(-1.0..=1.0).contains(r) {
+            return Err("Korelasyon iki farklı girdi arasında ve −1 ile 1 aralığında olmalı".into());
+        }
+        if rows.entry(a).or_default().insert(b, *r).is_some() {
+            return Err(format!("Korelasyon çifti tekrarlandı: {a}, {b}"));
+        }
+        rows.entry(b).or_default().insert(a, *r);
+    }
+    for (&name, row) in &mut rows {
+        row.insert(name, 1.0);
+    }
+    // Diagonal-pivoted Schur complements also permit perfect correlations.
+    let tol = 64.0 * f64::EPSILON * rows.len() as f64;
+    while let Some(&pivot) = rows.keys().max_by(|&&i, &&j| rows[i][i].total_cmp(&rows[j][j])) {
+        let mut row = rows.remove(pivot).unwrap();
+        let d = row.remove(pivot).unwrap();
+        if d <= tol && (d < -tol || row.values().any(|x| x.abs() > tol)) {
+            return Err("Korelasyon matrisi pozitif yarı tanımlı olmalı".into());
+        }
+        for (&i, &a) in &row {
+            let remaining = rows.get_mut(i).unwrap();
+            remaining.remove(pivot);
+            if d > tol && a != 0.0 {
+                for (&j, &b) in &row {
+                    *remaining.entry(j).or_default() -= a * b / d;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `(name, ∂f/∂x, (x/f) ∂f/∂x)`, largest relative effect first.

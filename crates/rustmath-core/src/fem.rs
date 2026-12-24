@@ -152,23 +152,45 @@ impl Rectangle<'_> {
         let apply = |v: &[f64]| -> Vec<f64> {
             rows.iter().enumerate().map(|(k, row)| if edge(k) { 0.0 } else { row.iter().map(|(c, a)| a * v[*c]).sum() }).collect()
         };
-        let diagonal: Vec<f64> = rows.iter().enumerate().map(|(k, row)| row.iter().find(|(c, _)| *c == k).map_or(1.0, |e| e.1)).collect();
-        let au = apply(&u);
-        let mut r: Vec<f64> = (0..u.len()).map(|k| if edge(k) { 0.0 } else { rhs[k] - au[k] }).collect();
+        // Boundary rows do not participate in the interior solve. A nonpositive
+        // Jacobi pivot would make rᵀM⁻¹r invalid as a convergence measure.
+        let diagonal: Vec<f64> = rows.iter().enumerate().map(|(k, row)| {
+            if edge(k) { 1.0 } else { row.iter().find(|(c, _)| *c == k).map_or(0.0, |e| e.1) }
+        }).collect();
+        if diagonal.iter().any(|d| !d.is_finite() || *d <= 0.0) {
+            return Err("İç düğüm köşegeni sonlu ve pozitif olmalı".into());
+        }
+        let residual = |u: &[f64]| -> Vec<f64> {
+            apply(u).into_iter().enumerate().map(|(k, a)| if edge(k) { 0.0 } else { rhs[k] - a }).collect()
+        };
+        let mut r = residual(&u);
         let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
         let scaled = |r: &[f64]| -> Vec<f64> { r.iter().zip(&diagonal).map(|(r, d)| r / d).collect() };
         let mut z = scaled(&r);
         let mut d = z.clone();
         let mut rz = dot(&r, &z);
-        let goal = rz * 1e-24;
-        for _ in 0..20 * side {
-            if rz <= goal || rz == 0.0 {
-                return Ok(u);
+        // The infinity norm does not square away a tiny but nonzero load.
+        let norm = |v: &[f64]| v.iter().map(|x| if x.is_finite() { x.abs() } else { f64::INFINITY }).fold(0.0, f64::max);
+        let initial = norm(&r);
+        if !initial.is_finite() {
+            return Err("Başlangıç artığı sonlu değil".into());
+        }
+        let goal = initial * 1e-12;
+        for _ in 0..=20 * side {
+            if norm(&r) <= goal {
+                r = residual(&u);
+                if norm(&r) <= goal && u.iter().all(|x| x.is_finite()) {
+                    return Ok(u);
+                }
+                // Restart after loss of accuracy in the recursively updated residual.
+                z = scaled(&r);
+                d.clone_from(&z);
+                rz = dot(&r, &z);
             }
             let ad = apply(&d);
             let curvature = dot(&d, &ad);
-            if curvature <= 0.0 {
-                return Err("Sistem pozitif tanımlı değil (q yeterince negatif); çözüm tek olmayabilir".into());
+            if !rz.is_finite() || rz <= 0.0 || !curvature.is_finite() || curvature <= 0.0 {
+                return Err("Sistem pozitif tanımlı değil veya işlem aralığı aşıldı".into());
             }
             let step = rz / curvature;
             for k in 0..u.len() {
