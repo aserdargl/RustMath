@@ -37,6 +37,8 @@ impl Default for Optimization {
 }
 #[derive(Debug, Serialize)]
 pub struct OptimizationReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_certificate: Option<GlobalCertificate>,
     pub method: Algorithm,
     pub converged: bool,
     pub stop: String,
@@ -247,7 +249,10 @@ pub(super) fn compute(q: &Request, a: &mut Answer, e: &Expr) -> Run {
         .cloned()
         .zip(x.iter().map(f64::to_string))
         .collect();
+    let certificate = convex::certify(q, e, opts, x);
+    let global = certificate.is_some();
     a.optimization = Some(OptimizationReport {
+        global_certificate: certificate,
         method: opts.method,
         converged,
         stop,
@@ -280,7 +285,13 @@ pub(super) fn compute(q: &Request, a: &mut Answer, e: &Expr) -> Run {
         ),
         Evidence::Numeric,
     );
-    a.condition("Yerel aday, küresel eniyilik kanıtlanmadı".into());
+    if global {
+        a.step(
+            "Kesin rasyonel Hessian ve KKT denetimi, sertifikalı nokta global_certificate alanında",
+        );
+    } else {
+        a.condition("Yerel aday, küresel eniyilik kanıtlanmadı".into());
+    }
     if !converged {
         a.partial(Reason::NoConvergence, "Yakınsama sağlanamadı");
     } else if violation > 1e-6 {

@@ -38,7 +38,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p rustmath-lean --test symbolic --test ode --test verify --no-fail-fast -- --ignored --test-threads=1 2>&1 | tee lean-live.log
-          test "$(grep -c '^test .* [.]\{3\} ok$' lean-live.log)" -ge 12
+          test "$(awk '/^test result: ok/ {n += $4} END {print n+0}' lean-live.log)" -ge 13
       - name: Publish live proof results
         if: always()
         run: |

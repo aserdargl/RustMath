@@ -10,6 +10,8 @@ Run `cargo run -p rustmath-cli -- --to universal "x^5-x-1=0"` or select **Otomat
 
 The [second solver package](crates/rustmath-universal/README.md#ikinci-geliştirme-paketi) adds parameter cases for real linear and quadratic equations, bounded root searches, intersecting inequalities, rectangular linear systems, directional limits, improper integrals, ODE initial conditions and bounded extrema. Try `solve(sin(x)=0,x,314,315)`, `ode(y'=y,y(0)=2)` or `global_minimize(2*x^2-3*x,x,-2,2)`.
 
+The [solver guide](crates/rustmath-universal/README.md) includes polynomial-phase quadrature, nonlinear initial value systems, time-dependent polynomial boundary data and exact global minimum certificates for convex quadratic programs.
+
 The [third solver package](crates/rustmath-universal/README.md#üçüncü-geliştirme-paketi) adds matrix programs, multivariable derivatives and limits, series and transforms. Try `jacobian(x+y;x*y,x,y)`. For supported polynomials the solver independently counts real roots and returns rational isolating intervals in `root_intervals`.
 
 The [fourth solver package](crates/rustmath-universal/README.md#dördüncü-geliştirme-paketi) checks candidate results independently, isolates roots of supported polynomials up to degree 32 and reports value bounds in `enclosure` for selected integrals and extrema.

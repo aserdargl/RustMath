@@ -237,9 +237,20 @@ RustMath tam koşusunda 642 test geçti. Harici Lean/Mathlib gerektiren 12 test 
 
 Son koşuda RustMath’in 651 testi geçti. Harici Lean/Mathlib gerektiren 12 test bu koşuda atlandı. 1.000 referansın tamamı eşleşti. MathSheet’te 34 yerel ve 25 Python testi geçti. Beş WASM testi, Clippy, tarayıcı denemeleri ve Python üzerinden 50 ek sayısal karşılaştırma başarılı oldu.
 
-### Kalan kapsam
+### Sekizinci paket sonrası dört geliştirme
 
-1. Genel cebirsel uzantılar, doğrusal olmayan salınımlı fazlar ve geniş sınıflarda güvenilir hata sınırları.
-2. Örtük ODE dallarında tekillikler, teklik ve Lean ispatları. Genel zamana bağlı çok boyutlu sınırlar ve harmonik polinomla taşınamayan yüzler.
-3. Kısıtlı problemlerde küresel eniyilik sertifikaları ve daha geniş fonksiyon sınıflarında garantili yuvarlama.
-4. Diğer büyük modülleri ayırma, geçmiş yayımlanmış ikililerle uyumluluk matrisi ve platformlara özgü yayın sınamaları.
+1. **İntegraller** — Polinom köklü ifadelerde derece düşürme ve polinom fazlı salınımlı integrallerde faza göre bölümleme eklendi.
+2. **Diferansiyel denklemler** — Doğrusal olmayan başlangıç değerli sistemler iki RK45 çözümüyle karşılaştırılıyor. Isı ve dalga denklemlerinde zamana bağlı polinom sınırları denetleniyor. Lean düzenli örtük ODE dallarında eğim ve başlangıç seviyesini doğruluyor.
+3. **Sertifikalar** — Afin ve kutu kısıtlı dışbükey kuadratik problemlerde rasyonel KKT sertifikası eklendi. Garantili yuvarlama küpkök, expm1, log1p, sinc, logistic ve normal dağılımın birikimli olasılığını kapsıyor.
+4. **Bakım ve uyumluluk** — Ekstremumlar ve doğrusal olmayan sistemler ayrı modüllere taşındı. Gauss düğümleri önbelleğe alınıyor. Test arşivi paketleme sonrası tekrar açılıp denetleniyor. Windows, Linux ve macOS için CI iş akışı v0.1.0, v0.1.1 ve v0.2.0 kaynaklarından derlenen CLI sürümlerini karşılaştırıyor.
+
+[Örnekler ve destek koşulları](../crates/rustmath-universal/README.md)
+
+Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştırılan 13 Lean/Mathlib testi ve 5 WASM testi geçti. 1.000 referans soru eşleşti. Son eksen ve katsayı düzeltmeleri ayrıca 8 PDE ve 5 çözücü testiyle denetlendi. Windows test arşivi, önceki yerel CLI ile 8 örnek ve şema sürümleri arasında 3 JSON örneği doğrulandı.
+
+### Açık sınırlar
+
+- Genel cebirsel uzantılar ve salınımlı integrallerde ispatlı hata sınırları.
+- Tekil örtük dallarda varlık ve teklik ispatları, polinomla temsil edilemeyen genel PDE sınırları.
+- Dışbükey olmayan problemlerde genel küresel sertifikalar ve aralık hesabının desteklemediği fonksiyonlar.
+- Geçmişte dağıtılmış ikililerin doğrudan sınanması ve üç işletim sisteminde CI sonuçlarının doğrulanması.

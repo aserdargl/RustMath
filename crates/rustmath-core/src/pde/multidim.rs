@@ -277,8 +277,8 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
         let pos = &c.args[axis];
         let at = value(pos).ok_or("Koşul konumu sayısal olmalı.")?;
         let data = products(&c.value, &names);
-        if !smooth(&data, &coordinates) || free(&data).contains(&all[axis]) {
-            return Err("Koşul yalnızca serbest uzay koordinatlarına bağlı ve düzenli olmalı.".into());
+        if !smooth(&data, &all) || free(&data).contains(&all[axis]) {
+            return Err("Koşul yalnızca serbest koordinatlara bağlı ve düzenli olmalı.".into());
         }
         if axis == n {
             let slot = match c.derivative.as_str() {
@@ -335,7 +335,7 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
     let (mut rhs, mut method) = if p.axes.is_empty() { p.whole()? } else { p.separate()? };
     if let Some(w) = carrier {
         rhs = simplify(&add(w, rhs));
-        method.push_str(" + harmonik sınır kaldırma");
+        method.push_str(" + polinom sınır kaldırma");
     }
     if !p.params.is_empty() && !transport {
         method.push_str(" (yayılım katsayısı > 0)");
@@ -347,42 +347,62 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
 }
 
 impl ProblemNd {
-    /// u = w + v. Interpolate a stationary harmonic polynomial between
+    /// u = w + v. Interpolate a polynomial solution between
     /// opposite faces, then check every face before solving for v.
     fn lift_faces(&mut self) -> Result<Option<Expr>, String> {
         if self.initial.is_none() || self.axes.iter().all(|b| is_zero(&b.values.0) && is_zero(&b.values.1)) {
             return Ok(None);
         }
-        let error = "Yüzler tek bir durağan harmonik polinomla uyuşmuyor.";
-        let mut w = num(0.);
-        for (b,x) in self.axes.iter().zip(&self.coordinates) {
-            let (l,r) = b.values.clone();
+        let error = "Yüzler tek bir polinom çözümüyle uyuşmuyor.";
+        let canonical = |f: &Expr| crate::poly::MultiPoly::from_expr(f).map(|p| p.to_expr());
+        let vars: Vec<_> = self.coordinates.iter().map(String::as_str).collect();
+        // A solution may be affine along only one axis. Never clear a face
+        // until the candidate satisfies the operator and every trace.
+        let candidate = self.axes.iter().zip(&self.coordinates).find_map(|(b, x)| {
+            let (l, r) = b.values.clone();
             let s = var(x);
-            w = match b.ends {
-                (End::Dirichlet,End::Dirichlet) => add(l.clone(),mul(s,div(sub(r,l),b.length.clone()))),
-                (End::Dirichlet,End::Neumann) => add(l,mul(s,r)),
-                (End::Neumann,End::Dirichlet) => add(r,mul(sub(s,b.length.clone()),l)),
-                _ => continue,
+            let w = canonical(&match b.ends {
+                (End::Dirichlet, End::Dirichlet) => add(l.clone(), mul(s, div(sub(r, l), b.length.clone()))),
+                (End::Dirichlet, End::Neumann) => add(l, mul(s, r)),
+                (End::Neumann, End::Dirichlet) => add(r, mul(sub(s, b.length.clone()), l)),
+                _ => return None,
+            })?;
+            let lap = crate::calculus::laplacian(&w, &vars).ok()?;
+            let dt = differentiate(&w, "t").ok()?;
+            let (lhs, rhs) = match &self.op {
+                Operator::Heat { diffusion, reaction } => (
+                    dt.clone(), add(mul(diffusion.clone(), lap), mul(reaction.clone(), w.clone()))
+                ),
+                Operator::Wave { speed2 } => (differentiate(&dt, "t").ok()?, mul(speed2.clone(), lap)),
+                _ => return None,
             };
-            break;
-        }
-        let canonical = |f:&Expr| crate::poly::MultiPoly::from_expr(f).map(|p| p.to_expr());
-        let w = canonical(&w).ok_or(error)?;
-        let vars:Vec<_> = self.coordinates.iter().map(String::as_str).collect();
-        let lap = crate::calculus::laplacian(&w,&vars)?;
-        if crate::algebra::rational_identity(&lap,&num(0.)) != Some(true) {return Err(error.into());}
-        for (b,x) in self.axes.iter_mut().zip(&self.coordinates) {
-            for (kind,pos,data) in [(b.ends.0,num(0.),&b.values.0),(b.ends.1,b.length.clone(),&b.values.1)] {
-                let trace = if kind==End::Dirichlet { w.clone() } else { differentiate(&w,x)? };
-                if crate::algebra::rational_identity(&substitute(&trace,x,&pos),data)!=Some(true) {
-                    return Err(error.into());
+            if crate::algebra::rational_identity(&lhs, &rhs) != Some(true) {
+                return None;
+            }
+            for (face, coord) in self.axes.iter().zip(&self.coordinates) {
+                for (kind, pos, data) in [
+                    (face.ends.0, num(0.), &face.values.0),
+                    (face.ends.1, face.length.clone(), &face.values.1),
+                ] {
+                    let trace = if kind == End::Dirichlet { w.clone() } else { differentiate(&w, coord).ok()? };
+                    if crate::algebra::rational_identity(&substitute(&trace, coord, &pos), data) != Some(true) {
+                        return None;
+                    }
                 }
             }
-            b.values = (num(0.),num(0.));
+            Some((w, dt))
+        });
+        let (w, dt) = candidate.ok_or(error)?;
+        for b in &mut self.axes {
+            b.values = (num(0.), num(0.));
         }
         if let Some(f) = self.initial.take() {
-            let v = simplify(&sub(f,w.clone()));
+            let v = simplify(&sub(f,simplify(&substitute(&w,"t",&num(0.)))));
             self.initial = Some(canonical(&v).unwrap_or(v));
+        }
+        if let Some(g) = self.velocity.take() {
+            let v = simplify(&sub(g,simplify(&substitute(&dt,"t",&num(0.)))));
+            self.velocity = Some(canonical(&v).unwrap_or(v));
         }
         Ok(Some(w))
     }

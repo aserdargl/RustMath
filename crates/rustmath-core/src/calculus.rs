@@ -1246,5 +1246,9 @@ pub(crate) fn constant_factor(e: &Expr, var: &str) -> (Expr, Expr) {
 mod multi_limit;
 pub use multi_limit::multivariable_limit;
 mod oscillatory;
+/// Nodes and weights for a bounded Gauss–Legendre quadrature on [-1, 1].
+pub fn quadrature_rule(order: usize) -> Option<(Vec<f64>, Vec<f64>)> {
+    (1..=64).contains(&order).then(|| oscillatory::gauss_legendre(order))
+}
 mod quadrature;
 pub(crate) mod repeated;

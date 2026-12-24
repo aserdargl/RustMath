@@ -40,8 +40,14 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
         format!(r"\begin{{cases}}{}\end{{cases}}", eqs.join(r"\\"))
     };
     let vars = q.bindings.clone().into_iter().collect();
-    let sys = rm::ode::systems::LinearSystem::parse(&input, q.variable.as_deref(), &ics, &vars)
-        .map_err(|s| fail(Reason::Syntax, s))?;
+    let sys =
+        match rm::ode::systems::LinearSystem::parse(&input, q.variable.as_deref(), &ics, &vars) {
+            Ok(s) => s,
+            Err(_) if q.point.is_some() && !q.input.contains(r"\begin") && q.order.is_none() => {
+                return nonlinear_ode::integrate(q, a);
+            }
+            Err(s) => return Err(fail(Reason::Syntax, s)),
+        };
     a.variables = sys.names().to_vec();
     if let Some(end) = q.point {
         if q.order.is_some() {

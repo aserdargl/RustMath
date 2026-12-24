@@ -127,3 +127,16 @@ fn wrong_solution_or_initial_value_is_rejected() {
         assert!(r.raw_output.contains("goal not proved"), "{}", r.raw_output);
     }
 }
+
+#[test]
+fn implicit_theorem_includes_partials_and_level() {
+    let p = ode_proof("y'=x/(1+y^2)", None, &["y(0)=1"]).unwrap();
+    assert_eq!(p.theorem.matches("HasDerivAt (fun").count(), 2);
+    assert!(p.theorem.contains("rustmath_implicit") && !p.theorem.contains("sorry"));
+}
+
+#[test]
+#[ignore = "requires Lean and Mathlib"]
+fn regular_implicit_branch_verifies() {
+    accept(&[ode_proof("y'=x/(1+y^2)", None, &["y(0)=1"]).unwrap()]);
+}

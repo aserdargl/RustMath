@@ -45,8 +45,14 @@ def assemble(target, output, tag, profile):
         bundle = Path(tmp) / name
         playground = bundle / "playground"
         playground.mkdir(parents=True)
-        for doc in ("LICENSE", "README.md", "README.tr.md"):
-            shutil.copy2(ROOT / doc, bundle)
+        shutil.copy2(ROOT / "LICENSE", bundle)
+        for doc in ("README.md", "README.tr.md"):
+            text = (ROOT / doc).read_text(encoding="utf8")
+            (bundle / doc).write_text(
+                text.replace("](crates/rustmath-universal/README.md", "](SOLVER.md"),
+                encoding="utf8",
+            )
+        shutil.copy2(ROOT / "crates/rustmath-universal/README.md", bundle / "SOLVER.md")
         cli = "rustmath-cli.exe" if WINDOWS else "rustmath-cli"
         shutil.copy2(target / profile / cli, bundle)
         result = subprocess.check_output(
@@ -72,6 +78,24 @@ def assemble(target, output, tag, profile):
             archive = output / f"{name}.tar.gz"
             with tarfile.open(archive, "w:gz") as dest:
                 dest.add(bundle, arcname=name)
+        # Inspect the actual distribution, not only the staging directory.
+        required = {f"{name}/{path}" for path in (
+            cli, "LICENSE", "README.md", "README.tr.md", "SOLVER.md", "playground/index.html", "playground/solver.js",
+            "playground/solver-worker.js", "playground/pkg/rustmath_wasm.js",
+            "playground/pkg/rustmath_wasm_bg.wasm",
+        )}
+        if WINDOWS:
+            with zipfile.ZipFile(archive) as packed:
+                present = {f.filename for f in packed.infolist() if f.file_size}
+                if packed.testzip() is not None:
+                    raise ValueError("Damaged ZIP entry")
+        else:
+            with tarfile.open(archive, "r:gz") as packed:
+                present = {f.name for f in packed if f.isfile() and f.size}
+                if not packed.getmember(f"{name}/{cli}").mode & 0o111:
+                    raise ValueError("CLI is not executable")
+        if required - present:
+            raise ValueError(f"Missing bundle files {sorted(required - present)}")
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         archive.with_name(archive.name + ".sha256").write_text(

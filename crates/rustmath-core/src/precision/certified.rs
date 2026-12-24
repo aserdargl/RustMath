@@ -199,6 +199,30 @@ fn sqrt(x: &I, s: &Z) -> Option<I> {
         crate::bigint::integer_sqrt_floor(&(x.1.clone() * s.clone()))? + z(1),
     ))
 }
+// Scale v/s to v*s^2 before taking its cube root. Integer Newton
+// iteration starts above the root and stops at the integer floor.
+fn cbrt_point(v: &Z, s: &Z) -> Option<I> {
+    if v.is_zero() {
+        return Some(point(z(0)));
+    }
+    let n = v.abs() * s.clone() * s.clone();
+    let mut x = z(10).pow((n.decimal_digits() as u32).div_ceil(3));
+    loop {
+        crate::limits::tick();
+        let next = (z(2) * x.clone() + n.clone() / x.pow(2)) / z(3);
+        if next >= x {
+            break;
+        }
+        x = next;
+    }
+    let y = if x.pow(3) == n {
+        point(x)
+    } else {
+        I(x.clone(), x + z(1))
+    };
+    Some(if v.is_negative() { y.neg() } else { y })
+}
+
 /// Enclosure of an increasing function from enclosures at the two endpoints.
 fn increasing(x: &I, f: impl Fn(&Z) -> Option<I>) -> Option<I> {
     Some(I(f(&x.0)?.0, f(&x.1)?.1))
@@ -372,6 +396,13 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
             match f.as_str() {
                 "abs" => x.abs(),
                 "sqrt" => sqrt(&x, s)?,
+                "cbrt" => increasing(&x, |v| cbrt_point(v,s))?,
+                "expm1" => exp(&x,s)?.add(&one.neg()),
+                "log1p" => ln(&one.add(&x),s)?,
+                "logistic" => one.div(&one.add(&exp(&x.neg(),s)?),s)?,
+                "sinc" if x.0.is_zero() && x.1.is_zero() => one,
+                "sinc" => trig(&x,s)?.0.div(&x,s)?,
+                "normalcdf" => one.add(&increasing(&x.div(&sqrt(&one.times(2),s)?,s)?,|v| erf_point(v,s))?).over(&z(2)),
                 "exp" => exp(&x, s)?,
                 "ln" => ln(&x, s)?,
                 "log" => ln(&x, s)?.div(&ln(&one.times(10), s)?, s)?,

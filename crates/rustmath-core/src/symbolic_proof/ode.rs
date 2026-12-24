@@ -41,6 +41,9 @@ pub fn ode_proof(source: &str, var: Option<&str>, ics: &[&str]) -> Result<Symbol
     }
 
     let solution = dsolve(&equation, &func, var, &numeric)?;
+    if solution.is_implicit {
+        return implicit(&solution,&equation,&func,var,&exact);
+    }
     let y = solution
         .rhs()
         .ok_or("Örtük çözümler için Lean ispatı desteklenmiyor")?;
@@ -151,4 +154,89 @@ fn satisfiable(domain: &Domain, var: &str, initial: &[f64]) -> Result<(), String
     } else {
         Err("Tanım koşullarını sağlayan bir nokta bulunamadı".into())
     }
+}
+
+// A regular branch has slope -F_x/F_y. State both partial derivatives,
+// the ODE evaluated at this slope, and the initial level, without assuming
+// a global inverse or claiming existence at a singular point.
+fn implicit(
+    sol: &crate::ode::OdeSolution,
+    eq: &Expr,
+    y: &str,
+    x: &str,
+    ics: &[(Expr, usize, Expr)],
+) -> Result<SymbolicProof, String> {
+    let bad = "Örtük Lean denetimi düzenli, birinci mertebeden polinom bağıntısı gerektirir";
+    let Expr::Equation(lhs, rhs) = &sol.solution else {
+        return Err(bad.into());
+    };
+    let eq = canonicalize_derivs(&products(eq, &[x]), y);
+    if !variable(y) || x == y || max_deriv_order(&eq, y) != 1 || ics.iter().any(|(_, n, _)| *n != 0) {
+        return Err(bad.into());
+    }
+    let f = canonical(&Expr::Sub(lhs.clone(), rhs.clone()));
+    crate::poly::MultiPoly::from_expr(&f).ok_or(bad)?;
+    let mut domain = Domain {
+        conditional: true,
+        differentiating: true,
+        ..Default::default()
+    };
+    domain.names.extend([x.to_string(), y.to_string()]);
+    let mut claims = vec![];
+    let mut proofs = vec![];
+    let text = real(&f, &mut domain)?;
+    let partial = |v| differentiate(&f, v).map(|d| canonical(&simplify(&d)));
+    let (dx, dy) = (partial(x)?, partial(y)?);
+    for (v, d) in [(x, &dx), (y, &dy)] {
+        let term = crate::lean4::build_has_deriv_at_proof(&f, v).ok_or(bad)?;
+        claims.push(format!(
+            "HasDerivAt (fun {v} : ℝ => {text}) {} {v}",
+            real(d, &mut domain)?
+        ));
+        proofs.push(derivative_step(&text, &term, v));
+    }
+    let slope = Expr::Div(Box::new(Expr::Neg(Box::new(dx))), Box::new(dy));
+    let Expr::Equation(l, r) = &eq else {
+        return Err(bad.into());
+    };
+    let mut side = |e: &Expr| {
+        real(
+            &canonical(&crate::calculus::substitute(e, &canonical_deriv_var(y, 1), &slope)),
+            &mut domain,
+        )
+    };
+    claims.push(format!("{} = {}", side(l)?, side(r)?));
+    proofs.push(CLOSE.into());
+    for (at, _, value) in ics {
+        let initial = substitute_many(&f, &[(x, at), (y, value)]);
+        let mut d = Domain::default();
+        claims.push(format!("{} = 0", real(&initial, &mut d)?));
+        if !d.names.is_empty() {
+            return Err(bad.into());
+        }
+        proofs.push(INITIAL.into());
+    }
+    let hypotheses: Vec<_> = domain.conditions.iter().cloned().collect();
+    let binders: String = domain
+        .names
+        .iter()
+        .map(|n| format!(" ({n} : ℝ)"))
+        .chain(hypotheses.iter().enumerate().map(|(i, h)| format!(" (h{i} : {h})")))
+        .collect();
+    let bullets: String = proofs
+        .iter()
+        .map(|p| format!("  · {}\n", p.replace("\n  ", "\n    ")))
+        .collect();
+    let theorem = format!(
+        "{}\nopen Real\n\ntheorem rustmath_implicit{binders} :\n    {} := by\n{}  refine ⟨{}⟩\n{bullets}",
+        super::IMPORTS,
+        claims.join(" ∧\n    "),
+        domain.haves(),
+        vec!["?_"; claims.len()].join(", ")
+    );
+    Ok(SymbolicProof {
+        theorem,
+        hypotheses,
+        result_latex: expr_to_latex(&sol.solution),
+    })
 }

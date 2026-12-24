@@ -36,6 +36,10 @@ pub(super) fn primitive(e: &Expr, v: &str, a: &mut Answer) -> Run<Expr> {
         a.step("İki doğrusal kökün eşleniği ile rasyonelleştirme");
         return Ok(p);
     }
+    if let Some(p) = reduce_radical(e, v) {
+        a.step("Polinom katsayılarıyla R√Q türevini ayırma");
+        return Ok(p);
+    }
     match rm::symbolic_integrate(e, v) {
         Ok(p) => Ok(p),
         Err(msg) => {
@@ -156,4 +160,158 @@ pub(super) fn sine_root(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Ru
         Reason::NoConvergence,
         "Kök tekilliğinde çözünürlük yetersiz",
     ))
+}
+
+// Seek P/sqrt(Q) = (R sqrt(Q))' + S/sqrt(Q). Each exact leading
+// cancellation lowers the degree of S. Only return a completed primitive.
+fn reduce_radical(e: &Expr, v: &str) -> Option<Expr> {
+    use Expr::*;
+    use rm::Rational as R;
+    let radical = |e: &Expr| match e {
+        Call(f, x) if f == "sqrt" => UniPoly::from_expr(x, v),
+        _ => None,
+    };
+    let (mut p, q) = match e {
+        Div(n, d) => (UniPoly::from_expr(n, v)?, radical(d)?),
+        Mul(x, y) => {
+            let (a, q) = if let Some(q) = radical(y) {
+                (x, q)
+            } else {
+                (y, radical(x)?)
+            };
+            if let Some(b) = radical(a) {
+                let both = b.mul(&q)?;
+                (both.clone(), both)
+            } else {
+                (UniPoly::from_expr(a, v)?.mul(&q)?, q)
+            }
+        }
+        _ => return None,
+    };
+    let degree = q.degree();
+    if !(2..=16).contains(&degree) || p.degree() > 32 {
+        return None;
+    }
+    let mut r = UniPoly::zero();
+    let half = (R::from_int(1) / R::from_int(2))?;
+    let dq = q.derivative()?.scale(half)?;
+    while !p.is_zero() && p.degree() + 1 >= degree {
+        let mon = UniPoly::var().pow((p.degree() + 1 - degree) as u32)?;
+        let term = mon.derivative()?.mul(&q)?.add(&mon.mul(&dq)?)?;
+        let k = (p.leading_coeff() / term.leading_coeff())?;
+        r = r.add(&mon.scale(k)?)?;
+        p = p.sub(&term.scale(k)?)?;
+    }
+    if r.is_zero() {
+        return None;
+    }
+    let root = Call("sqrt".into(), Box::new(q.to_expr(v)));
+    let main = Mul(Box::new(r.to_expr(v)), Box::new(root.clone()));
+    if p.is_zero() {
+        return Some(main);
+    }
+    let tail = Div(Box::new(p.to_expr(v)), Box::new(root));
+    Some(Add(
+        Box::new(main),
+        Box::new(rm::symbolic_integrate(&tail, v).ok()?),
+    ))
+}
+
+// Phase-aware panels prevent two under-resolved regular grids agreeing
+// spuriously. The order comparison is a numerical estimate, not an enclosure.
+pub(super) fn chirp(e: &Expr, v: &str, l: f64, h: f64, a: &mut Answer) -> Run<bool> {
+    if !l.is_finite() || !h.is_finite() || l == h {
+        return Ok(false);
+    }
+    let Some((amp, phase, sine)) = (|| {
+        let (amp, wave) = match e {
+            Expr::Mul(x, y) if matches!(x.as_ref(), Expr::Call(..)) => {
+                (UniPoly::from_expr(y, v)?, x.as_ref())
+            }
+            Expr::Mul(x, y) => (UniPoly::from_expr(x, v)?, y.as_ref()),
+            _ => (UniPoly::constant(rm::Rational::from_int(1)), e),
+        };
+        let Expr::Call(name, x) = wave else {
+            return None;
+        };
+        if !matches!(name.as_str(), "sin" | "cos") {
+            return None;
+        }
+        Some((amp, UniPoly::from_expr(x, v)?, name == "sin"))
+    })() else {
+        return Ok(false);
+    };
+    if phase.degree() == 0 || amp.degree() > 12 {
+        return Ok(false);
+    }
+    let radius = l.abs().max(h.abs());
+    let variation = phase
+        .coeffs
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, c)| k as f64 * c.to_f64().abs() * radius.powi(k as i32 - 1))
+        .sum::<f64>()
+        * (h - l).abs();
+    if variation < 32. {
+        return Ok(false);
+    }
+    if !variation.is_finite() || variation > 65536. || phase.coeffs[0].to_f64().abs() > 1e10 {
+        return Err(fail(
+            Reason::ResourceLimit,
+            "Salınımlı integral bölümleme sınırı aşıldı",
+        ));
+    }
+    let panels = (variation / 2.).ceil() as usize;
+    let width = (h - l) / panels as f64;
+    // Convert rational coefficients once, outside the panel loop.
+    let coefficients = |p: &UniPoly| {
+        p.coeffs
+            .iter()
+            .rev()
+            .map(|c| c.to_f64())
+            .collect::<Vec<_>>()
+    };
+    let phase = coefficients(&phase);
+    let amp = coefficients(&amp);
+    let eval = |p: &[f64], x: f64| p.iter().fold(0., |y, c| y * x + c);
+    let integrate = |rule: &(Vec<f64>, Vec<f64>)| -> Run<f64> {
+        let (nodes, weights) = rule;
+        let (mut sum, mut compensation) = (0., 0.);
+        for i in 0..panels {
+            let mid = l + (i as f64 + 0.5) * width;
+            for (&z, &w) in nodes.iter().zip(weights) {
+                let x = mid + 0.5 * width * z;
+                let t = eval(&phase, x);
+                let value = w * eval(&amp, x) * if sine { t.sin() } else { t.cos() };
+                let term = value - compensation;
+                let next = sum + term;
+                compensation = (next - sum) - term;
+                sum = next;
+            }
+        }
+        let y = sum * width / 2.;
+        if y.is_finite() {
+            Ok(y)
+        } else {
+            Err(fail(Reason::NoConvergence, "Sonlu integral elde edilemedi"))
+        }
+    };
+    use std::sync::OnceLock;
+    static LOW: OnceLock<(Vec<f64>, Vec<f64>)> = OnceLock::new();
+    static HIGH: OnceLock<(Vec<f64>, Vec<f64>)> = OnceLock::new();
+    let low = integrate(LOW.get_or_init(|| rm::calculus::quadrature_rule(12).unwrap()))?;
+    let y = integrate(HIGH.get_or_init(|| rm::calculus::quadrature_rule(20).unwrap()))?;
+    let err = (low - y).abs();
+    a.step(format!(
+        "Faz türeviyle {panels} alt aralık, 12 ve 20 noktalı Gauss–Legendre"
+    ));
+    a.form = Some(SolutionForm::Numerical);
+    a.value = Some(y);
+    a.estimated_error = Some(err);
+    a.success(y.to_string(), Evidence::Numeric);
+    if err > 1e-9 * (1. + y.abs()) {
+        a.partial(Reason::Unverified, "İki integral tahmini uyuşmadı");
+    }
+    Ok(true)
 }

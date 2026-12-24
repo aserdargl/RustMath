@@ -113,9 +113,41 @@ jobs:
           cp target/python/release/rustmath_py.dll target/python-module/rustmath_py.pyd
           python python/tests/check_paper_sheet.py target/python-module
 
+  compatibility:
+    name: CLI compatibility (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Compare tagged CLIs and current JSON schema
+        shell: bash
+        run: |
+          set -eu
+          exe=rustmath-cli
+          if [[ "$RUNNER_OS" == Windows ]]; then exe+=.exe; fi
+          cargo build --locked -p rustmath-cli
+          cargo test --locked -p rustmath-universal --test compatibility --test extensions
+          for rev in c09339b819e58829f25ee3d0282213496efbabd6 b1ed0095eb5b44246d5d5b8a9806873488e14d51 827ef5239e82e664b722d213e10379ddc8f967d4; do
+            echo "Checking $rev"
+            mkdir -p "target/previous/$rev"
+            git archive "$rev" | tar -xf - -C "target/previous/$rev"
+            cargo build --locked --manifest-path "target/previous/$rev/Cargo.toml" --target-dir target/legacy -p rustmath-cli
+            python tools/check_compatibility.py "target/debug/$exe" --baseline "target/legacy/debug/$exe"
+          done
+
   package-release:
     name: Package CLI and WASM (${{ matrix.os }})
-    needs: [test, desktop]
+    needs: [test, desktop, compatibility]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

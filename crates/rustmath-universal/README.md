@@ -187,7 +187,7 @@ cargo run -p rustmath-cli -- --to universal-json '{"task":"units","input":"12 [k
 
 `{"task":"ode_system","input":"x'=y;y'=-x","initial_conditions":["x(0)=1","y(0)=0"],"point":1}` isteği RK45 ile t=1 değerlerini verir. `point` yerine `"order":6` ile Taylor açılımı istenebilir. PDE için `task` değeri `pde`, kalan sınır ve başlangıç verileri `initial_conditions` listesidir.
 
-Kutu yüzlerinde karşılıklı iki yüzden elde edilen durağan harmonik polinom bütün yüzlerde denetlenir. Bu yöntem genel zamana bağlı yüzleri kapsamaz. Risch yönteminin karar veremediği ifadeler için elementer ilkel fonksiyonun olmadığı sonucuna varılmaz.
+Kutu yüzlerinde karşılıklı iki yüzden üretilen polinom zamana bağlı olabilir. Çözücü bu polinomu bütün yüzlerde ve PDE içinde denetler. Risch yönteminin karar veremediği ifadeler için elementer ilkel fonksiyonun olmadığı sonucuna varılmaz.
 
 ## Yedinci geliştirme paketi
 
@@ -238,6 +238,30 @@ try {
 ~~~
 
 Senkron `solve_universal_json` çağrısında tarayıcı zaman aşımı yoktur. İptal ve süre sınırı için `solveAsync` gerekir. Sunucu `.js` dosyalarını JavaScript, `.wasm` dosyalarını `application/wasm` olarak sunmalıdır.
+
+## İleri çözücü kapsamı
+
+### İntegraller
+
+`integrate((7*x^5+4*x^2+2)/sqrt(x^5+x^2+1),x)` için bir ilkel fonksiyon `2*x*sqrt(x^5+x^2+1)` olur. Çözücü `P/√Q` ifadesinden `(R√Q)'` terimini çıkarıp kalanı yeniden ele alır. Kalan çözülemezse elementer bir ilkel fonksiyonun imkânsız olduğu sonucu çıkarılamaz.
+
+`integrate(x*cos(1000*x^2),x,0,1)` gibi sonlu aralıklı örneklerde faz türevi için hesaplanan üst sınır alt aralık sayısını belirler. 12 ve 20 düğümlü Gauss–Legendre sonuçlarının farkı sayısal hata tahminidir. Bu fark kesin hata sınırı sağlamaz.
+
+### Diferansiyel denklemler
+
+```json
+{"task":"ode_system","input":"x'=x*y;y'=-x*y","initial_conditions":["x(0)=0.5","y(0)=0.5"],"point":1}
+```
+
+Ortak başlangıç zamanlı 2–8 açık birinci derece denklem için RK45 iki toleransta çalışır. Örnekte `x(1) ≈ 0.731058579` bulunur. Örtük polinom ODE dallarında Lean çıktısı kısmi türevleri, başlangıç seviyesini ve düzenli noktadaki `-F_x/F_y` eğiminin denklemi sağladığını denetler. Dalın varlığını ya da tekliğini ispatlamaz.
+
+`pde(u_t=u_xx+u_yy,u(0,y,t)=y^2+2t,u(1,y,t)=y^2+2t,u(x,0,t)=2t,u(x,1,t)=1+2t,u(x,y,0)=y^2)` için `u=y²+2t` elde edilir. Dalga denkleminde başlangıç hızı da hesaba katılır. Yöntem, yüzlerden kurulabilen ve denklemi sağlayan polinomlarla sınırlıdır.
+
+### Küresel minimum ve yuvarlama
+
+`optimize(x^2+2*y^2,x=0,y=0,constraint(x+y=1))` örneğinde `optimization.global_certificate` alanı `(2/3,1/3)` noktasında `2/3` minimumunu verir. Sayısal çözüm etkin kısıtları önerir. Dışbükeylik, uygunluk, çarpan işaretleri ve durağanlık rasyonel aritmetikle denetlenir. Amaç ikinci dereceden dışbükey, kısıtlar afin veya kutu biçiminde olmalıdır. Katsayıları tam sayı veya kesir olarak yazın. Tekil sistemlerde veya aritmetik sınırlar aşılırsa sertifika çıkmayabilir. Sayısal sonuç ve sertifika ayrı alanlardır.
+
+`certified(cbrt(-2),20)` ve `certified(\operatorname{normalcdf}(1),20)` desteklenir. `expm1`, `log1p`, `logistic` ve `sinc` için aynı `\operatorname` biçimini kullanın. Burada `sinc(x)=sin(x)/x` olarak tanımlanır.
 
 ## Yanıtın yorumlanması
 
