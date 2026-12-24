@@ -244,6 +244,35 @@ pub fn dsolve_latex(
     dsolve(&expr, f, v, ics)
 }
 
+/// Test an explicit polynomial ODE solution by exact substitution.
+/// None means the polynomial or rational representation was insufficient.
+pub fn check_polynomial_solution(
+    equation: &Expr,
+    func: &str,
+    var: &str,
+    solution: &OdeSolution,
+    ics: &[(f64, usize, f64)],
+) -> Option<bool> {
+    use crate::poly::{MultiPoly, UniPoly};
+    let Expr::Equation(lhs, _) = &solution.solution else { return None };
+    if !matches!(lhs.as_ref(), Expr::Var(v) if v == func) || func == var { return None; }
+    let mut residual = normalize_residual(equation, func);
+    let order = max_deriv_order(&residual, func);
+    if !(1..=8).contains(&order) || ics.iter().any(|&(_, n, _)| n > order) { return None; }
+    let mut p = UniPoly::from_expr(solution.rhs()?, var)?;
+    if p.degree() > 32 { return None; }
+    for i in 0..=order {
+        for &(x, n, y) in ics {
+            if i == n && p.eval_rational(crate::Rational::from_f64_exact(x)?)? != crate::Rational::from_f64_exact(y)? {
+                return Some(false);
+            }
+        }
+        residual = substitute(&residual, &canonical_deriv_var(func, i), &p.to_expr(var));
+        p = p.derivative()?;
+    }
+    Some(MultiPoly::from_expr(&residual)?.terms.is_empty())
+}
+
 /// Recheck the main branch by substitution and sampling. This does not
 /// establish uniqueness, completeness or validity of any additional branches.
 pub fn check_solution_samples(

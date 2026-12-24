@@ -63,7 +63,7 @@ Varsayılan domain real. Polinom denklemleri için complex ve integer da kullan�
 | `limit(abs(x)/x,x,0-)` | Soldan yaklaşma. Sağdan yaklaşma için 0+, sonsuzdaki limitler için inf ve -inf yazın. |
 | `integrate(exp(-x),x,0,inf)` | Sonsuz uçlarda sayısal denetim için yarı doğru sonlu aralığa dönüştürülür. İki sonsuz uç varsa integral sıfırda bölünür. |
 | `ode(y'=y,y(0)=2)` | Ana dalın türevleri ve başlangıç koşulları örneklerle denetlenir. Bu kontrol teklik veya tüm dalların eksiksizliği için ispat sağlamaz. |
-| `global_minimize(x^2-3*x,x,-2,2)` ve `maximize(sin(x),x,0,7)` | Kapalı aralıkta en çok ikinci dereceden rasyonel polinomlarda uçlar ve durağan nokta kesin karşılaştırılır. Diğer işlevlerde diferansiyel evrim ve yerel arama yalnız aday verir. Klasik minimize yerel yöntem olarak korunur. |
+| `global_minimize(x^2-3*x,x,-2,2)` ve `maximize(sin(x),x,0,7)` | Kapalı aralıkta en çok ikinci dereceden rasyonel polinomlarda uçlar ve durağan nokta kesin karşılaştırılır. Üçüncü pakette daha yüksek dereceler de denetlenir. Kesin kontrol yapılamadığında diferansiyel evrim ve yerel arama yalnız aday verir. Klasik minimize yerel yöntem olarak korunur. |
 
 JSON örnekleri
 
@@ -75,6 +75,45 @@ JSON örnekleri
 ~~~
 
 Her satır bağımsız bir istektir. Sonsuz sınırlar JSON sayısı olarak yazılamaz. Böyle durumlarda input alanına yukarıdaki tam komutu yazıp task alanını auto bırakın. direction alanı both, left veya right olabilir. Aynı koşulu hem komutta hem initial_conditions içinde vermeyin.
+
+## Üçüncü geliştirme paketi
+
+Bu komutları Rust'ta `solve` ile veya `rustmath-cli --to universal` üzerinden çalıştırabilirsiniz. Python ve WASM için aynı metni `solve_universal_json` çağrısına verin.
+
+| İşlem | Örnek |
+|---|---|
+| Matris programı | `matrix(\det\begin{pmatrix}1&2\\3&4\end{pmatrix})` |
+| Gradyan | `gradient(x^2*y,x,y)` |
+| Jacobian | `jacobian(x+y;x*y,x,y)` |
+| Hessian | `hessian(x^2+3*x*y-y^2,x,y)` |
+| Çok değişkenli limit | `mlimit(x*y+y^2,x,3,y,2)` |
+| Taylor ve Laurent | `taylor(exp(x),x,0,3)`, `laurent(1/x,x,0,3)` |
+| Laplace ve tersi | `laplace(t,t,s)`, `ilaplace(1/s,s,t)` |
+| Fourier ve tersi | `fourier(exp(-x^2),x,w)`, `ifourier(exp(-w^2),w,x)` |
+| Z ve tersi | `ztrans(1,n,z)`, `iztrans(z/(z-1),z,n)` |
+| Mellin ve Hankel | `mellin(exp(-x),x,s)`, `hankel(exp(-x^2),x,k,0)` |
+
+JSON isteklerinde `task` için matrix, gradient, jacobian, hessian, multi_limit, taylor, laurent, laplace, inverse_laplace, fourier, inverse_fourier, z_transform, inverse_z_transform, mellin veya hankel kullanılabilir. Her satır ayrı bir istektir.
+
+```json
+{"task":"jacobian","input":"x+y;x*y","variables":["x","y"]}
+{"task":"multi_limit","input":"x*y","variables":["x","y"],"coordinates":[2,3]}
+{"task":"taylor","input":"exp(x)","variable":"x","point":0,"order":3}
+{"task":"laplace","input":"t","variables":["t","s"]}
+{"task":"hankel","input":"exp(-x^2)","variables":["x","k"],"order":0}
+```
+
+Jacobian için işlevleri noktalı virgülle ayırın. `variables` sırası türevlerin sırasıdır. Dönüşümlerde ilk değişken kaynak, ikincisi hedeftir. Gradyan sütun vektörüdür. Vektör ve matris bileşenleri `components` içinde satır satır LaTeX olarak verilir. En fazla sekiz değişken ve sekiz Jacobian satırı desteklenir. Serilerde ve Hankel dönüşümünde `order` 0–16 arasında tam sayıdır. Matris programı kendi tanımlarını kullanır, dışarıdan `bindings` almaz.
+
+### Doğrulama kapsamı
+
+- **Kökler.** Uygun gerçel polinomlarda (derece en çok 12, ek varsayım yok) Sturm dizisi farklı kökleri sayar. `root_intervals` küçükten büyüğe sıralı rasyonel uç çiftleridir. Tek nokta bir kesin kökü gösterir. Aralıklar sayısal kök değerlerinin bütün basamaklarını garanti etmez. Kesin aritmetik sınırları aşılırsa aralık alanı atlanır.
+- **Eşitsizlikler.** Rasyonel doğrusal çarpanlara tamamen ayrılan polinomlarda derece 12'ye kadar katlılığa göre işaret denetlenir. Diğer biçimlerde genel işaret tablosu gerekebilir.
+- **Sistemler.** Doğrusal çözüm aileleri serbest değişkenlerin sıfır noktasında ve her baz vektöründe sınanır. Çelişkiler büyük rasyonellerle yeniden kontrol edilir.
+- **Limit ve integral.** Rasyonel fonksiyonların uygun limitleri ve polinomların çok değişkenli limitleri kesin aritmetikle değerlendirilir. Sonlu sınırlı polinom integrallerinde derece 64'e kadar ilkel fonksiyonun türevi ve uç değer farkı denetlenir.
+- **ODE.** Açık polinom çözüm dalı, sekizinci mertebeye ve 32. polinom derecesine kadar başlangıç koşullarıyla birlikte kesin olarak sınanabilir. Diğer dallarda örnek kontrolü kullanılabilir.
+- **Optimizasyon.** Derece 13'e kadar tek değişkenli polinomlarda tüm iç durağan noktalar rasyonel olarak bulunup sayıları doğrulanırsa uç noktalarla kesin karşılaştırma yapılır. Aksi durumda sayısal aday kısmi sonuçtur.
+- **Yeni işlemler.** Kısmi türevler merkezî farklarla, Laplace çiftleri uygun örneklerde sayısal integralle denetlenir. Matris sonuçları ve bağımsız kontrolü olmayan dönüşümler `Partial` döner. Seri çıktısı belirtilen derecede kesilir, kalan terime hata sınırı verilmez.
 
 ## Yanıtın yorumlanması
 

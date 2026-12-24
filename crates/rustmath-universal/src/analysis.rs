@@ -66,6 +66,12 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             if l.is_nan() || h.is_nan() || l == h && l.is_infinite() {
                 return Err(fail(Reason::Domain, "Geçersiz integral sınırları"));
             }
+            if let Some(y) = exact::integral(e, &v, l, h) {
+                a.step("Rasyonel ilkel fonksiyonun türevi ve uç değer farkı");
+                exact::scalar(a, y);
+                a.estimated_error = Some(0.);
+                return Ok(());
+            }
             if l.is_infinite() || h.is_infinite() {
                 a.step("Sonsuz uçlar için değişken dönüşümü");
             }
@@ -111,6 +117,11 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
                 (x, Direction::Right) => LimitPoint::Right(x),
             };
             a.step(format!("Limit noktası: {at:?}"));
+            if let Some(y) = exact::limit(e, &v, point) {
+                a.step("Polinom oranında sıfır mertebeleri veya baş katsayılar");
+                exact::scalar(a, y);
+                return Ok(());
+            }
             a.step("Sembolik limit ve yakın noktalarda kontrol");
             let mut result = rm::calculus::symbolic_limit_exact(e, &v, at);
             if matches!(result, LimitResult::Undefined(_)) {
@@ -227,8 +238,7 @@ fn scalar(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     Ok(())
 }
 
-// A polynomial of degree at most two attains its extrema at an endpoint
-// or the unique stationary point. Use checked rational arithmetic throughout.
+// Compare endpoints and all stationary points only after proving completeness.
 fn exact_extremum(
     e: &Expr,
     var: &str,
@@ -238,11 +248,14 @@ fn exact_extremum(
 ) -> Option<(rm::Rational, rm::Rational)> {
     use rm::Rational as R;
     let p = rm::poly::UniPoly::from_expr(e, var)?;
-    if p.degree() > 2 {
+    if p.degree() > 13 {
         return None;
     }
     let (lo, hi) = (R::from_f64_exact(l)?, R::from_f64_exact(h)?);
     let mut points = vec![lo, hi];
+    if p.degree() > 2 {
+        points.extend(exact::critical(&p, l, h)?);
+    }
     if p.degree() == 2 {
         let x = (-p.coeffs[1] / (R::from_int(2) * p.coeffs[2])?)?;
         if (lo..=hi).contains(&x) {
@@ -266,7 +279,7 @@ fn global(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     let v = a.variable.clone();
     let max = q.task == Task::Maximize;
     if let Some((x, y)) = exact_extremum(e, &v, l, h, max) {
-        a.step("Uç noktalar ve durağan noktanın kesin karşılaştırması");
+        a.step("Uç noktalar ve tüm durağan noktaların kesin karşılaştırması");
         a.value = Some(y.to_f64());
         a.assignments.insert(v.clone(), x.to_string());
         a.success(format!("{v} = {x}, f = {y}"), Evidence::Exact);

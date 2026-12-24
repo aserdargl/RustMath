@@ -436,3 +436,12 @@ fn universal_wire_roundtrip() {
         assert_eq!(answer["roots"].as_array().unwrap().len(), 2);
     }
 }
+
+#[test]
+fn universal_calculus_and_isolation() {
+    let read = |input| serde_json::from_str::<serde_json::Value>(&solve_universal_json(input)).unwrap();
+    let jac = read("jacobian(x+y;2*x-y,x,y)");
+    assert_eq!(jac["variables"], serde_json::json!(["x", "y"]));
+    assert_eq!(jac["components"][1][0], "2");
+    assert_eq!(read("x^2=2")["root_intervals"].as_array().unwrap().len(), 2);
+}

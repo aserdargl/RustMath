@@ -10,6 +10,8 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 
 [İkinci çözücü paketi](crates/rustmath-universal/README.md#ikinci-geliştirme-paketi) parametreli doğrusal ve ikinci derece denklemleri, aralıkta kök aramayı, eşitsizlik kesişimlerini, dikdörtgen doğrusal sistemleri, tek yönlü limitleri, uygunsuz integralleri, ODE başlangıç koşullarını ve sınırlı aralıkta optimizasyonu kapsar. `solve(sin(x)=0,x,314,315)`, `ode(y'=y,y(0)=2)` ve `global_minimize(2*x^2-3*x,x,-2,2)` örneklerini deneyebilirsiniz.
 
+[Üçüncü çözücü paketi](crates/rustmath-universal/README.md#üçüncü-geliştirme-paketi) matris programlarını, çok değişkenli türev ve limitleri, serileri ve dönüşümleri ekler. `jacobian(x+y;x*y,x,y)` örneğini deneyin. Uygun polinomlarda çözücü farklı gerçel kökleri bağımsız olarak sayar ve rasyonel uçlu aralıkları `root_intervals` alanında verir.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.

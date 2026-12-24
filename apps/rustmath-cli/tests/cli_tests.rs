@@ -240,3 +240,15 @@ fn universal_modes_return_structured_answers() {
         assert_eq!(answer["roots"].as_array().unwrap().len(), roots, "{answer}");
     }
 }
+
+#[test]
+fn universal_cli_exposes_components_and_intervals() {
+    let solve = |input| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+            .args(["--to", "universal", input]).output().unwrap();
+        assert!(output.status.success(), "{input}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(solve("hessian(x*y,x,y)")["components"][0][1], "1");
+    assert_eq!(solve("x^2=2")["root_intervals"].as_array().unwrap().len(), 2);
+}

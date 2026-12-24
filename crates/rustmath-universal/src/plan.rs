@@ -47,6 +47,13 @@ fn unpack(q: &mut Request) -> Run {
         .split_once('(')
         .and_then(|(a, b)| b.strip_suffix(')').map(|b| (a.trim(), b)))
     {
+        if let Some(task) = advanced::operation(op) {
+            let args = arguments(body)?;
+            let mut parsed = q.clone();
+            advanced::unpack(&mut parsed, task, &args)?;
+            *q = parsed;
+            return Ok(());
+        }
         let task = match op {
             "solve" => Task::Equation,
             "diff" => Task::Derivative,
@@ -147,10 +154,11 @@ pub fn classify(input: &str) -> Result<Task, String> {
 fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     unpack(q)?;
     a.task = q.task;
-    if q.task == Task::Ode {
+    advanced::validate(q)?;
+    if matches!(q.task, Task::Ode | Task::Matrix) {
         return Ok(vec![]);
     }
-    let exprs = if q.task == Task::System {
+    let exprs = if matches!(q.task, Task::System | Task::Jacobian) {
         q.input.split(';').map(parse).collect::<Run<Vec<_>>>()?
     } else {
         vec![parse(&q.input)?]
@@ -316,7 +324,7 @@ fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
                 | Task::Maximize
                 | Task::Equation
         )
-        || q.point.is_some() && q.task != Task::Limit
+        || q.point.is_some() && !matches!(q.task, Task::Limit | Task::Taylor | Task::Laurent)
     {
         return Err(fail(
             Reason::Syntax,
@@ -402,8 +410,21 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
     };
     a.step(format!("Sınıflandırma: {:?}", a.task));
     let ctx = context(q, a, &es)?;
+    if advanced::handles(q.task) {
+        return advanced::compute(q, a, &es);
+    }
     match q.task {
-        Task::Equation => roots::equation(&es[0], q, a),
+        Task::Equation => {
+            let result = roots::equation(&es[0], q, a);
+            if q.domain == Domain::Real
+                && !q.assumptions.contains_key(&a.variable)
+                && (result.is_ok() || matches!(result, Err((Reason::IncompleteSearch, _))))
+                && exact::certify_roots(&es[0], q, a)?
+            {
+                return Ok(());
+            }
+            result
+        }
         Task::Inequality => {
             let Expr::Compare(l, op, r) = &es[0] else {
                 return Err(fail(Reason::Syntax, "Eşitsizlik gerekli"));
@@ -411,6 +432,15 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             if let Some(s) = linear_comparison(l, *op, r, &a.variable) {
                 a.step("Doğrusal eşitsizlik, tam kesirle sınır ve işaret");
                 a.success(s, Evidence::Exact);
+                return Ok(());
+            }
+            if let Some(s) = exact::signs(l, *op, r, &a.variable) {
+                a.step("Tam çarpanlara ayırma ve kök katlılıklarından işaret denetimi");
+                let empty = s == r"\emptyset";
+                a.success(s, Evidence::Exact);
+                if empty {
+                    a.status = Status::NoSolution;
+                }
                 return Ok(());
             }
             a.step("İşaret tablosu");
@@ -457,13 +487,13 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 let values = match solution {
                     Linear::Unique(values) => values,
                     Linear::Empty => {
-                        a.step("Genişletilmiş matrisin satır indirgemesinde çelişki");
+                        a.step("Genişletilmiş matris çelişkisi büyük rasyonellerle doğrulandı");
                         a.success("∅".into(), Evidence::Exact);
                         a.status = Status::NoSolution;
                         return Ok(());
                     }
                     Linear::Family(pivots, free) => {
-                        a.step("Kesin satır indirgeme ve serbest değişkenler");
+                        a.step("Serbest değişkenler için başlangıç noktası ve baz vektörlerinde kesin sağlama");
                         a.condition(format!("{} ∈ ℝ", free.join(", ")));
                         a.assignments = pivots;
                         let mut rows: Vec<_> = a
@@ -540,11 +570,24 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             }
             let sol = rm::ode::dsolve(&expr, &func, var, &ics).map_err(missing)?;
             a.step(sol.method.clone());
-            let verified = rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
+            let symbolic = rm::ode::check_polynomial_solution(&expr, &func, var, &sol, &ics);
+            if symbolic == Some(false) {
+                return Err(fail(
+                    Reason::FailedCheck,
+                    "Polinom dalı denklemi veya başlangıç koşulunu sağlamadı",
+                ));
+            }
+            if symbolic == Some(true) {
+                a.step("Ana çözümün polinom kalanı ve başlangıç koşulları kesin denetlendi");
+            }
+            let verified = symbolic == Some(true)
+                || rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
             a.step("Ana dalın türevlerini denklemde ve başlangıç koşullarında denetleme");
             a.success(
                 sol.to_latex(),
-                if verified {
+                if symbolic == Some(true) {
+                    Evidence::Exact
+                } else if verified {
                     Evidence::Sampled
                 } else {
                     Evidence::Unchecked
@@ -665,9 +708,35 @@ fn linear_system(es: &[Expr]) -> Option<Linear> {
     for (row, y) in rows.iter_mut().zip(rhs) {
         row.push(y);
     }
-    let (reduced, _) = rm::linalg::RationalMatrix::new(rows).ok()?.rref().ok()?;
-    let vars: Vec<_> = vars.into_iter().collect();
+    let (reduced, _) = rm::linalg::RationalMatrix::new(rows.clone())
+        .ok()?
+        .rref()
+        .ok()?;
     let n = vars.len();
+    if reduced
+        .data
+        .iter()
+        .any(|r| r[..n].iter().all(|x| x.is_zero()) && !r[n].is_zero())
+    {
+        let big = rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(rm::BigRational::from_rational)
+                    .collect()
+            })
+            .collect();
+        let (check, _) = rm::linalg::BigRationalMatrix::new(big).ok()?.rref().ok()?;
+        return check
+            .data
+            .iter()
+            .any(|r| r[..n].iter().all(|x| x.is_zero()) && !r[n].is_zero())
+            .then_some(Linear::Empty);
+    }
+    if !exact::affine(&rows, &reduced.data, n)? {
+        return None;
+    }
+    let vars: Vec<_> = vars.into_iter().collect();
     let mut values = HashMap::new();
     let mut pivots = BTreeMap::new();
     for row in reduced.data {

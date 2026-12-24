@@ -21,6 +21,11 @@ assert json.loads(rustmath_py.solve_universal_json("x^2=4"))["status"] == "Solve
 request = json.dumps({"input": "x^2+1=0", "domain": "complex"})
 assert sorted(r["im"] for r in json.loads(rustmath_py.solve_universal_json(request))["roots"]) == [-1, 1]
 
+jac = json.loads(rustmath_py.solve_universal_json("jacobian(x+y;2*x-y,x,y)"))
+assert jac["variables"] == ["x", "y"]
+assert jac["components"] == [["1", "1"], ["2", "-1"]]
+assert len(json.loads(rustmath_py.solve_universal_json("x^2=2"))["root_intervals"]) == 2
+
 KEYS = ("x_min", "x_max", "y_min", "y_max")
 DOCUMENT = {"blocks": [
     {"kind": "text", "text": "not"},

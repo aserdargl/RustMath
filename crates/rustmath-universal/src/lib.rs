@@ -2,8 +2,10 @@
 use rustmath_core::{self as rm, Assumption, AssumptionContext, Expr, expr_to_latex as tex};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+mod advanced;
 mod analysis;
 mod editor;
+mod exact;
 mod plan;
 mod roots;
 pub mod verification;
@@ -27,6 +29,21 @@ pub enum Task {
     GlobalMinimize,
     Maximize,
     Ode,
+    Matrix,
+    Gradient,
+    Jacobian,
+    Hessian,
+    MultiLimit,
+    Taylor,
+    Laurent,
+    Laplace,
+    InverseLaplace,
+    Fourier,
+    InverseFourier,
+    ZTransform,
+    InverseZTransform,
+    Mellin,
+    Hankel,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +67,9 @@ pub struct Request {
     pub input: String,
     pub task: Task,
     pub variable: Option<String>,
+    pub variables: Vec<String>,
+    pub coordinates: Vec<f64>,
+    pub order: Option<u32>,
     pub domain: Domain,
     pub assumptions: BTreeMap<String, Vec<Assumption>>,
     pub bindings: BTreeMap<String, f64>,
@@ -65,6 +85,9 @@ impl Default for Request {
             input: String::new(),
             task: Task::Auto,
             variable: None,
+            variables: vec![],
+            coordinates: vec![],
+            order: None,
             domain: Domain::Real,
             assumptions: BTreeMap::new(),
             bindings: BTreeMap::new(),
@@ -127,12 +150,18 @@ pub struct Answer {
     pub result: String,
     pub value: Option<f64>,
     pub roots: Vec<Root>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub root_intervals: Vec<[String; 2]>,
     pub assignments: BTreeMap<String, String>,
     pub conditions: Vec<String>,
     pub trace: Vec<String>,
     pub reason: Option<Reason>,
     pub message: Option<String>,
     pub estimated_error: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<String>,
     #[serde(skip)]
     pub expression: Option<Expr>,
 }
@@ -154,12 +183,15 @@ impl Answer {
             result: String::new(),
             value: None,
             roots: vec![],
+            root_intervals: vec![],
             assignments: BTreeMap::new(),
             conditions: vec![],
             trace: vec![],
             reason: None,
             message: None,
             estimated_error: None,
+            components: vec![],
+            variables: vec![],
             expression: None,
         }
     }
@@ -281,7 +313,9 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.message = Some(msg);
         out.result.clear();
         out.roots.clear();
+        out.root_intervals.clear();
         out.assignments.clear();
+        out.components.clear();
         out.value = None;
         out.expression = None;
         out.evidence = Evidence::Unchecked;

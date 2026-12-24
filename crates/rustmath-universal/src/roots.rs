@@ -373,6 +373,18 @@ fn polynomial(mut p: UniPoly, e: &Expr, q: &Request, a: &mut Answer) -> Run {
         a.partial(Reason::IncompleteSearch, "Kalan çarpan çözülemedi");
         return Ok(());
     }
+    // Repeated irrational roots destabilize simultaneous floating point iteration.
+    // The API returns distinct roots, so iterate on the square-free part.
+    if p.degree() <= 12
+        && let Some(d) = p.derivative()
+        && let Some(gcd) = p.gcd(&d)
+        && gcd.degree() > 0
+        && let Some((square, rem)) = p.div_rem(&gcd)
+        && rem.is_zero()
+    {
+        a.step("Sayısal aramadan önce katlı çarpanları ayırma");
+        p = square;
+    }
     let coeff: Vec<_> = p.coeffs.iter().map(|r| r.to_f64()).collect();
     a.step("Sayısal karmaşık kökler, katsayıları yeniden kurma ve yerine koyma");
     // Balance constant and leading terms before the underlying solver's
