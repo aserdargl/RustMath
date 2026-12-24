@@ -32,6 +32,8 @@ void rustmath_qt_save_studio(void* studio);
 void rm_drop_studio_engine(RustMathEngine* engine);
 void rm_bind_worksheet_row(RustMathEngine* e, size_t row, const char* id);
 char* rm_studio_session(const RustMathEngine* engine);
+// Significant digits of displayed results, 0 = automatic. Stored values stay unrounded.
+void rm_set_result_digits(RustMathEngine* engine, int32_t digits);
 char* rm_sheet_badges(const RustMathEngine* engine);
 int32_t rm_restore_studio_session(RustMathEngine* engine, const char* json);
 

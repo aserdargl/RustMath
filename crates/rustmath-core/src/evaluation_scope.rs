@@ -26,6 +26,30 @@ pub fn format_f64(v: f64) -> String {
         .to_string()
 }
 
+/// `v` with at most `digits` significant digits; `None` keeps the automatic format.
+/// A computed `f64` carries about 15 digits, so larger requests stop there.
+pub fn format_digits(v: f64, digits: Option<u32>) -> String {
+    let Some(digits) = digits else { return format_f64(v) };
+    if !v.is_finite() || (v.fract() == 0.0 && v.abs() < 1e15) {
+        return format_f64(v);
+    }
+    let digits = digits.clamp(1, 15);
+    let text = format!("{:.*e}", digits as usize - 1, v);
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    crate::precision::place_digits(mantissa, exponent.parse().unwrap_or(0), digits)
+}
+
+/// Shorten the decimal coefficients of a symbolic answer for display.
+fn round_coefficients(expr: &Expr, digits: Option<u32>) -> Expr {
+    match (expr, digits) {
+        (_, None) => expr.clone(),
+        (Expr::Num(v), Some(n)) if v.is_finite() && v.fract() != 0.0 => {
+            Expr::Num(format!("{:.*e}", n.clamp(1, 15) as usize - 1, v).parse().unwrap_or(*v))
+        }
+        _ => expr.map_children(&mut |child| round_coefficients(child, digits)),
+    }
+}
+
 pub fn split_assignment(input: &str) -> Option<(&str, &str)> {
     for token in [":=", "≔", r"\coloneqq", r"\coloneq"] {
         if let Some((left, right)) = input.split_once(token) {
@@ -146,11 +170,11 @@ fn display_symbols(text: &str) -> MathList {
     MathList::from_nodes(text.chars().map(Node::char_symbol).collect())
 }
 
-fn matrix_nodes(m: &Matrix) -> MathList {
+fn matrix_nodes(m: &Matrix, digits: Option<u32>) -> MathList {
     MathList::single(Node::Matrix {
         kind: MatrixKind::Bracket,
         rows: m.data.iter().map(|values| values.iter()
-            .map(|v| display_symbols(&format_f64(*v))).collect()).collect(),
+            .map(|v| display_symbols(&format_digits(*v, digits))).collect()).collect(),
     })
 }
 
@@ -239,6 +263,15 @@ pub struct Scope {
     failed: std::collections::HashSet<String>,
     pub dependencies: HashMap<usize, Vec<usize>>,
     pub approximate: Option<f64>,
+    /// Significant digits of displayed results; `None` is the automatic format. Only the
+    /// display is rounded: later rows always continue with the full value.
+    pub digits: Option<u32>,
+    fraction: Option<Rational>,
+    // Closed expressions behind rounded values, kept only while `digits` is set.
+    precise: HashMap<String, Expr>,
+    // Functions and symbolic names whose stored formula contains a rounded value.
+    rounded: std::collections::HashSet<String>,
+    precise_functions: HashMap<String, (Vec<String>, Expr)>,
 }
 
 const RESERVED_FUNCTION_NAMES: &[&str] = &[
@@ -442,6 +475,24 @@ fn collect_called_names(expr: &Expr, out: &mut BTreeSet<String>) {
         collect_called_names(child, out);
         Expr::Num(0.0)
     });
+}
+
+/// Whether an expression is small enough to evaluate with many digits on every refresh.
+fn affordable(expr: &Expr, budget: &mut i64) -> bool {
+    if let Expr::Sum { start, end, .. } | Expr::Prod { start, end, .. } = expr {
+        let none = HashMap::new();
+        match (eval(start, &none), eval(end, &none)) {
+            (Ok(a), Ok(b)) if (b - a).abs() <= 200.0 => *budget -= 5 * (b - a).abs() as i64,
+            _ => return false,
+        }
+    }
+    *budget -= 1;
+    let mut ok = *budget > 0 && !matches!(expr, Expr::Integral { .. });
+    expr.map_children(&mut |child| {
+        ok = ok && affordable(child, budget);
+        Expr::Num(0.0)
+    });
+    ok
 }
 
 enum MatVal {
@@ -663,12 +714,12 @@ fn eval_matrix_expr(expr: &Expr, scope: &Scope) -> Result<MatVal, String> {
     }
 }
 
-fn format_matrix_compact(m: &Matrix) -> String {
+fn format_matrix_compact(m: &Matrix, digits: Option<u32>) -> String {
     let rows: Vec<String> = m
         .data
         .iter()
         .map(|r| {
-            let vals: Vec<String> = r.iter().map(|&v| format_f64(v)).collect();
+            let vals: Vec<String> = r.iter().map(|&v| format_digits(v, digits)).collect();
             format!("[{}]", vals.join(", "))
         })
         .collect();
@@ -713,6 +764,9 @@ impl Scope {
     pub fn clear_binding(&mut self, name: &str) {
         self.numeric.remove(name);
         self.exact.remove(name);
+        self.precise.remove(name);
+        self.rounded.remove(name);
+        self.precise_functions.remove(name);
         self.symbolic.remove(name);
         self.quantities.remove(name);
         self.complex_vars.remove(name);
@@ -728,6 +782,9 @@ impl Scope {
         }
         self.failed.remove(&name);
         self.exact.remove(&name);
+        self.precise.remove(&name);
+        self.rounded.remove(&name);
+        self.precise_functions.remove(&name);
         self.symbolic.remove(&name);
         self.quantities.remove(&name);
         self.complex_vars.remove(&name);
@@ -737,6 +794,83 @@ impl Scope {
             self.exact.insert(name.clone(), r);
         }
         self.numeric.insert(name, value);
+    }
+
+    /// Bind a computed value. It is no exact decimal, but `sqrt(2)^2` still counts as 2.
+    fn bind_computed(&mut self, name: &str, value: f64) {
+        let whole = value.round();
+        if whole != 0.0 && (value - whole).abs() <= 1e-13 * whole.abs() {
+            return self.bind_numeric(name.into(), whole);
+        }
+        self.bind_numeric(name.into(), value);
+        if value != 0.0 {
+            self.exact.remove(name);
+        self.precise.remove(name);
+        self.rounded.remove(name);
+        self.precise_functions.remove(name);
+        }
+    }
+
+    /// `list` with every rounded name replaced by its definition and decimal literals kept
+    /// exact. `None` when some name is known only as a rounded value.
+    fn precise_expression(&self, list: &MathList, params: &[String]) -> Option<Expr> {
+        self.digits?;
+        let mut list = list.clone();
+        crate::precision::preserve_literals(&mut list).ok()?;
+        let expr = mathlist_to_expr(&list).ok()?;
+        let mut called = BTreeSet::new();
+        collect_called_names(&expr, &mut called);
+        if called.iter().any(|f| self.functions.contains_key(f) && !self.precise_functions.contains_key(f)) {
+            return None;
+        }
+        let expr = expand_user_functions(&expr, &self.precise_functions, 0);
+        let mut vars = BTreeSet::new();
+        crate::cas::collect_vars(&expr, &mut vars);
+        let mut bindings = Vec::new();
+        for var in vars.iter().filter(|var| !params.contains(var)) {
+            if let Some(value) = self.precise.get(var) {
+                bindings.push((var.as_str(), value));
+            } else if self.is_bound(var) && !self.exact.contains_key(var) {
+                return None;
+            }
+        }
+        let expr = substitute_many(&expr, &bindings);
+        // Chained definitions can grow exponentially, and long sums are slow at every refresh.
+        let mut budget = 2000;
+        affordable(&expr, &mut budget).then_some(expr)
+    }
+
+    /// Whether a formula depends on a value that is only known rounded.
+    fn uses_rounded<'a>(&self, mut names: impl Iterator<Item = &'a String>) -> bool {
+        names.any(|name| {
+            self.rounded.contains(name)
+                || (self.numeric.contains_key(name) && !self.exact.contains_key(name))
+        })
+    }
+
+    /// Text of a computed value with the requested digits, proven where the certified
+    /// evaluator reaches and otherwise limited to what `f64` holds.
+    fn computed_text(&self, value: f64, precise: Option<&Expr>) -> String {
+        let proven = self.digits.zip(precise).and_then(|(digits, expr)| {
+            // Both routes must read the formula alike before the digits are trusted.
+            let same = eval(expr, &self.numeric).ok()?;
+            if (same - value).abs() > 1e-9 * value.abs().max(1e-6) {
+                return None;
+            }
+            let exact = self.exact.iter()
+                .map(|(k, r)| (k.clone(), crate::BigRational::from_rational(*r))).collect();
+            crate::precision::significant_text(expr, &exact, digits, value)
+        });
+        proven.unwrap_or_else(|| format_digits(value, self.digits))
+    }
+
+    /// Decimal companion of an exact fraction (see `approximate`).
+    pub fn approximate_text(&self) -> Option<String> {
+        let v = self.approximate?;
+        self.digits.zip(self.fraction).and_then(|(digits, r)| {
+            let ratio = Expr::Div(Box::new(Expr::ExactInt(r.num.to_string())), Box::new(Expr::ExactInt(r.den.to_string())));
+            crate::precision::significant_text(&ratio, &HashMap::new(), digits, v)
+        }).or_else(|| Some(format_digits(v, self.digits)))
     }
 
     /// Resolve worksheet aliases and named functions without flattening editor nodes.
@@ -811,6 +945,9 @@ impl Scope {
     fn clear_non_symbolic(&mut self, name: &str) {
         self.numeric.remove(name);
         self.exact.remove(name);
+        self.precise.remove(name);
+        self.rounded.remove(name);
+        self.precise_functions.remove(name);
         self.symbolic.remove(name);
         self.quantities.remove(name);
         self.complex_vars.remove(name);
@@ -861,6 +998,7 @@ impl Scope {
         -> (String, String, String, String, bool)
     {
         let export = native.is_none();
+        let digits = self.digits;
         let source_to_latex = |s: &str| if export { source_to_latex(s) } else { String::new() };
         let mut notation = |list: &MathList| {
             if let Some(out) = native.as_deref_mut() {
@@ -871,6 +1009,7 @@ impl Scope {
             }
         };
         self.approximate = None;
+        self.fraction = None;
         self.dependencies.insert(row, Vec::new());
         let source = source.trim();
         if source.is_empty() {
@@ -893,6 +1032,8 @@ impl Scope {
                 .cloned()
                 .collect();
             aliases.extend(params.iter().cloned());
+            let body_list = coalesce_known_aliases(
+                &editor.and_then(definition_body).unwrap_or_else(|| parse_auto(rhs)), &aliases);
             let parsed = if let Some(body) = editor.and_then(definition_body) {
                 mathlist_to_expr(&coalesce_known_aliases(&body, &aliases))
             } else {
@@ -905,6 +1046,11 @@ impl Scope {
 
             match parsed {
                 Ok(mut ast) => {
+                    // `ast` may already have its calls expanded.
+                    let mut source_calls = BTreeSet::new();
+                    if let Ok(body) = mathlist_to_expr(&body_list) {
+                        collect_called_names(&body, &mut source_calls);
+                    }
                     ast = expand_user_functions(&ast, &self.functions, 0);
                     let mut vars = BTreeSet::new();
                     crate::cas::collect_vars(&ast, &mut vars);
@@ -929,6 +1075,8 @@ impl Scope {
                         self.clear_non_symbolic(fn_name);
                         return (full_ltx, String::new(), String::new(), format!("Hatalı tanım: {bad}"), true);
                     }
+                    let rounded = self.uses_rounded(
+                        vars.iter().chain(&source_calls).filter(|name| !params.contains(name)));
                     for var in vars {
                         if params.contains(&var) {
                             continue;
@@ -940,11 +1088,18 @@ impl Scope {
                         }
                     }
                     let simplified = simplify(&ast);
-                    let ml = expr_to_mathlist(&simplified);
+                    let ml = expr_to_mathlist(&round_coefficients(&simplified, digits));
+                    let precise = self.precise_expression(&body_list, &params);
                     self.clear_non_symbolic(fn_name);
                     self.failed.remove(fn_name);
                     self.definitions.insert(fn_name.into(), row);
                     self.functions.insert(fn_name.into(), (params.clone(), simplified));
+                    if rounded {
+                        self.rounded.insert(fn_name.into());
+                    }
+                    if let Some(body) = precise {
+                        self.precise_functions.insert(fn_name.into(), (params.clone(), body));
+                    }
                     let body_txt = to_unicode_plain(&ml);
                     let body_ltx = notation(&ml);
                     return (
@@ -1004,15 +1159,15 @@ impl Scope {
                         self.matrices.insert(name.into(), m.clone());
                         (
                             full_ltx,
-                            format!("{name} = {}", format_matrix_compact(&m)),
-                            format!("{lhs} = {}", if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }),
+                            format!("{name} = {}", format_matrix_compact(&m, digits)),
+                            format!("{lhs} = {}", if export && digits.is_none() { m.to_latex() } else { notation(&matrix_nodes(&m, digits)) }),
                             String::new(),
                             true,
                         )
                     }
                     Ok(MatVal::Scalar(v)) => {
-                        self.bind_numeric(name.into(), v);
-                        let txt = format_f64(v);
+                        self.bind_computed(name, v);
+                        let txt = format_digits(v, digits);
                         (full_ltx, format!("{name} = {txt}"), format!("{lhs} = {txt}"), String::new(), true)
                     }
                     Err(e) => {
@@ -1023,9 +1178,9 @@ impl Scope {
                 };
             } else {
                 return match mat_res {
-                    Ok(MatVal::Mat(m)) => (latex, format_matrix_compact(&m), if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }, String::new(), false),
+                    Ok(MatVal::Mat(m)) => (latex, format_matrix_compact(&m, digits), if export && digits.is_none() { m.to_latex() } else { notation(&matrix_nodes(&m, digits)) }, String::new(), false),
                     Ok(MatVal::Scalar(v)) => {
-                        let txt = format_f64(v);
+                        let txt = format_digits(v, digits);
                         (latex, txt.clone(), txt, String::new(), false)
                     }
                     Err(e) => (latex, String::new(), String::new(), e, false),
@@ -1040,14 +1195,23 @@ impl Scope {
             mathlist_to_expr(&rhs_list)
         };
         enum EvalOutcome {
-            Scalar(String, String),
+            Exact(Rational, String),
+            Computed(f64, String, Option<Expr>),
             Matrix(Matrix),
             Quantity(Quantity, Option<String>),
             Complex(Complex),
             Symbolic(Expr, String, String),
         }
 
+        let mut rounded = false;
         let result: Result<EvalOutcome, String> = parsed.and_then(|mut ast| {
+            let mut names = BTreeSet::new();
+            crate::cas::collect_vars(&ast, &mut names);
+            collect_called_names(&ast, &mut names);
+            if let Ok(written) = mathlist_to_expr(&rhs_list) {
+                collect_called_names(&written, &mut names);
+            }
+            rounded = self.uses_rounded(names.iter());
             ast = expand_user_functions(&ast, &self.functions, 0);
             let mut vars = BTreeSet::new();
             crate::cas::collect_vars(&ast, &mut vars);
@@ -1085,8 +1249,7 @@ impl Scope {
                 match eval_matrix_expr(&ast, self) {
                     Ok(MatVal::Mat(m)) => return Ok(EvalOutcome::Matrix(m)),
                     Ok(MatVal::Scalar(v)) if v.is_finite() => {
-                        let txt = format_f64(v);
-                        return Ok(EvalOutcome::Scalar(txt.clone(), txt));
+                        return Ok(EvalOutcome::Computed(v, format_digits(v, digits), None));
                     }
                     Ok(MatVal::Scalar(_)) => return Err("Tanımsız sonuç".into()),
                     Err(e) => return Err(e),
@@ -1128,9 +1291,10 @@ impl Scope {
                     }
 
             // Exact rational evaluation before f64 simplification
-            if let Some(r) = eval_exact_rational(&ast, &self.exact) {
+            if !rounded && let Some(r) = eval_exact_rational(&ast, &self.exact) {
                 if r.den != 1 {
                     self.approximate = Some(r.to_f64());
+                    self.fraction = Some(r);
                 }
                 let display = if export {
                     format_rational_latex(&r)
@@ -1146,13 +1310,14 @@ impl Scope {
                     });
                     notation(&list)
                 };
-                return Ok(EvalOutcome::Scalar(format_rational(&r), display));
+                return Ok(EvalOutcome::Exact(r, display));
             }
 
             match eval(&ast, &self.numeric) {
                 Ok(v) if v.is_finite() => {
-                    let txt = format_f64(v);
-                    Ok(EvalOutcome::Scalar(txt.clone(), txt))
+                    let precise = self.precise_expression(&rhs_list, &[]);
+                    let txt = self.computed_text(v, precise.as_ref());
+                    Ok(EvalOutcome::Computed(v, txt, precise))
                 }
                 Ok(_) => Err("Tanımsız sonuç".into()),
                 Err(error) => {
@@ -1188,7 +1353,7 @@ impl Scope {
                         }
                     }
                     let simplified = simplify(&ast);
-                    let ml = expr_to_mathlist(&simplified);
+                    let ml = expr_to_mathlist(&round_coefficients(&simplified, digits));
                     Ok(EvalOutcome::Symbolic(
                         simplified,
                         to_unicode_plain(&ml),
@@ -1204,7 +1369,7 @@ impl Scope {
                 return Err(error);
             }
             let defs: HashMap<String, MathList> =
-                self.matrices.iter().map(|(k, m)| (k.clone(), matrix_nodes(m))).collect();
+                self.matrices.iter().map(|(k, m)| (k.clone(), matrix_nodes(m, None))).collect();
             let list = crate::matrix_expr::substitute_symbols(&rhs_list, &defs);
             if !crate::matrix_expr::contains_matrix_anywhere(&list) {
                 return Err(error);
@@ -1214,8 +1379,8 @@ impl Scope {
             let number = |e: &Expr| eval(e, &HashMap::new()).ok().filter(|v| v.is_finite());
             match &value {
                 MatValue::Scalar(e) if number(e).is_some() => {
-                    let txt = format_f64(number(e).unwrap_or_default());
-                    return Ok(EvalOutcome::Scalar(txt.clone(), txt));
+                    let v = number(e).unwrap_or_default();
+                    return Ok(EvalOutcome::Computed(v, format_digits(v, digits), None));
                 }
                 MatValue::Matrix(rows) => {
                     let data: Option<Vec<Vec<f64>>> = rows.iter().map(|r| r.iter().map(number).collect()).collect();
@@ -1244,15 +1409,18 @@ impl Scope {
             let lhs = source_to_latex(name);
             latex = format!("{lhs} = {latex}");
             match result {
-                Ok(EvalOutcome::Scalar(v, l)) => {
-                    if let Ok(r) = v.parse::<f64>() {
-                        self.bind_numeric(name.into(), r);
-                    } else if let Some((num_s, den_s)) = v.split_once('/')
-                        && let (Ok(num), Ok(den)) = (num_s.parse::<i128>(), den_s.parse::<i128>())
-                            && let Some(r) = Rational::new(num, den) {
-                                self.bind_numeric(name.into(), r.to_f64());
-                                self.exact.insert(name.into(), r);
-                            }
+                Ok(EvalOutcome::Computed(v, text, precise)) => {
+                    self.bind_computed(name, v);
+                    // The definition must not refer to the name it is stored under.
+                    if let Some(expr) = precise.filter(|_| !self.exact.contains_key(name)) {
+                        self.precise.insert(name.into(), expr);
+                    }
+                    (latex, format!("{name} = {text}"), format!("{lhs} = {text}"), String::new(), true)
+                }
+                Ok(EvalOutcome::Exact(r, l)) => {
+                    self.bind_numeric(name.into(), r.to_f64());
+                    self.exact.insert(name.into(), r);
+                    let v = format_rational(&r);
                     (latex, format!("{name} = {v}"), format!("{lhs} = {l}"), String::new(), true)
                 }
                 Ok(EvalOutcome::Matrix(m)) => {
@@ -1260,8 +1428,8 @@ impl Scope {
                     self.matrices.insert(name.into(), m.clone());
                     (
                         latex,
-                        format!("{name} = {}", format_matrix_compact(&m)),
-                        format!("{lhs} = {}", if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }),
+                        format!("{name} = {}", format_matrix_compact(&m, digits)),
+                        format!("{lhs} = {}", if export && digits.is_none() { m.to_latex() } else { notation(&matrix_nodes(&m, digits)) }),
                         String::new(),
                         true,
                     )
@@ -1270,16 +1438,16 @@ impl Scope {
                     self.clear_non_symbolic(name);
                     self.quantities.insert(name.into(), q.clone());
                     let pretty = if let Some(u) = target {
-                        format!("{} {}", format_f64(q.convert_to(&u).unwrap_or(q.si_value)), u)
+                        format!("{} {}", format_digits(q.convert_to(&u).unwrap_or(q.si_value), digits), u)
                     } else {
-                        q.format_pretty()
+                        q.format_with_digits(digits)
                     };
                     (latex, format!("{name} = {pretty}"), format!("{lhs} = {pretty}"), String::new(), true)
                 }
                 Ok(EvalOutcome::Complex(c)) => {
                     self.clear_non_symbolic(name);
                     self.complex_vars.insert(name.into(), c);
-                    let txt = c.format_cartesian();
+                    let txt = c.format_with_digits(digits);
                     (latex, format!("{name} = {txt}"), format!("{lhs} = {txt}"), String::new(), true)
                 }
                 Ok(EvalOutcome::Symbolic(simplified, plain, ltx)) => {
@@ -1292,6 +1460,9 @@ impl Scope {
                     }
                     self.clear_non_symbolic(name);
                     self.symbolic.insert(name.into(), simplified);
+                    if rounded {
+                        self.rounded.insert(name.into());
+                    }
                     (latex, format!("{name} = {plain}"), format!("{lhs} = {ltx}"), String::new(), true)
                 }
                 Err(e) => {
@@ -1301,18 +1472,19 @@ impl Scope {
             }
         } else {
             match result {
-                Ok(EvalOutcome::Scalar(v, l)) => (latex, v, l, String::new(), false),
-                Ok(EvalOutcome::Matrix(m)) => (latex, format_matrix_compact(&m), if export { m.to_latex() } else { notation(&matrix_nodes(&m)) }, String::new(), false),
+                Ok(EvalOutcome::Computed(_, text, _)) => (latex, text.clone(), text, String::new(), false),
+                Ok(EvalOutcome::Exact(r, l)) => (latex, format_rational(&r), l, String::new(), false),
+                Ok(EvalOutcome::Matrix(m)) => (latex, format_matrix_compact(&m, digits), if export && digits.is_none() { m.to_latex() } else { notation(&matrix_nodes(&m, digits)) }, String::new(), false),
                 Ok(EvalOutcome::Quantity(q, target)) => {
                     let pretty = if let Some(u) = target {
-                        format!("{} {}", format_f64(q.convert_to(&u).unwrap_or(q.si_value)), u)
+                        format!("{} {}", format_digits(q.convert_to(&u).unwrap_or(q.si_value), digits), u)
                     } else {
-                        q.format_pretty()
+                        q.format_with_digits(digits)
                     };
                     (latex, pretty.clone(), pretty, String::new(), false)
                 }
                 Ok(EvalOutcome::Complex(c)) => {
-                    let txt = c.format_cartesian();
+                    let txt = c.format_with_digits(digits);
                     (latex, txt.clone(), txt, String::new(), false)
                 }
                 Ok(EvalOutcome::Symbolic(_, plain, ltx)) => (latex, plain, ltx, String::new(), false),

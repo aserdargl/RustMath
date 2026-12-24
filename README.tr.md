@@ -31,6 +31,10 @@ Sonuç tam olarak **1/2** çıkar. `cargo run` ile kontrol edin. Yaklaşık sonu
 
 Sol panelde **Mühendislik** bölümünü açın. Altı alandaki 17 işlemden birini seçin, örnek girdileri düzenleyin ve **Hesapla** düğmesine basın. Değerleri boşlukla, satırları noktalı virgülle ayırın. Arayüzde numaralandırma 1’den, Rust API’sinde 0’dan başlar. Çıktıyı **Kopyala** ile alabilir veya 256 elemana kadar **Yeni satıra ekle** ile bağımsız bir sayı ya da matris olarak kaydedebilirsiniz.
 
+## Studio'da sonuç hassasiyeti
+
+Sonuçlarda gösterilecek anlamlı basamak sayısını Paper bölümündeki **Basamak** listesinden seçin (otomatik, 3–50). Yalnız gösterim yuvarlanır: sonraki satırlar tam değerle sürer, `1/3` gibi kesin sonuçlar kesin kalır. 15'ten fazla basamak yalnız sertifikalı hesap bunu kanıtlayabildiğinde gösterilir. İntegral, birim, karmaşık sayı ve matrislerde sınır 15'tir. Rust'ta `evaluation_scope::Scope::digits` alanını kullanın. Komut satırında `--to decimal --digits N` vardır; orada `N` ondalık basamak sayısıdır.
+
 ## Kütüphane Ne İşe Yarar?
 
 * **Yapısal Formül Ağacı ve Ayrıştırma (`rustmath-core`)**

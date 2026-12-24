@@ -32,7 +32,7 @@ fn decimal_parts(s: &str) -> Result<(String, String), String> {
 }
 
 // Preserve literal digits while sharing the normal parser and operator precedence.
-fn preserve_literals(list: &mut MathList) -> Result<(), String> {
+pub(crate) fn preserve_literals(list: &mut MathList) -> Result<(), String> {
     let mut nodes = std::mem::take(&mut list.nodes).into_iter().peekable();
     while let Some(mut node) = nodes.next() {
         if let Node::Symbol {
@@ -180,6 +180,72 @@ pub fn evaluate_decimal_with_rounding(
     mode: Rounding,
 ) -> Result<String, String> {
     evaluate(source, vars, digits, mode, false)
+}
+
+/// Write `mantissa · 10^exponent` without trailing zeros, positionally while the digits reach
+/// the decimal point and in `e` notation otherwise.
+pub(crate) fn place_digits(mantissa: &str, exponent: i32, digits: u32) -> String {
+    let (sign, body) = mantissa.strip_prefix('-').map_or(("", mantissa), |m| ("-", m));
+    let all: String = body.chars().filter(char::is_ascii_digit).collect();
+    let kept = all.trim_end_matches('0');
+    if kept.is_empty() {
+        return "0".into();
+    }
+    if exponent < -5 || exponent >= digits as i32 {
+        let (first, rest) = kept.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        return format!("{sign}{first}{point}{rest}e{exponent}");
+    }
+    if exponent < 0 {
+        return format!("{sign}0.{}{kept}", "0".repeat((-exponent - 1) as usize));
+    }
+    let whole = exponent as usize + 1;
+    if kept.len() <= whole {
+        return format!("{sign}{kept}{}", "0".repeat(whole - kept.len()));
+    }
+    format!("{sign}{}.{}", &kept[..whole], &kept[whole..])
+}
+
+/// `digits` proven significant digits of `expr`. `near` is a rough value that only starts the
+/// search for the leading digit. `None` when no enclosure settles the rounding.
+pub(crate) fn significant_text(
+    expr: &Expr,
+    vars: &HashMap<String, BigRational>,
+    digits: u32,
+    near: f64,
+) -> Option<String> {
+    let digits = digits.clamp(1, 100);
+    let mut exponent = if near != 0.0 && near.is_finite() { near.abs().log10().floor() as i32 } else { 0 };
+    for step in 0..6 {
+        let power = Expr::ExactInt(format!("1{}", "0".repeat(exponent.unsigned_abs() as usize)));
+        let scaled = if exponent < 0 {
+            Expr::Mul(Box::new(expr.clone()), Box::new(power))
+        } else {
+            Expr::Div(Box::new(expr.clone()), Box::new(power))
+        };
+        let mantissa = match crate::eval_exact_big_rational(&scaled, vars) {
+            Some(r) => round_ratio(r, digits - 1, Rounding::HalfAway),
+            None => certified::rounded(&scaled, vars, digits - 1, Rounding::HalfAway).ok()?,
+        };
+        // Count on the text: `f64` cannot tell 0.999…9 from 1.
+        let (whole, fraction) = mantissa.trim_start_matches('-').split_once('.')
+            .unwrap_or((mantissa.trim_start_matches('-'), ""));
+        if whole != "0" {
+            if whole.len() == 1 {
+                return Some(place_digits(&mantissa, exponent, digits));
+            }
+            exponent += whole.len() as i32 - 1;
+        } else if let Some(zeros) = fraction.find(|c| c != '0') {
+            exponent -= zeros as i32 + 1;
+        } else if step == 5 {
+            // Nothing is left this far down.
+            return (near.abs() < 1e-9).then(|| "0".into());
+        } else {
+            // Cancellation hid the leading digit: look further down.
+            exponent -= digits.max(20) as i32;
+        }
+    }
+    None
 }
 
 mod certified;

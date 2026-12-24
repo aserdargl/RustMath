@@ -31,6 +31,10 @@ Run `cargo run` to check that the result is exactly **1/2**. Handle `Number::App
 
 Open **Mühendislik** in the left panel. Pick one of 17 operations across six areas, edit the example and select **Hesapla**. Separate values with spaces and rows with semicolons. The UI uses one-based indexing and the Rust API uses zero-based indexing. Copy the selected result or insert up to 256 elements as a new independent equation using **Yeni satıra ekle**.
 
+## Result precision in Studio
+
+Choose **Basamak** in the Paper section to set the number of significant digits shown in results (automatic, 3–50). Only the display is rounded: later rows continue with the full value, and exact results such as `1/3` stay exact. More than 15 digits appear only where the certified evaluator can prove them. Integrals, units, complex numbers and matrices stop at 15. In Rust, set `evaluation_scope::Scope::digits`. On the command line, use `--to decimal --digits N`, where `N` counts decimal places.
+
 ## What RustMath Does
 
 * **Structural Math AST & Parsing (`rustmath-core`)**
