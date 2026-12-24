@@ -198,6 +198,13 @@ impl Quantity {
                 target_unit
             ));
         }
+        // Kelvin can represent either kind. Only reject explicitly incompatible scales.
+        if self.dimension == Dimension::TEMPERATURE
+            && ((self.is_temperature_point() && has_temperature_delta(target_unit))
+                || (u.offset_si != 0.0 && self.display_unit.as_deref().is_some_and(has_temperature_delta)))
+        {
+            return Err("Sıcaklık değeri ile sıcaklık farkı birbirine dönüştürülemez.".into());
+        }
         Ok((self.si_value - u.offset_si) / u.to_si)
     }
 
@@ -260,6 +267,11 @@ pub fn format_value(v: f64) -> String {
         let s = format!("{:.6}", v);
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
+}
+
+fn has_temperature_delta(unit: &str) -> bool {
+    // Grouped units such as (Δ°C) are accepted by the product parser too.
+    unit.contains(['Δ', '∆']) || unit.contains("delta_")
 }
 
 /// Look up one unit symbol: `mm`, `kg`, `MPa`, `degC`, `Δ°C`.
