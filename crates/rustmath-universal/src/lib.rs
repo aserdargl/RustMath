@@ -6,8 +6,10 @@ mod advanced;
 mod analysis;
 mod checks;
 mod data;
+mod differential;
 mod editor;
 mod exact;
+mod integrals;
 mod operations;
 mod plan;
 mod roots;
@@ -44,6 +46,8 @@ pub enum Task {
     GlobalMinimize,
     Maximize,
     Ode,
+    OdeSystem,
+    Pde,
     Matrix,
     Gradient,
     Jacobian,
@@ -155,6 +159,14 @@ pub struct Root {
     pub exact: Option<String>,
     pub residual: f64,
 }
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum SolutionForm {
+    Closed,
+    Implicit,
+    Series,
+    Numerical,
+}
 #[derive(Debug, Serialize)]
 pub struct Answer {
     pub task: Task,
@@ -163,6 +175,8 @@ pub struct Answer {
     pub status: Status,
     pub evidence: Evidence,
     pub result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<SolutionForm>,
     pub value: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
@@ -200,6 +214,7 @@ impl Answer {
             status: Status::Unknown,
             evidence: Evidence::Unchecked,
             result: String::new(),
+            form: None,
             value: None,
             unit: None,
             roots: vec![],
@@ -333,6 +348,7 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.reason = Some(why);
         out.message = Some(msg);
         out.result.clear();
+        out.form = None;
         out.roots.clear();
         out.root_intervals.clear();
         out.assignments.clear();

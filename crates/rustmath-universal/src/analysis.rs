@@ -9,7 +9,8 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             let (answer, check) = match a.task {
                 Task::Integral => {
                     a.step("İlkel fonksiyon ve ters türev denetimi");
-                    let primitive = rm::symbolic_integrate(e, &v).map_err(missing)?;
+                    let primitive = integrals::primitive(e, &v, a)?;
+                    a.form = Some(SolutionForm::Closed);
                     let certainty =
                         rm::verify::antiderivative(e, &primitive, &v).map_err(checked)?;
                     (
@@ -66,12 +67,17 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             if l.is_nan() || h.is_nan() || l == h && l.is_infinite() {
                 return Err(fail(Reason::Domain, "Geçersiz integral sınırları"));
             }
+            if integrals::sine_root(e, &v, l, h, a)? || integrals::wave(e, &v, l, h, a)? {
+                return Ok(());
+            }
             if let Some(y) = exact::integral(e, &v, l, h) {
+                a.form = Some(SolutionForm::Closed);
                 a.step("Rasyonel ilkel fonksiyonun türevi ve uç değer farkı");
                 exact::scalar(a, y);
                 a.estimated_error = Some(0.);
                 return Ok(());
             }
+            a.form = Some(SolutionForm::Numerical);
             if l.is_infinite() || h.is_infinite() {
                 a.step("Sonsuz uçlar için değişken dönüşümü");
             }

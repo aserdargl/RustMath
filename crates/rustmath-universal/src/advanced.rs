@@ -105,7 +105,7 @@ pub(super) fn unpack(q: &mut Request, task: Task, args: &[&str]) -> Run {
 }
 pub(super) fn validate(q: &Request) -> Run {
     if q.task != MultiLimit && !q.coordinates.is_empty()
-        || !matches!(q.task, Taylor | Laurent | Hankel) && q.order.is_some()
+        || !matches!(q.task, OdeSystem | Taylor | Laurent | Hankel) && q.order.is_some()
     {
         return Err(syntax());
     }
@@ -115,6 +115,11 @@ pub(super) fn validate(q: &Request) -> Run {
             (1..=8).contains(&n) && (q.task != Curl || n == 3) && q.input.split(';').count() == n
         }
         Laplacian => (1..=8).contains(&n),
+        OdeSystem => {
+            n == 0
+                && q.order.is_none_or(|k| (1..=16).contains(&k))
+                && q.point.is_none_or(f64::is_finite)
+        }
         Factor | Expand | Apart => n == 0,
         Matrix | Sets | Units | Nabla | Random | Probability | Statistics => {
             n == 0 && q.variable.is_none() && q.bindings.is_empty()

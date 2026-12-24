@@ -295,9 +295,6 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
                 v if timed && v == coordinates[axis] => End::Neumann,
                 _ => return Err("Yüzde değer veya normal türev, Poisson için yalnızca değer gerekli.".into()),
             };
-            if timed && !is_zero(&data) {
-                return Err("Isı ve dalga için yüz koşulları homojen olmalı.".into());
-            }
             faces[axis].push((at, pos.clone(), end, data));
         }
     }
@@ -325,7 +322,7 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
             });
         }
     }
-    let p = ProblemNd {
+    let mut p = ProblemNd {
         coordinates,
         op,
         source,
@@ -334,7 +331,12 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
         velocity,
         params,
     };
-    let (rhs, mut method) = if p.axes.is_empty() { p.whole()? } else { p.separate()? };
+    let carrier = p.lift_faces()?;
+    let (mut rhs, mut method) = if p.axes.is_empty() { p.whole()? } else { p.separate()? };
+    if let Some(w) = carrier {
+        rhs = simplify(&add(w, rhs));
+        method.push_str(" + harmonik sınır kaldırma");
+    }
     if !p.params.is_empty() && !transport {
         method.push_str(" (yayılım katsayısı > 0)");
     }
@@ -345,6 +347,46 @@ pub(super) fn solve(func: String, mut vars: Vec<char>, residual: Expr, raw: &[&s
 }
 
 impl ProblemNd {
+    /// u = w + v. Interpolate a stationary harmonic polynomial between
+    /// opposite faces, then check every face before solving for v.
+    fn lift_faces(&mut self) -> Result<Option<Expr>, String> {
+        if self.initial.is_none() || self.axes.iter().all(|b| is_zero(&b.values.0) && is_zero(&b.values.1)) {
+            return Ok(None);
+        }
+        let error = "Yüzler tek bir durağan harmonik polinomla uyuşmuyor.";
+        let mut w = num(0.);
+        for (b,x) in self.axes.iter().zip(&self.coordinates) {
+            let (l,r) = b.values.clone();
+            let s = var(x);
+            w = match b.ends {
+                (End::Dirichlet,End::Dirichlet) => add(l.clone(),mul(s,div(sub(r,l),b.length.clone()))),
+                (End::Dirichlet,End::Neumann) => add(l,mul(s,r)),
+                (End::Neumann,End::Dirichlet) => add(r,mul(sub(s,b.length.clone()),l)),
+                _ => continue,
+            };
+            break;
+        }
+        let canonical = |f:&Expr| crate::poly::MultiPoly::from_expr(f).map(|p| p.to_expr());
+        let w = canonical(&w).ok_or(error)?;
+        let vars:Vec<_> = self.coordinates.iter().map(String::as_str).collect();
+        let lap = crate::calculus::laplacian(&w,&vars)?;
+        if crate::algebra::rational_identity(&lap,&num(0.)) != Some(true) {return Err(error.into());}
+        for (b,x) in self.axes.iter_mut().zip(&self.coordinates) {
+            for (kind,pos,data) in [(b.ends.0,num(0.),&b.values.0),(b.ends.1,b.length.clone(),&b.values.1)] {
+                let trace = if kind==End::Dirichlet { w.clone() } else { differentiate(&w,x)? };
+                if crate::algebra::rational_identity(&substitute(&trace,x,&pos),data)!=Some(true) {
+                    return Err(error.into());
+                }
+            }
+            b.values = (num(0.),num(0.));
+        }
+        if let Some(f) = self.initial.take() {
+            let v = simplify(&sub(f,w.clone()));
+            self.initial = Some(canonical(&v).unwrap_or(v));
+        }
+        Ok(Some(w))
+    }
+
     fn sample(&self, index: usize) -> Env {
         let mut env = self.params.clone();
         for (j, v) in self.coordinates.iter().enumerate() {

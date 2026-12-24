@@ -244,6 +244,28 @@ pub fn dsolve_latex(
     dsolve(&expr, f, v, ics)
 }
 
+/// Verify a first integral F(x,y)=c on regular branches by substituting
+/// y'=-F_x/F_y into the original equation. A singular initial point is inconclusive.
+pub fn check_implicit_identity(equation: &Expr, func: &str, var: &str, solution: &OdeSolution,
+                               ics: &[(f64,usize,f64)]) -> Option<bool> {
+    let Expr::Equation(f,c) = &solution.solution else { return None };
+    if !solution.is_implicit || func == var {return None;}
+    let residual = normalize_residual(equation,func);
+    if max_deriv_order(&residual,func)!=1 { return None; }
+    let relation = Expr::Sub(f.clone(),c.clone());
+    let fx = differentiate(&relation,var).ok()?;
+    let fy = differentiate(&relation,func).ok()?;
+    if crate::algebra::rational_identity(&fy,&Expr::Num(0.)) != Some(false) { return None; }
+    for &(x,k,y) in ics {
+        if k!=0 { return None; }
+        let at = |e:&Expr| substitute(&substitute(e,var,&Expr::Num(x)),func,&Expr::Num(y));
+        if crate::algebra::rational_identity(&at(&fy),&Expr::Num(0.)) != Some(false) {return None;}
+        if !crate::algebra::rational_identity(&at(&relation),&Expr::Num(0.))? {return Some(false);}
+    }
+    let slope = Expr::Div(Box::new(Expr::Neg(Box::new(fx))),Box::new(fy));
+    crate::algebra::rational_identity(&substitute(&residual,&canonical_deriv_var(func,1),&slope),&Expr::Num(0.))
+}
+
 /// Test an explicit polynomial ODE solution by exact substitution.
 /// None means the polynomial or rational representation was insufficient.
 pub fn check_polynomial_solution(

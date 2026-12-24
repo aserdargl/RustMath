@@ -68,6 +68,8 @@ fn unpack(q: &mut Request) -> Run {
             "global_minimize" => Task::GlobalMinimize,
             "maximize" => Task::Maximize,
             "ode" => Task::Ode,
+            "ode_system" => Task::OdeSystem,
+            "pdsolve" | "pde" => Task::Pde,
             _ => return Ok(()),
         };
         let args = arguments(body)?;
@@ -118,7 +120,7 @@ fn unpack(q: &mut Request) -> Run {
                 }
                 q.point = Some(extended(at)?);
             }
-            (Task::Ode, 1..=17) => {
+            (Task::Ode | Task::OdeSystem | Task::Pde, 1..=17) => {
                 if args.len() > 1 {
                     if !q.initial_conditions.is_empty() {
                         return Err(fail(Reason::Syntax, "Başlangıç koşulları iki kez girildi"));
@@ -129,7 +131,7 @@ fn unpack(q: &mut Request) -> Run {
             (Task::Equation | Task::Simplify | Task::Derivative | Task::Integral, 1..=2) => {}
             _ => return Err(fail(Reason::Syntax, "İşlem argümanları geçersiz")),
         }
-        if args.len() >= 2 && task != Task::Ode {
+        if args.len() >= 2 && !matches!(task, Task::Ode | Task::OdeSystem | Task::Pde) {
             if q.variable.as_ref().is_some_and(|v| v != args[1]) {
                 return Err(fail(Reason::Contradiction, "Değişkenler çelişiyor"));
             }
@@ -162,6 +164,8 @@ fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     if matches!(
         q.task,
         Task::Ode
+            | Task::OdeSystem
+            | Task::Pde
             | Task::Matrix
             | Task::Sets
             | Task::Units
@@ -326,7 +330,8 @@ fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
             ));
         }
     }
-    if !q.initial_conditions.is_empty() && q.task != Task::Ode
+    if !q.initial_conditions.is_empty()
+        && !matches!(q.task, Task::Ode | Task::OdeSystem | Task::Pde)
         || q.direction != Direction::Both && q.task != Task::Limit
     {
         return Err(fail(
@@ -343,7 +348,11 @@ fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
                 | Task::Maximize
                 | Task::Equation
         )
-        || q.point.is_some() && !matches!(q.task, Task::Limit | Task::Taylor | Task::Laurent)
+        || q.point.is_some()
+            && !matches!(
+                q.task,
+                Task::OdeSystem | Task::Limit | Task::Taylor | Task::Laurent
+            )
     {
         return Err(fail(
             Reason::Syntax,
@@ -563,6 +572,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             a.partial(Reason::Unverified, "Sistem sonucu ayrıca doğrulanmalı");
             Ok(())
         }
+        Task::OdeSystem | Task::Pde => differential::compute(q, a),
         Task::Ode => {
             if !q.bindings.is_empty() {
                 return Err(fail(
@@ -599,20 +609,33 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             }
             let sol = rm::ode::dsolve(&expr, &func, var, &ics).map_err(missing)?;
             a.step(sol.method.clone());
-            let symbolic = rm::ode::check_polynomial_solution(&expr, &func, var, &sol, &ics);
+            a.form = Some(if sol.is_implicit {
+                SolutionForm::Implicit
+            } else {
+                SolutionForm::Closed
+            });
+            let symbolic = if sol.is_implicit {
+                a.step("Örtük dalda y′ = −F_x/F_y ve başlangıç koşulları");
+                a.condition(format!("∂F/∂{func} ≠ 0"));
+                rm::ode::check_implicit_identity(&expr, &func, var, &sol, &ics)
+            } else {
+                rm::ode::check_polynomial_solution(&expr, &func, var, &sol, &ics)
+            };
             if symbolic == Some(false) {
                 return Err(fail(
                     Reason::FailedCheck,
                     "Polinom dalı denklemi veya başlangıç koşulunu sağlamadı",
                 ));
             }
-            if symbolic == Some(true) {
+            if symbolic == Some(true) && !sol.is_implicit {
                 a.step("Ana çözümün polinom kalanı ve başlangıç koşulları kesin denetlendi");
             }
             let verified = symbolic == Some(true)
                 || rm::ode::check_solution_samples(&expr, &func, var, &sol, &ics);
             a.step("Ana dalın türevlerini denklemde ve başlangıç koşullarında denetleme");
-            let mut evidence = if symbolic == Some(true) {
+            let mut evidence = if sol.is_implicit && symbolic == Some(true) {
+                Evidence::Symbolic
+            } else if symbolic == Some(true) {
                 Evidence::Exact
             } else if verified {
                 Evidence::Sampled
