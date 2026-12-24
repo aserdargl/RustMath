@@ -4,6 +4,10 @@
 
 RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabilir ve denklemleri SVG olarak çizebilirsiniz. Örneğin bir ders uygulamasında öğrencinin yazdığı kesri tam değer olarak saklayıp aynı ifadeyi bir çalışma kâğıdına aktarabilirsiniz.
 
+## Otomatik çözücü
+
+`cargo run -p rustmath-cli -- --to universal "x^5-x-1=0"` komutunu çalıştırın veya Qt CAS araçlarında **Otomatik** seçeneğini kullanın. [Çözücü](crates/rustmath-universal/README.md) seçilen yöntemi, sonuç durumunu, doğrulama düzeyini ve koşulları bildirir. Yerel minimum veya sınırlı aralıkta kök araması kısmi sonuç verebilir. Python ve WASM için `solve_universal_json(input)` kullanılabilir.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.

@@ -2139,11 +2139,15 @@ private:
             {"Fourier", 31}, {"Ters Fourier", 32}, {"Z", 33},
             {"Ters Z", 34}, {"Mellin", 35}, {"Hankel", 36},
             {"Kapalı Form", 37}, {"Matris", 38}, {"Küme", 39},
-            {"30 Basamak", 40},
+            {"30 Basamak", 40}, {"Otomatik", 41},
         };
         int ci = 0;
         for (const auto& op : casOps) {
             auto* b = makeBtn(QString::fromUtf8(op.label), STEPPER_W, CTRL_H);
+            if (op.id == 41) {
+                b->setObjectName("RustMathUniversalSolve");
+                b->setToolTip("İşlemi otomatik seç, sonucu ve denetim adımlarını göster");
+            }
             connect(b, &QPushButton::clicked, [this, id = op.id]() {
                 char* outMath = nullptr;
                 char* outSteps = nullptr;

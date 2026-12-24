@@ -4,6 +4,10 @@
 
 Use RustMath to evaluate LaTeX, differentiate expressions and render equations in a Rust application. In a teaching app, for example, you can keep a student’s fraction exact and typeset the same expression for a worksheet.
 
+## Automatic solver
+
+Run `cargo run -p rustmath-cli -- --to universal "x^5-x-1=0"` or select **Otomatik** in the Qt CAS tools. The [solver](crates/rustmath-universal/README.md) reports the selected method, status, evidence and conditions. Check the status before using a result. A local minimum or a bounded root search can yield a partial answer. Python and WASM expose `solve_universal_json(input)`.
+
 ## Your first calculation
 
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.

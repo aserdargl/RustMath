@@ -1,4 +1,5 @@
 """Exercise PaperSheet off-screen: python check_paper_sheet.py <folder holding rustmath_py>"""
+import json
 import os
 import sys
 import threading
@@ -15,6 +16,10 @@ app = QApplication([])
 
 import rustmath_py
 from rustmath_qt.paper_sheet import RustMathPaperSheet
+
+assert json.loads(rustmath_py.solve_universal_json("x^2=4"))["status"] == "Solved"
+request = json.dumps({"input": "x^2+1=0", "domain": "complex"})
+assert sorted(r["im"] for r in json.loads(rustmath_py.solve_universal_json(request))["roots"]) == [-1, 1]
 
 KEYS = ("x_min", "x_max", "y_min", "y_max")
 DOCUMENT = {"blocks": [

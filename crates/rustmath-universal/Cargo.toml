@@ -1,0 +1,19 @@
+[package]
+name = "rustmath-universal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rustmath-core = { path = "../rustmath-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "universal"
+path = "src/main.rs"
+
+[[bin]]
+name = "lab"
+path = "src/lab.rs"

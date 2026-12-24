@@ -1,0 +1,210 @@
+use super::*;
+use rm::calculus::{LimitPoint, LimitResult};
+use rm::verify::Certainty;
+pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionContext) -> Run {
+    let v = a.variable.clone();
+    match a.task {
+        Task::Evaluate => scalar(e, q, a),
+        Task::Simplify | Task::Derivative | Task::Integral => {
+            let (answer, check) = match a.task {
+                Task::Integral => {
+                    a.step("İlkel fonksiyon ve ters türev denetimi");
+                    let primitive = rm::symbolic_integrate(e, &v).map_err(missing)?;
+                    let certainty =
+                        rm::verify::antiderivative(e, &primitive, &v).map_err(checked)?;
+                    (
+                        primitive,
+                        match certainty {
+                            Certainty::Proven => Evidence::Symbolic,
+                            Certainty::Checked => Evidence::Sampled,
+                            _ => Evidence::Unchecked,
+                        },
+                    )
+                }
+                other => {
+                    let derivative = other == Task::Derivative;
+                    let f = if derivative {
+                        a.step("Sembolik türev ve iki adımlı merkezî sonlu fark");
+                        rm::differentiate(e, &v).map_err(missing)?
+                    } else {
+                        a.step("Varsayımlarla sadeleştirme ve nokta denetimi");
+                        rm::simplify_with_assumptions(e, ctx)
+                    };
+                    let n = verification::samples(e, &f, q, &v, derivative)?;
+                    a.step(format!("{n} karşılaştırma"));
+                    (
+                        f,
+                        if n >= 3 {
+                            Evidence::Sampled
+                        } else {
+                            Evidence::Unchecked
+                        },
+                    )
+                }
+            };
+            if a.task == Task::Derivative {
+                super::plan::restrictions(&answer, a)?;
+            }
+            let mut text = tex(&answer);
+            if a.task == Task::Integral {
+                text.push_str(" + C")
+            }
+            a.value = rm::eval(&answer, &HashMap::new())
+                .ok()
+                .filter(|x| x.is_finite());
+            a.expression = Some(answer);
+            a.success(text, check);
+            if check == Evidence::Unchecked {
+                a.partial(Reason::Unverified, "Bağımsız sağlama yetersiz")
+            }
+            Ok(())
+        }
+        Task::Definite => {
+            let [l, h] = bounds(q)?;
+            a.step("Belirli integral ve bağımsız orta nokta kuralı");
+            let (y, err, _) =
+                rm::calculus::definite_integrate_with_error(e, &v, l, h, &HashMap::new())
+                    .map_err(missing)?;
+            if !y.is_finite() || !err.is_finite() {
+                return Err(fail(Reason::NoConvergence, "Sonlu integral elde edilemedi"));
+            }
+            let coarse = verification::integral(e, &v, l, h, 128);
+            let fine = verification::integral(e, &v, l, h, 512);
+            let mut evidence = Evidence::Numeric;
+            if let (Some(b), Some(c)) = (coarse, fine) {
+                let gap = (c - b).abs();
+                if gap < 1e-4 * (1. + c.abs()) {
+                    if (y - c).abs() > 2. * gap + 1e-7 * (1. + c.abs()) + err.abs() {
+                        return Err(fail(Reason::FailedCheck, "Bağımsız integral uyuşmuyor"));
+                    }
+                    evidence = Evidence::Sampled;
+                }
+            }
+            a.value = Some(y);
+            a.estimated_error = Some(err);
+            a.success(y.to_string(), evidence);
+            if evidence == Evidence::Numeric {
+                a.partial(Reason::Unverified, "Orta nokta denetimi kararsız")
+            }
+            Ok(())
+        }
+        Task::Limit => {
+            let at = LimitPoint::Finite(
+                q.point
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| fail(Reason::MissingParameter, "Limit noktası gerekli"))?,
+            );
+            a.step("Sembolik limit ve yakın noktalarda kontrol");
+            let mut result = rm::calculus::symbolic_limit_exact(e, &v, at);
+            if matches!(result, LimitResult::Undefined(_)) {
+                a.step("Sayısal limit denemesi");
+                result = rm::calculus::symbolic_limit(e, &v, at);
+            }
+            a.value = match &result {
+                LimitResult::Undefined(s) => return Err(fail(Reason::NoMethod, s)),
+                LimitResult::Finite(x) => Some(*x),
+                LimitResult::Symbolic(x) => rm::eval(x, &HashMap::new()).ok(),
+                _ => None,
+            };
+            let check = rm::verify::limit(e, &v, at, &result).map_err(checked)?;
+            let verified = matches!(check, Certainty::Checked | Certainty::Proven);
+            a.success(
+                result.to_latex(),
+                if verified {
+                    Evidence::Sampled
+                } else {
+                    Evidence::Unchecked
+                },
+            );
+            if !verified {
+                a.partial(Reason::Unverified, "Limit sağlanamadı")
+            }
+            Ok(())
+        }
+        Task::Minimize => {
+            let [l, h] = bounds(q)?;
+            if l >= h || !(h - l).is_finite() {
+                return Err(fail(Reason::Domain, "Sonlu ve artan sınırlar gerekli"));
+            }
+            a.step("Beş başlangıçlı L-BFGS ve komşuluk kontrolü");
+            let derivative = rm::differentiate(e, &v).map_err(missing)?;
+            let eval = |x: f64| rm::eval(e, &HashMap::from([(v.clone(), x)]));
+            let opts = rm::OptimizeOptions {
+                bounds: vec![(l, h)],
+                ..Default::default()
+            };
+            let m = (0..=4)
+                .filter_map(|i| {
+                    let x = l + (h - l) * (i as f64 / 4.);
+                    rm::minimize(
+                        |p| {
+                            let d = rm::eval(&derivative, &HashMap::from([(v.clone(), p[0])]))?;
+                            Ok((eval(p[0])?, vec![d]))
+                        },
+                        &[x],
+                        &opts,
+                    )
+                    .ok()
+                    .filter(|m| m.converged())
+                })
+                .min_by(|a, b| a.value.total_cmp(&b.value))
+                .ok_or_else(|| fail(Reason::NoConvergence, "Yerel yöntem yakınsamadı"))?;
+            let x = m.x[0];
+            let delta = 1e-4 * (h - l);
+            for t in [(x - delta).max(l), (x + delta).min(h)] {
+                if eval(t).map_err(checked)? < m.value - 1e-10 * (1. + m.value.abs()) {
+                    return Err(fail(Reason::FailedCheck, "Komşu değer daha küçük"));
+                }
+            }
+            a.value = Some(m.value);
+            a.success(format!("{v} = {x}, f = {}", m.value), Evidence::Sampled);
+            a.partial(
+                Reason::IncompleteSearch,
+                "Yerel minimum adayı, küresellik kanıtlanmadı",
+            );
+            Ok(())
+        }
+        _ => Err(fail(Reason::UnsupportedForm, "İşlem desteklenmiyor")),
+    }
+}
+fn bounds(q: &Request) -> Run<[f64; 2]> {
+    q.bounds
+        .filter(|b| b.iter().all(|x| x.is_finite()))
+        .ok_or_else(|| fail(Reason::MissingParameter, "İki sonlu sınır gerekli"))
+}
+fn scalar(e: &Expr, q: &Request, a: &mut Answer) -> Run {
+    if q.digits > 1000 {
+        return Err(fail(Reason::ResourceLimit, "En çok 1000 basamak"));
+    }
+    let env = HashMap::new();
+
+    let vars = q
+        .bindings
+        .iter()
+        .map(|(k, x)| (k.clone(), x.to_string()))
+        .collect();
+    // Preserve decimal literals, even when the display AST uses binary floats.
+    if !q.input.contains(['.', 'e', 'E'])
+        && q.bindings.is_empty()
+        && let Some(r) = rm::eval_exact_big_rational(e, &HashMap::new())
+    {
+        a.step("Kesin rasyonel aritmetik");
+        a.value = Some(r.to_f64()).filter(|x| x.is_finite());
+        a.success(r.to_string(), Evidence::Exact);
+        return Ok(());
+    }
+    a.step("Aralıkla yuvarlama denetimi");
+    if let Ok(text) =
+        rm::evaluate_decimal_certified(&q.input, &vars, q.digits, rm::Rounding::HalfEven)
+    {
+        a.value = text.parse::<f64>().ok().filter(|x| x.is_finite());
+        a.success(text, Evidence::Certified);
+        return Ok(());
+    }
+    a.step("Yaklaşık değerlendirme");
+    let x = rm::eval_accurate(e, &env).map_err(missing)?;
+    a.value = Some(x);
+    a.success(x.to_string(), Evidence::Numeric);
+    a.partial(Reason::Unverified, "Yuvarlama doğrulanamadı");
+    Ok(())
+}

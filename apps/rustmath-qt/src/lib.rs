@@ -1958,6 +1958,50 @@ pub unsafe extern "C" fn rm_cas_math_with_options(
         return to_c_str(title);
     }
 
+    if op_id == 41 {
+        use rustmath_universal::{Request, run, solve_equation};
+        let assumption = match assumption_mode {
+            1 => Some(Assumption::Positive), 2 => Some(Assumption::NonNegative),
+            3 => Some(Assumption::Real), 4 => Some(Assumption::Integer), _ => None,
+        };
+        let raw = scope.editor_expression(&cell.editor.root).ok()
+            .map(|e| apply_sym_map(&e, &scope.symbolic));
+        let mut vars = std::collections::BTreeSet::new();
+        if let Some(e) = &raw { rustmath_core::cas::collect_vars(e, &mut vars); }
+        let unknowns: Vec<_> = vars.iter().filter(|k| !num_vars.contains_key(*k)
+            && !matches!(k.as_str(), "e" | "pi" | "π")).collect();
+        let var = if unknowns.len()==1 { unknowns[0].as_str() } else { target_var };
+        let answer = if let Some(e @ Expr::Equation(..)) = &raw {
+            let resolved = num_vars.iter().filter(|(name,_)|name.as_str()!=var)
+                .fold(e.clone(), |tree,(name,&x)|rustmath_core::substitute(&tree,name,&Expr::Num(x)));
+            solve_equation(&resolved,var,assumption.as_slice())
+        } else {
+            let mut req = Request {input:cell.source(), digits:if eng.result_digits==0 {16}else{eng.result_digits}, ..Default::default()};
+            req.bindings = num_vars.into_iter().filter(|(k,_)| vars.contains(k)).collect();
+            if let Some(prop)=assumption { req.assumptions.insert(var.into(),vec![prop]); }
+            run(req)
+        };
+        let title = if answer.result.is_empty() { answer.message.clone().unwrap_or_default() }
+            else {
+                use rustmath_universal::{Status, Evidence};
+                let status = match answer.status {
+                    Status::Solved => "Çözüldü", Status::Partial => "Kısmi çözüm",
+                    Status::NoSolution => "Çözüm yok", Status::Unknown => "Belirsiz",
+                    Status::Unsupported => "Desteklenmiyor", Status::Invalid => "Geçersiz girdi",
+                    Status::Rejected => "Doğrulama başarısız",
+                };
+                let evidence = match answer.evidence {
+                    Evidence::Exact => "Kesin", Evidence::Certified => "Sertifikalı",
+                    Evidence::Symbolic => "Sembolik", Evidence::Sampled => "Örneklerle kontrol edildi",
+                    Evidence::Numeric => "Sayısal", Evidence::Unchecked => "Doğrulanmadı",
+                };
+                format!("Otomatik · {status} · {evidence}")
+            };
+        if !out_math.is_null() { unsafe { *out_math=to_c_str(if answer.result.is_empty(){String::new()}else{math_json(answer.math())}) }; }
+        if !out_steps.is_null() { unsafe { *out_steps=to_c_str(answer.explanation()) }; }
+        return to_c_str(title);
+    }
+
     if symbolic::handles(op_id) {
         let expr = scope.editor_expression(&cell.editor.root).ok().map(|raw| apply_sym_map(&raw, &scope.symbolic));
         let source = to_latex(&cell.editor.root);
@@ -2774,7 +2818,7 @@ mod transfer_tests {
 
     #[test]
     fn cas_returns_editable_trees_and_reinserts_them_without_parsing_text() {
-        for (id, input) in [(0,"x^2+0"),(1,"x^3"),(2,"x"),(3,"2x=1"),(4,"x"),(5,"x^2"),
+        for (id, input) in [(41,"x^5-x-1=0"),(0,"x^2+0"),(1,"x^3"),(2,"x"),(3,"2x=1"),(4,"x"),(5,"x^2"),
             (6,"x^2"),(7,"x+x"),(8,"x+y"),(10,"x^2-1"),(11,"(x+1)^2"),(14,"x<3"),
             (16,"x^2+y^2"),(17,"x^2"),(18,r"\begin{bmatrix}1&2\\3&4\end{bmatrix}")] {
             let mut engine = RustMathEngine::new();

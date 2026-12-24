@@ -422,3 +422,17 @@ pub fn sample_plot_3d_json(
     let mesh = sampler.sample_grid(x_min, x_max, y_min, y_max, nx, ny);
     serde_json::to_string(&mesh).map_err(|e| JsValue::from_str(&e.to_string()))
 }
+
+/// Accept a formula or a JSON request and return a structured solver answer.
+#[wasm_bindgen]
+pub fn solve_universal_json(input: &str) -> String {
+    rustmath_universal::solve_json(input)
+}
+
+#[test]
+fn universal_wire_roundtrip() {
+    for input in ["x^2=4", r#"{"input":"x^2+1=0","domain":"complex"}"#] {
+        let answer: serde_json::Value = serde_json::from_str(&solve_universal_json(input)).unwrap();
+        assert_eq!(answer["roots"].as_array().unwrap().len(), 2);
+    }
+}

@@ -26,7 +26,7 @@ fn print_usage() {
          Desteklenen formatlar (--to):\n\
            Kod & Metin : datenburg | rust | python | sympy | cpp | matlab | js | excel | wolfram\n\
            Yayın       : latex | mathml (word) | omml | html-mathml | typst | asciimath | svg | png | pdf (--math-font path.ttf) | json\n\
-           CAS & Analiz: decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | mellin | hankel (--order ν) | pdsolve (--ic \"u(x,0)=...\") | ode-series (--point 0 --order 6) | limit | taylor | gradient | sets | matrix | closed | factor | expand | apart | together | collect\n\
+           CAS & Analiz: universal | universal-json | decimal (--certified --digits 50 --rounding half-away|half-even) | de | bfgs | lbfgs (--starts 8 --scale --bounds x=-1,1 --constraint \"x^2+y^2<=1\") | eval | simplify | diff | integrate | dsolve (--ic \"y(0)=1\" --ic \"y'(0)=0\") | laplace | ilaplace | fourier | ifourier | ztrans | iztrans | mellin | hankel (--order ν) | pdsolve (--ic \"u(x,0)=...\") | ode-series (--point 0 --order 6) | limit | taylor | gradient | sets | matrix | closed | factor | expand | apart | together | collect\n\
                          steps-diff | steps-simplify | steps-solve | linalg | complex | units | worksheet | lean4-verify-value | lean4-simplify | lean4-expand | lean4-factor | lean4-diff | lean4-dsolve (--ic \"y(0)=1\") | lean4-integrate (--conditional) | lean4-limit --point 0 | lean4-definite --point 0,1\n\
          \n\
            risch            Temel integral, temel olmama kanıtı veya karar verilememe nedeni (--wrt x)\n\
@@ -392,6 +392,26 @@ fn real_main() {
         std::process::exit(1);
     }
 
+    if matches!(target.as_str(), "universal" | "universal-json") {
+        use rustmath_universal::{Answer, Request, Status, run};
+        let answer = if target == "universal-json" {
+            match serde_json::from_str::<Request>(&input) {
+                Ok(req) => run(req),
+                Err(err) => Answer::invalid_input(err.to_string()),
+            }
+        } else {
+            run(Request {
+                input, variable: wrt_explicit.then_some(wrt),
+                bindings: vars.into_iter().collect(), digits, ..Default::default()
+            })
+        };
+        println!("{}", serde_json::to_string(&answer).unwrap());
+        std::process::exit(match answer.status {
+            Status::Solved | Status::NoSolution => 0,
+            Status::Invalid => 2,
+            _ => 3,
+        });
+    }
     if target == "de" {
         let mut names:Vec<_>=bounds.keys().cloned().collect();
         names.sort();

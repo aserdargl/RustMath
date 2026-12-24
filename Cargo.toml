@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "crates/rustmath-core",
   "crates/rustmath-engineering",
+    "crates/rustmath-universal",
     "crates/rustmath-layout",
     "crates/rustmath-editor",
     "crates/rustmath-plot",
@@ -13,6 +14,7 @@ members = [
 ]
 # Pure-Rust libraries & CLI run without Qt 6 SDK; `cargo run -p rustmath-qt` still builds Studio.
 default-members = [
+    "crates/rustmath-universal",
     "crates/rustmath-core",
   "crates/rustmath-engineering",
     "crates/rustmath-layout",

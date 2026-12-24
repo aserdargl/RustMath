@@ -272,6 +272,16 @@ dependencies = [
  "rustmath-layout",
  "rustmath-lean",
  "rustmath-plot",
+ "rustmath-universal",
+ "serde_json",
+]
+
+[[package]]
+name = "rustmath-universal"
+version = "0.2.0"
+dependencies = [
+ "rustmath-core",
+ "serde",
  "serde_json",
 ]
 

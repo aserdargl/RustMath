@@ -12,6 +12,7 @@ name = "rustmath_py"
 crate-type = ["cdylib"]
 
 [dependencies]
+rustmath-universal = { path = "../rustmath-universal" }
 rustmath-core = { path = "../rustmath-core" }
 rustmath-layout = { path = "../rustmath-layout" }
 rustmath-plot = { path = "../rustmath-plot" }

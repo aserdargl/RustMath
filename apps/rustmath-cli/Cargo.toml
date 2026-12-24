@@ -6,6 +6,7 @@ license.workspace = true
 description = "CLI math formula converter, code generator, SVG renderer, and CAS evaluator."
 
 [dependencies]
+rustmath-universal = { path = "../../crates/rustmath-universal" }
 rustmath-core = { path = "../../crates/rustmath-core" }
 rustmath-layout = { path = "../../crates/rustmath-layout" }
 rustmath-lean = { path = "../../crates/rustmath-lean" }

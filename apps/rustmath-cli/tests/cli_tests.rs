@@ -225,3 +225,18 @@ fn certified_and_search_modes() {
     assert_eq!(v["report"]["trials"].as_array().unwrap().len(),4);
     assert!(run(&["--to","svg","--math-font","STIX Two Math","x+1"]).contains("<path"));
 }
+
+#[test]
+fn universal_modes_return_structured_answers() {
+    for (mode, input, code, roots) in [
+        ("universal", "x^5-x-1=0", 0, 1),
+        ("universal-json", r#"{"input":"x^2+1=0","domain":"complex"}"#, 0, 2),
+        ("universal-json", "{", 2, 0),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustmath-cli"))
+            .args(["--to", mode, input]).output().unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{answer}");
+        assert_eq!(answer["roots"].as_array().unwrap().len(), roots, "{answer}");
+    }
+}

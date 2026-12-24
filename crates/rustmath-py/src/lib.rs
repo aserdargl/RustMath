@@ -1659,6 +1659,12 @@ fn render_doc_html(
 mod bindings;
 use bindings::*;
 
+/// Accept a formula or a JSON request and return a structured solver answer.
+#[pyfunction]
+fn solve_universal_json(py: Python<'_>, input: String) -> String {
+    py.detach(move || rustmath_universal::solve_json(&input))
+}
+
 #[pymodule]
 fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(formula_presets, m)?)?;
@@ -1710,6 +1716,7 @@ fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sample_curve_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(sample_surface_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_formula, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_universal_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_decimal, m)?)?;
     m.add_function(wrap_pyfunction!(minimize_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_batch, m)?)?;

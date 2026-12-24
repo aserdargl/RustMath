@@ -9,6 +9,7 @@ description = "WebAssembly bindings for RustMath TeX + OpenType MATH typesetting
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rustmath-universal = { path = "../rustmath-universal" }
 rustmath-core = { path = "../rustmath-core" }
 rustmath-editor = { path = "../rustmath-editor" }
 rustmath-layout = { path = "../rustmath-layout" }
