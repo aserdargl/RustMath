@@ -14,7 +14,24 @@ pub fn mean(xs: &[f64]) -> Option<f64> {
     if xs.is_empty() {
         return None;
     }
-    Some(xs.iter().sum::<f64>() / xs.len() as f64)
+    // Neumaier compensation keeps small observations through cancellation.
+    // If the sum overflows, scale before accumulating and restore the mean.
+    let average = |scale: f64| {
+        let (mut sum, mut correction) = (0.0_f64, 0.0);
+        for &v in xs {
+            let x = v / scale;
+            let next = sum + x;
+            correction += if sum.abs() >= x.abs() { (sum - next) + x } else { (x - next) + sum };
+            sum = next;
+        }
+        ((sum + correction) / xs.len() as f64) * scale
+    };
+    let m = average(1.0);
+    Some(if m.is_finite() || !xs.iter().all(|x| x.is_finite()) {
+        m
+    } else {
+        average(xs.iter().map(|x| x.abs()).fold(0.0, f64::max))
+    })
 }
 
 /// Sample variance (divide by `n - 1`) when `sample == true`, or population variance (`n`).
@@ -49,7 +66,7 @@ pub fn median(xs: &[f64]) -> Option<f64> {
     if n % 2 == 1 {
         Some(sorted[n / 2])
     } else {
-        Some(0.5 * (sorted[n / 2 - 1] + sorted[n / 2]))
+        mean(&sorted[n / 2 - 1..=n / 2])
     }
 }
 
@@ -79,13 +96,14 @@ pub fn covariance(xs: &[f64], ys: &[f64], sample: bool) -> Option<f64> {
 }
 
 pub fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
-    let cov = covariance(xs, ys, true)?;
-    let sx = std_dev(xs, true)?;
-    let sy = std_dev(ys, true)?;
-    if sx < 1e-15 || sy < 1e-15 {
-        return None;
-    }
-    Some(cov / (sx * sy))
+    // Correlation is invariant under positive rescaling of each series.
+    let normalize = |v: &[f64]| {
+        let scale = v.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        (scale > 0.0 && scale.is_finite()).then(|| v.iter().map(|x| x / scale).collect::<Vec<_>>())
+    };
+    let (x, y) = (normalize(xs)?, normalize(ys)?);
+    let r = covariance(&x, &y, true)? / (std_dev(&x, true)? * std_dev(&y, true)?);
+    r.is_finite().then(|| r.clamp(-1.0, 1.0))
 }
 
 pub fn linear_regression(xs: &[f64], ys: &[f64]) -> Option<LinearRegressionResult> {
@@ -227,7 +245,13 @@ pub fn normal_cdf(x: f64, mu: f64, sigma: f64) -> f64 {
     if sigma <= 0.0 {
         return f64::NAN;
     }
-    0.5 * (1.0 + erf((x - mu) / (sigma * std::f64::consts::SQRT_2)))
+    let z = (x - mu) / sigma;
+    if z < -3.0 {
+        // Evaluate the small tail directly instead of subtracting nearly equal numbers.
+        return crate::hypergeometric::gamma_ratios(0.5, 0.5 * z * z)
+            .map_or(f64::NAN, |(_, q)| 0.5 * q);
+    }
+    0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
 }
 
 /// Inverse Normal CDF (Acklam's rational approximation).

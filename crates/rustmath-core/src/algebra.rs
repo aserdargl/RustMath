@@ -434,6 +434,17 @@ pub fn factor_full(e: &Expr) -> Option<Expr> {
     (MultiPoly::from_expr(&result)? == p).then_some(result)
 }
 
+/// Compare rational functions wherever both are defined, using checked
+/// polynomial arithmetic. Callers retain the input's domain restrictions.
+pub fn rational_identity(lhs: &Expr, rhs: &Expr) -> Option<bool> {
+    let (a, b) = rat_parts(lhs)?;
+    let (c, d) = rat_parts(rhs)?;
+    if b.terms.is_empty() || d.terms.is_empty() {
+        return None;
+    }
+    Some(a.mul(&d)? == c.mul(&b)?)
+}
+
 /// Numerator/denominator of a rational expression.
 fn rat_parts(e: &Expr) -> Option<(MultiPoly, MultiPoly)> {
     let one = || MultiPoly::constant(ri(1));

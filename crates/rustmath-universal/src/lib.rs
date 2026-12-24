@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod advanced;
 mod analysis;
 mod checks;
+mod data;
 mod editor;
 mod exact;
+mod operations;
 mod plan;
 mod roots;
 pub mod verification;
@@ -19,6 +21,18 @@ pub enum Task {
     Auto,
     Evaluate,
     Simplify,
+    Factor,
+    Expand,
+    Apart,
+    Sets,
+    Units,
+    Divergence,
+    Curl,
+    Laplacian,
+    Nabla,
+    Random,
+    Probability,
+    Statistics,
     Equation,
     Inequality,
     System,
@@ -150,6 +164,8 @@ pub struct Answer {
     pub evidence: Evidence,
     pub result: String,
     pub value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     pub roots: Vec<Root>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub root_intervals: Vec<[String; 2]>,
@@ -185,6 +201,7 @@ impl Answer {
             evidence: Evidence::Unchecked,
             result: String::new(),
             value: None,
+            unit: None,
             roots: vec![],
             root_intervals: vec![],
             assignments: BTreeMap::new(),
@@ -321,6 +338,7 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.assignments.clear();
         out.components.clear();
         out.value = None;
+        out.unit = None;
         out.enclosure = None;
         out.estimated_error = None;
         out.expression = None;

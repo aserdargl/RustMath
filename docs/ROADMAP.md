@@ -157,7 +157,7 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 ## Güncel plan
 
-24 Aralık 2026 · Dördüncü paket uygulandı. Sıradaki iş, paket 5 kapsamında çarpanlara ayırma, açılım ve kısmi kesirleri ortak çözücüye bağlamak.
+24 Aralık 2026 · Beşinci paket uygulandı. Sıradaki iş, paket 6 kapsamında WP15–16 içindeki cebirsel ve salınımlı integral örneklerini ele almak.
 
 ### Tamamlanan kapsam
 
@@ -166,7 +166,8 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 | 1 | `6a66f72` | Ortak istek, yöntem seçimi, durum ve kanıt düzeyi, varsayımlar, 1.000 referans vakası, CLI, Qt, Python ve WASM bağlantıları |
 | 2 | `98ef7cf` | Parametreli doğrusal ve ikinci derece denklemler, aralıklı kök arama, eşitsizlik ve sistemler, yönlü limitler, uygunsuz integraller, ODE başlangıç koşulları ve sınırlı optimizasyon |
 | 3 | `35545d5` | Matris programları, gradyan, Jacobian, Hessian, çok değişkenli limitler, seriler ve dönüşümler. Uygun girdilerde Sturm aralıkları ve kesin cebirsel kontroller |
-| 4 | Bu sürüm | Bağımsız aday kontrolleri, büyük rasyonellerle kök izolasyonu, integral ve ekstremum aralıkları, CI raporları |
+| 4 | `403a7b5` | Bağımsız aday kontrolleri, büyük rasyonellerle kök izolasyonu, integral ve ekstremum aralıkları, CI raporları |
+| 5 | Bu sürüm | Ortak cebir, küme, birim, vektör analizi, olasılık ve istatistik istekleri |
 
 [Kullanım ve doğrulama sınırları](../crates/rustmath-universal/README.md) · [İkinci paket testleri](../crates/rustmath-universal/tests/package_two.rs) · [Üçüncü paket testleri](../crates/rustmath-universal/tests/package_three.rs) · [Dördüncü paket testleri](../crates/rustmath-universal/tests/package_four.rs)
 
@@ -192,11 +193,29 @@ Evrensel çözücünün paket numaraları ayrı bir sırayı izler.
 
 1.000 referansın tamamı beklenen durumla eşleşti. Dağılım 900 çözüm, 40 çözümsüzlük, 40 kısmi sonuç ve 20 geçersiz girdidir. Bu oran genel çözme başarısını ölçmez. RustMath tam koşusunda 631 test geçti. Bu koşuda atlanan 12 canlı test ayrıca yerel Lean/Mathlib ile geçti. Son kök aralığı ve integral değişikliklerinden sonra çözücü ve CLI testleri tekrar geçti.
 
+### Paket 5 — Çekirdek işlemlerinin ortak çözücüye bağlanması
+
+| Sıra | İşlem | Uygulama ve kontrol |
+|---|---|---|
+| 5.1 | Çarpanlara ayırma | Tam sayılarda asal çarpanlar, cebirsel ifadelerde katsayı karşılaştırması |
+| 5.2 | Açılım | Tek ve çok değişkenli rasyonel katsayılı polinomların açılımı |
+| 5.3 | Kısmi kesirler | Tek değişkenli ayrıştırma, özgün paydanın sıfır olmama koşulu |
+| 5.4 | Kümeler | Aralık işlemleri ve açık veya kapalı uçlar |
+| 5.5 | Birimler | SI ve hedef birime dönüşüm, boyut ve sıcaklık türü denetimi, ayrı `value` ve `unit` alanları |
+| 5.6 | Vektör analizi | Kartezyen diverjans, rotasyonel ve Laplasyen için sonlu fark kontrolü. `nabla` ile silindirik ve küresel koordinatlar |
+| 5.7 | Olasılık | Dağılım fonksiyonları, kuyruk olasılıkları, sembolik rastgele değişkenler ve momentler |
+| 5.8 | İstatistik | Anakütle ve örneklem ölçüleri, korelasyon, doğrusal regresyon ve hipotez testleri |
+
+[Komutlar ve kapsam](../crates/rustmath-universal/README.md#beşinci-geliştirme-paketi) · [Dokuz regresyon grubu](../crates/rustmath-universal/tests/package_five.rs) · [CLI ve JSON eşleşmeleri](../apps/rustmath-cli/tests/package_five.rs)
+
+RustMath tam koşusunda 642 test geçti. Harici Lean/Mathlib gerektiren 12 test bu pakette atlandı. 1.000 referansın tamamı beklenen durumla eşleşti. Beş WASM testi, wasm32 hedef kontrolü ve Clippy geçti.
+
+12 işlem türünde kısa komut ve yapılandırılmış JSON yanıtları karşılaştırıldı. Python bağlantısında 250 ek sayısal örnek standart kütüphane sonuçlarıyla tolerans içinde eşleşti. Sayısal istatistikler kayan nokta hesabı kullanır. Örneklenen türevler ve sembolik dönüşümler genel doğruluk ispatı sunmaz.
+
 ### Sonraki paketler
 
 | Sıra | Kapsam | İlk teslim |
 |---|---|---|
-| 5 | Çekirdekteki işlemleri ortak çözücüye taşıma | Çarpanlara ayırma, açılım, kısmi kesirler, kümeler ve birimler için ortak istekler. Sonra vektör analizi, olasılık ve istatistik. CLI ile JSON sonuçları aynı örneklerde karşılaştırılır. |
 | 6 | Zor sembolik ve sayısal problemler | WP15–16 açıklarından başlayarak cebirsel ve salınımlı integraller, örtük ODE, diferansiyel sistemler ve homojen olmayan PDE sınır koşulları. Kapalı biçim ile sayısal yaklaşım ayırt edilir. |
 | 7 | Çok değişkenli optimizasyon ve hassasiyet | Mevcut kısıtlı çözücüleri ve ölçeklemeyi ortak isteğe bağla. Kısıt ihlali, yakınsama ve sertifikalı yuvarlama alanlarını ayrı raporla. |
 | 8 | Kullanım, bakım ve dağıtım | Qt ve MathSheet içinde koşullar ve kanıt düzeyi, tarayıcı WASM için süre ve iptal denetimi, büyük modüllerin testlerle bölünmesi ve sürümler arası uyumluluk. |

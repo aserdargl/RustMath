@@ -3,6 +3,18 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("factor", Factor),
+    ("expand", Expand),
+    ("apart", Apart),
+    ("sets", Sets),
+    ("units", Units),
+    ("divergence", Divergence),
+    ("curl", Curl),
+    ("laplacian", Laplacian),
+    ("nabla", Nabla),
+    ("random", Random),
+    ("probability", Probability),
+    ("statistics", Statistics),
     ("matrix", Matrix),
     ("gradient", Gradient),
     ("jacobian", Jacobian),
@@ -48,8 +60,18 @@ pub(super) fn unpack(q: &mut Request, task: Task, args: &[&str]) -> Run {
             .ok_or_else(syntax)
     };
     match (task, args.len()) {
-        (Matrix, 1) => {}
-        (Gradient | Jacobian | Hessian, 2..=9) => {
+        (
+            Matrix | Sets | Units | Nabla | Random | Probability | Statistics | Factor | Expand
+            | Apart,
+            1,
+        ) => {}
+        (Factor | Expand | Apart, 2) => {
+            if q.variable.as_deref().is_some_and(|v| v != args[1]) {
+                return Err(syntax());
+            }
+            q.variable = Some(args[1].into());
+        }
+        (Gradient | Jacobian | Hessian | Divergence | Curl | Laplacian, 2..=9) => {
             q.variables = args[1..].iter().map(|s| s.to_string()).collect()
         }
         (MultiLimit, 5..=17) if args.len() % 2 == 1 => {
@@ -89,7 +111,14 @@ pub(super) fn validate(q: &Request) -> Run {
     }
     let n = q.variables.len();
     let valid = match q.task {
-        Matrix => n == 0 && q.variable.is_none() && q.bindings.is_empty(),
+        Divergence | Curl => {
+            (1..=8).contains(&n) && (q.task != Curl || n == 3) && q.input.split(';').count() == n
+        }
+        Laplacian => (1..=8).contains(&n),
+        Factor | Expand | Apart => n == 0,
+        Matrix | Sets | Units | Nabla | Random | Probability | Statistics => {
+            n == 0 && q.variable.is_none() && q.bindings.is_empty()
+        }
         Gradient | Jacobian | Hessian => {
             (1..=8).contains(&n) && (q.task != Jacobian || q.input.matches(';').count() < 8)
         }
@@ -189,8 +218,13 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     if let Some(v) = q.variables.first() {
         a.variable = v.clone();
     }
-    if q.task == Matrix {
-        return matrix(q, a);
+    match q.task {
+        Matrix => return matrix(q, a),
+        Sets | Units => return operations::physical_or_set(q, a),
+        Nabla => return operations::nabla(q, a),
+        Random => return data::random(q, a),
+        Probability | Statistics => return data::compute(q, a),
+        _ => {}
     }
     if es
         .iter()
@@ -200,6 +234,8 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     }
     let e = &es[0];
     match q.task {
+        Factor | Expand | Apart => return operations::algebra(q, a, e),
+        Divergence | Laplacian | Curl => return operations::vector(q, a, es),
         Gradient | Jacobian | Hessian => return derivatives(q, a, es),
         MultiLimit => {
             a.step("Çok değişkenli limit ve yaklaşım yolları");

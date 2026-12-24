@@ -14,6 +14,8 @@ The [third solver package](crates/rustmath-universal/README.md#üçüncü-geliş
 
 The [fourth solver package](crates/rustmath-universal/README.md#dördüncü-geliştirme-paketi) checks candidate results independently, isolates roots of supported polynomials up to degree 32 and reports value bounds in `enclosure` for selected integrals and extrema.
 
+The [fifth solver package](crates/rustmath-universal/README.md#beşinci-geliştirme-paketi) adds factoring, expansion, partial fractions, sets, units, vector calculus, probability and statistics to the shared API. Try `units(12 [kN] / 300 [mm^2] -> [MPa])` or `sample_variance([1,2,3])`.
+
 ## Your first calculation
 
 In a project with Rust 2024 support, run this command and put the example in `src/main.rs`. This example runs without Qt, Python or Lean.

@@ -126,11 +126,57 @@ Jacobian için işlevleri noktalı virgülle ayırın. `variables` sırası tür
 
 [Regresyon örnekleri](tests/package_four.rs)
 
+## Beşinci geliştirme paketi
+
+Kısa komut ile yapılandırılmış istek aynı yanıtı verir. Örneğin aşağıdaki iki çağrı da `value` alanında 40, `unit` alanında `MPa` döndürür.
+
+~~~powershell
+cargo run -p rustmath-cli -- --to universal 'units(12 [kN] / 300 [mm^2] -> [MPa])'
+cargo run -p rustmath-cli -- --to universal-json '{"task":"units","input":"12 [kN] / 300 [mm^2] -> [MPa]"}'
+~~~
+
+| `task` | Kısa komut | Sonuç ve kapsam |
+|---|---|---|
+| `factor` | `factor(x^2-y^2)`, `factor(360)` | Polinom veya rasyonel ifade için çarpanlar, tam sayı için asal çarpanlar |
+| `expand` | `expand((x+y)^3)` | Rasyonel katsayılı polinomu açar. Tek üs en çok 16 olabilir. |
+| `apart` | `apart(1/(x^2-1),x)` | Bir değişkenli kısmi kesirler. JSON isteğinde değişken için `variable` kullanılır. |
+| `sets` | `sets([0,2)\cup(1,3])` | Gerçel aralıkların birleşimi `[0,3]` olur. Kesişim için `\cap` kullanılır. JSON içinde ters eğik çizgi çift yazılır. |
+| `units` | `units(100 [cm])` | Hedef verilmezse SI biriminde sonuç döner. Uyumsuz boyut veya sıcaklık türü reddedilir. |
+| `divergence` | `divergence(x;y;z,x,y,z)` | Boyut ve değişken sayısı eşit olmalıdır. |
+| `curl` | `curl(-y;x;0,x,y,z)` | Üç bileşenli rotasyonel `components` alanında sütun vektörüdür. |
+| `laplacian` | `laplacian(x^2+y^2,x,y)` | Kartezyen Laplasyen 4 olur. |
+| `nabla` | `nabla(∇²(1/r);spherical)` | `cartesian`, `cylindrical`, `spherical` koordinatlarında ∇, ∇·, ∇× ve ∇². Küresel koordinatlarda θ kutupsal açı, φ azimuttur. |
+| `random` | `random(X~Normal(2,3);E(X^2))` | İkinci moment 13 olur. Birden çok değişken bağımsız kabul edilir. |
+| `probability` | `binomial_pmf(2,4,0.5)` | Dört denemede iki başarı olasılığı 0,375 olur. |
+| `statistics` | `sample_variance([1,2,3])` | Örneklem varyansı 1 olur. |
+
+### Girdi biçimleri
+
+- Cebirsel dönüşümlerde çapraz çarpımların katsayıları karşılaştırılır. `apart((x^2-1)/(x-1),x)` için `x+1` ile birlikte `x−1 ≠ 0` koşulu korunur. Özdeşlik kontrolü tüm çarpanların indirgenemezliğini göstermez.
+- Kartezyen vektörlerde bileşenleri noktalı virgülle ayırın. `{"task":"curl","input":"-y;x;0","variables":["x","y","z"]}` örneğinde sonucun üçüncü bileşeni 2 olur. İki farklı adımda sonlu fark denetimi yeterli kararlı örnek bulamazsa sonuç kısmi kalır. `nabla` çekirdeğin sembolik koordinat kurallarını kullanır.
+- Rastgele değişken tanımlarının ardından tek bir soru yazın. Örneğin `random(X~Normal(1,1);Y~Normal(3,1);E(X*Y))` için sonuç 3 olur. `E`, `Var`, `Std`, `Cov`, `P`, `pdf`, `pmf`, `cdf` ve `mgf` sorguları dağılıma göre desteklenir. JSON isteğinde `input` dıştaki `random(...)` komutunun içidir.
+- Sayısal olasılık ve istatistik isteklerinde fonksiyon adını `input` içinde tutun. Örneğin `{"task":"statistics","input":"mean([1,2,3])"}` ve `{"task":"probability","input":"normal_cdf(0,0,1)"}`. Girdiler sonlu sayılardır. Ondalık ayracı noktadır. Sonuçlar `f64` hassasiyetindedir.
+
+### Dağılımlar ve istatistik
+
+| İşlem | Fonksiyonlar |
+|---|---|
+| Normal | `normal_pdf(x,μ,σ)`, `normal_cdf(x,μ,σ)`, `normal_quantile(p,μ,σ)`. σ pozitif ve 0 < p < 1 olmalıdır. |
+| Kesikli dağılımlar | `binomial_pmf(k,n,p)`, `binomial_cdf(k,n,p)`, `poisson_pmf(k,λ)`, `poisson_cdf(k,λ)` |
+| Yoğunluk, kuyruk ve kritik değer | `student_t_pdf(t,df)`, `chi2_pdf(x,df)`, `t_two_sided(t,df)`, `t_critical(alpha,df)`, `f_upper(x,df1,df2)`, `chi2_upper(x,df)` |
+| Betimsel istatistik | `mean`, `median`, `variance`, `std_dev`, `covariance`, `correlation`. Varyans, standart sapma ve kovaryans varsayılan olarak n bölenini kullanır. `sample_variance`, `sample_std_dev` ve `sample_covariance` için bölen n−1 olur. |
+| Regresyon | `linear_regression([1,2,3],[3,5,7])` için `assignments` içinde `slope`, `intercept` ve `r_squared` bulunur. |
+| Hipotez testleri | `t_one_sample(xs,μ)`, `t_two_sample(xs,ys)`, `t_paired(xs,ys)`, `z_test(xs,μ,σ)`, `f_test(xs,ys)`, `anova(xs,ys,...)`, `chi2_fit(observed,expected)`, `chi2_independence(row1,row2,...)`, `ks_normal(xs,μ,σ)` |
+
+Örneklemler `[1,2,3]` biçimindedir. `ks_normal` en az beş gözlem ister. Testlerde `assignments` alanı istatistiği, p değerini ve varsa serbestlik derecelerini ve %95 güven aralığını metin olarak taşır.
+
+[Çözücü testleri](tests/package_five.rs) · [CLI ve JSON karşılaştırmaları](../../apps/rustmath-cli/tests/package_five.rs)
+
 ## Yanıtın yorumlanması
 
 - status işlem durumudur. Solved ve NoSolution için çıkış kodu 0, Invalid için 2, Partial, Unknown, Unsupported ve Rejected için 3. NoSolution yalnızca yokluk gösterildiğinde kullanılır. Rejected bağımsız denetimde çelişki bulunduğunu belirtir.
-- evidence ayrı bir alandır. Exact kesin aritmetik, Certified çekirdek tarafından doğrulanan yuvarlama, Symbolic sembolik özdeşlik kontrolü, Sampled noktasal kontrol, Numeric yaklaşık sonuç, Unchecked doğrulanmamış sonuçtur. Sayısal kök kontrolü matematiksel eksiksizlik ispatı sağlamaz.
-- result sunum metnidir. value sonlu f64 aktarımıdır. Hassasiyet gerektiğinde result ile roots[].exact kullanın. digits sertifikalı değerlendirmede virgülden sonraki basamak sayısıdır. Varsayılan 16, üst sınır 1000. roots benzersiz kökleri, assignments kesin sistem yanıtlarını, conditions kısıtları, trace seçilen yöntemleri, reason ve message sorunun kaynağını taşır. Köklerin katlılıkları kesin çarpanlar için trace içindedir.
+- evidence ayrı bir alandır. Exact kesin aritmetik, Certified çekirdek tarafından doğrulanan yuvarlama, Symbolic sembolik yöntem, Sampled noktasal kontrol, Numeric yaklaşık sonuç, Unchecked doğrulanmamış sonuçtur. Sayısal kök kontrolü matematiksel eksiksizlik ispatı sağlamaz.
+- result sunum metnidir. value sonlu f64 aktarımıdır. Hassasiyet gerektiğinde result ile roots[].exact kullanın. digits sertifikalı değerlendirmede virgülden sonraki basamak sayısıdır. Varsayılan 16, üst sınır 1000. roots benzersiz kökleri, assignments sistem çözümlerini ve adlandırılmış istatistik sonuçlarını, conditions kısıtları, trace seçilen yöntemleri, reason ve message sorunun kaynağını taşır. Köklerin katlılıkları kesin çarpanlar için trace içindedir.
 - Polinom derecesi en çok 64. Polinom dışı denklemlerin varsayılan tarama ızgarası [-100,100] aralığındadır. Aralık verilmezse Newton yöntemi bu aralığın dışına da ulaşabilir. Genel ODE, doğrulanmayan sistem ve eşitsizlik sonuçları ile yerel minimum adayları Partial olarak işaretlenir. Sonsuz limit noktaları ve integral sınırları komut biçiminde kabul edilir.
 - run için varsayılan süre 10 saniye. run_with_limits ile süre ve rustmath_core::limits::Cancel verilebilir. Süre kontrolü çekirdeğin denetim noktalarına bağlıdır.
 

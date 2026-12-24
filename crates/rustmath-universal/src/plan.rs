@@ -1,7 +1,7 @@
 use super::*;
 use Assumption::*;
 
-fn arguments(s: &str) -> Run<Vec<&str>> {
+pub(super) fn arguments(s: &str) -> Run<Vec<&str>> {
     let mut depth = 0;
     let mut start = 0;
     let mut parts = vec![];
@@ -47,6 +47,10 @@ fn unpack(q: &mut Request) -> Run {
         .split_once('(')
         .and_then(|(a, b)| b.strip_suffix(')').map(|b| (a.trim(), b)))
     {
+        if let Some(task) = data::operation(op) {
+            q.task = task;
+            return Ok(());
+        }
         if let Some(task) = advanced::operation(op) {
             let args = arguments(body)?;
             let mut parsed = q.clone();
@@ -155,10 +159,23 @@ fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     unpack(q)?;
     a.task = q.task;
     advanced::validate(q)?;
-    if matches!(q.task, Task::Ode | Task::Matrix) {
+    if matches!(
+        q.task,
+        Task::Ode
+            | Task::Matrix
+            | Task::Sets
+            | Task::Units
+            | Task::Nabla
+            | Task::Random
+            | Task::Probability
+            | Task::Statistics
+    ) {
         return Ok(vec![]);
     }
-    let exprs = if matches!(q.task, Task::System | Task::Jacobian) {
+    let exprs = if matches!(
+        q.task,
+        Task::System | Task::Jacobian | Task::Divergence | Task::Curl
+    ) {
         q.input.split(';').map(parse).collect::<Run<Vec<_>>>()?
     } else {
         vec![parse(&q.input)?]
@@ -246,7 +263,9 @@ fn prepare_trees(q: &mut Request, a: &mut Answer, mut exprs: Vec<Expr>) -> Run<V
     if q.task == Task::Evaluate && !vars.is_empty() {
         return Err(fail(Reason::MissingParameter, "Değişken değeri gerekli"));
     }
-    if q.variable.is_none() && vars.len() > 1 && matches!(q.task, Task::Derivative | Task::Integral)
+    if q.variable.is_none()
+        && vars.len() > 1
+        && matches!(q.task, Task::Derivative | Task::Integral | Task::Apart)
     {
         return Err(fail(Reason::MissingParameter, "İşlem değişkenini belirtin"));
     }
@@ -371,7 +390,18 @@ pub(super) fn restrictions(e: &Expr, a: &mut Answer) -> Run {
             restrictions(x, a)?
         }
         Pow(x, y) => {
-            if let Expr::Num(n) = **y {
+            let exponent = match y.as_ref() {
+                Num(n) => Some(*n),
+                Neg(arg) => {
+                    if let Num(n) = **arg {
+                        Some(-n)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(n) = exponent {
                 if n < 0. {
                     a.condition(format!("{} ≠ 0", tex(x)))
                 }

@@ -25,6 +25,12 @@ jac = json.loads(rustmath_py.solve_universal_json("jacobian(x+y;2*x-y,x,y)"))
 assert jac["variables"] == ["x", "y"]
 assert jac["components"] == [["1", "1"], ["2", "-1"]]
 assert len(json.loads(rustmath_py.solve_universal_json("x^2=2"))["root_intervals"]) == 2
+units = json.loads(rustmath_py.solve_universal_json("units(2 [m] -> [cm])"))
+assert (units["value"], units["unit"]) == (200, "cm")
+stats_request = json.dumps({"task": "statistics", "input": "sample_variance([1,2,3])"})
+assert json.loads(rustmath_py.solve_universal_json(stats_request))["value"] == 1
+assert json.loads(rustmath_py.solve_universal_json("random(X~Normal(2,3);E(X^2))"))["result"] == "13"
+assert json.loads(rustmath_py.solve_universal_json("laplacian(x^2+y^2,x,y)"))["result"] == "4"
 
 KEYS = ("x_min", "x_max", "y_min", "y_max")
 DOCUMENT = {"blocks": [

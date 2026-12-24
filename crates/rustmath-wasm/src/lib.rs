@@ -438,6 +438,17 @@ fn universal_wire_roundtrip() {
 }
 
 #[test]
+fn universal_quantities_and_statistics() {
+    let read = |input| serde_json::from_str::<serde_json::Value>(&solve_universal_json(input)).unwrap();
+    let units = read(r#"{"task":"units","input":"2 [m] -> [cm]"}"#);
+    assert_eq!(units["value"], 200.0);
+    assert_eq!(units["unit"], "cm");
+    assert_eq!(read("mean([1,2,3])")["value"], 2.0);
+    assert_eq!(read("random(X~Normal(2,3);E(X^2))")["result"], "13");
+    assert_eq!(read("curl(-y;x;0,x,y,z)")["components"][2][0], "2");
+}
+
+#[test]
 fn universal_calculus_and_isolation() {
     let read = |input| serde_json::from_str::<serde_json::Value>(&solve_universal_json(input)).unwrap();
     let jac = read("jacobian(x+y;2*x-y,x,y)");

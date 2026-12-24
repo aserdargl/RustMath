@@ -14,6 +14,8 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 
 [Dördüncü çözücü paketi](crates/rustmath-universal/README.md#dördüncü-geliştirme-paketi) aday sonuçları bağımsız sınar, uygun polinomlarda 32. dereceye kadar kökleri ayırır ve bazı integral ve ekstremum değerlerinin sınırlarını `enclosure` alanında verir.
 
+[Beşinci çözücü paketi](crates/rustmath-universal/README.md#beşinci-geliştirme-paketi) çarpanlara ayırma, açılım, kısmi kesirler, kümeler, birimler, vektör analizi, olasılık ve istatistik işlemlerini ortak API’ye bağlar. `units(12 [kN] / 300 [mm^2] -> [MPa])` veya `sample_variance([1,2,3])` komutunu deneyin.
+
 ## İlk hesaplama
 
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.
