@@ -295,3 +295,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 21. ve 22. paketler
 
 [Dinamik sistemler ve lineer cebir](DYNAMICS_LINEAR.md) doğrusal olmayan akışlar, Lie indirgemesi, yüksek indis, gecikme, stokastik ve kesirli denklemler, sınır tabakası, Lyapunov analizi, seyrek çözücüler ve paralel matris yöntemlerini kapsar.
+
+### 23. ve 24. paketler
+
+[Alan denklemleri ve tensör hesabı](FIELDS_TENSORS.md) iki ve üç boyutlu elemanları, RustFEM ısı bağlantısını, sonlu hacimleri, spektral ve kesikli yöntemleri, birleşik alanları, tensör türevlerini, eğriliği ve dış cebiri kapsar.

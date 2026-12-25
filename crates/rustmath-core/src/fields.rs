@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::build::{add, call, div, free_vars, mul, n, neg, parse, sub, v};
 use crate::cas::{Expr, differentiate, eval, expr_to_latex, simplify};
 use crate::random_variables::split_top;
+mod calculus;
+pub use calculus::Form;
 
 /// Orthogonal coordinates with their scale factors.
 pub struct Coordinates {
@@ -126,6 +128,8 @@ fn is_zero(e: &Expr) -> bool {
 /// Curvature of a metric `g_ij`.
 pub struct Curvature {
     pub names: Vec<String>,
+    pub inverse: Vec<Vec<Expr>>,
+    pub determinant: Expr,
     /// `Γ^i_{jk}`
     pub christoffel: Vec<Vec<Vec<Expr>>>,
     /// `R^i_{jkl}`
@@ -151,6 +155,14 @@ fn minor(m: &[Vec<Expr>], r: usize, c: usize) -> Vec<Vec<Expr>> {
 }
 
 pub fn curvature(names: &[String], metric: &[Vec<Expr>]) -> Result<Curvature, String> {
+    compute_curvature(names, metric, neat)
+}
+
+/// Symbolic components without the display path's sampled zero heuristic.
+pub fn geometry(names: &[String], metric: &[Vec<Expr>]) -> Result<Curvature, String> {
+    compute_curvature(names, metric, crate::canonical::shortest)
+}
+fn compute_curvature(names: &[String], metric: &[Vec<Expr>], neat: fn(&Expr)->Expr) -> Result<Curvature, String> {
     let size = names.len();
     if !(1..=4).contains(&size) || metric.len() != size || metric.iter().any(|r| r.len() != size) {
         return Err("Metrik 1–4 boyutlu kare matris olmalı".into());
@@ -161,6 +173,9 @@ pub fn curvature(names: &[String], metric: &[Vec<Expr>]) -> Result<Curvature, St
                 return Err("Metrik simetrik olmalı".into());
             }
         }
+    }
+    if names.iter().any(String::is_empty) || names.iter().collect::<std::collections::BTreeSet<_>>().len()!=size {
+        return Err("Distinct coordinates required".into());
     }
     let det = determinant(metric);
     if is_zero(&neat(&det)) {
@@ -232,7 +247,7 @@ pub fn curvature(names: &[String], metric: &[Vec<Expr>]) -> Result<Curvature, St
             scalar = add(scalar, mul(inverse[i][j].clone(), ricci[i][j].clone()));
         }
     }
-    Ok(Curvature { names: names.to_vec(), scalar: neat(&scalar), christoffel, riemann, ricci })
+    Ok(Curvature { names: names.to_vec(), inverse, determinant: det, scalar: neat(&scalar), christoffel, riemann, ricci })
 }
 
 impl Curvature {
@@ -335,6 +350,7 @@ pub fn contract(rule: &str, tensors: &[Tensor]) -> Result<Tensor, String> {
     }
     let mut sizes: BTreeMap<char, usize> = BTreeMap::new();
     for (letters, t) in inputs.iter().zip(tensors) {
+        t.validate()?;
         if letters.len() != t.shape.len() {
             return Err("İndis sayısı tensörün mertebesine uymuyor".into());
         }
@@ -350,15 +366,16 @@ pub fn contract(rule: &str, tensors: &[Tensor]) -> Result<Tensor, String> {
     let summed: Vec<char> = sizes.keys().copied().filter(|c| !output.contains(c)).collect();
     let order: Vec<char> = output.iter().chain(&summed).copied().collect();
     let lengths: Vec<usize> = order.iter().map(|c| sizes[c]).collect();
-    if lengths.iter().product::<usize>() > 200_000 {
+    if lengths.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).is_none_or(|v|v>200_000) {
         return Err("Daraltma çok büyük".into());
     }
     let shape: Vec<usize> = output.iter().map(|c| sizes[c]).collect();
     let inner: usize = summed.iter().map(|c| sizes[c]).product();
     let mut data = Vec::new();
     for k in 0..shape.iter().product::<usize>() {
-        let mut sum = n(0.0);
+        let mut terms = Vec::with_capacity(inner);
         for s in 0..inner {
+            crate::limits::tick();
             let mut code = k * inner + s;
             let mut place = HashMap::new();
             for (c, l) in order.iter().zip(&lengths).rev() {
@@ -367,9 +384,13 @@ pub fn contract(rule: &str, tensors: &[Tensor]) -> Result<Tensor, String> {
             }
             let factors = inputs.iter().zip(tensors).map(|(letters, t)| t.at(&letters.iter().map(|c| place[c]).collect::<Vec<_>>()).clone());
             let term = factors.reduce(mul).unwrap_or(n(1.0));
-            sum = add(sum, term);
+            terms.push(term);
         }
-        data.push(neat(&sum));
+        // Avoid a deeply nested left fold for a long contracted axis.
+        while terms.len()>1 {
+            terms=terms.chunks(2).map(|c|if c.len()==2{add(c[0].clone(),c[1].clone())}else{c[0].clone()}).collect();
+        }
+        data.push(simplify(&terms.remove(0)));
     }
     Ok(Tensor { shape, data })
 }

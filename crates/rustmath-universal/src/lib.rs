@@ -18,6 +18,8 @@ mod integrals;
 mod nonlinear_ode;
 pub mod numerics;
 mod physics;
+pub mod pde;
+mod tensor;
 mod operations;
 pub mod proof;
 mod science;
@@ -125,6 +127,8 @@ pub enum Task {
     Algebra,
     Quadrature,
     Dynamics,
+    FieldSolve,
+    TensorOps,
     F4,
     F5,
 }

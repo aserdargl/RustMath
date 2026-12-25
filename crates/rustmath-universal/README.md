@@ -4,6 +4,8 @@ Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` 
 
 [Dinamik sistemler, yüksek indisli DAE ve lineer cebir örnekleri](../../docs/DYNAMICS_LINEAR.md)
 
+[Alan denklemleri, RustFEM ve tensör komutları](../../docs/FIELDS_TENSORS.md)
+
 ## Kullanım
 
 Komutları bu klasörde çalıştırın. Windows geliştirme makinesinde geçici çıktılar için aşağıdaki yolu kullanın. Diğer makinelerde Cargo varsayılanları geçerlidir.
