@@ -29,6 +29,7 @@ mod elimination;
 mod mesh;
 mod numeric_system;
 mod plan;
+mod quadrature;
 mod roots;
 pub mod runtime;
 pub mod symbolic;
@@ -121,6 +122,10 @@ pub enum Task {
     Audit,
     Enclose,
     Smart,
+    Algebra,
+    Quadrature,
+    F4,
+    F5,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

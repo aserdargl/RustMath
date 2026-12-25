@@ -71,8 +71,11 @@ struct Node(Op, usize, usize);
 pub(crate) struct Tape(Vec<Node>, usize);
 impl Tape {
     pub(crate) fn new(src: &str, vars: &[String]) -> Run<Self> {
+        Self::from_expr(&parse(src)?, vars)
+    }
+    pub(crate) fn from_expr(expr: &Expr, vars: &[String]) -> Run<Self> {
         let mut t = Self(vec![], vars.len());
-        t.build(&parse(src)?, vars)?;
+        t.build(expr, vars)?;
         Ok(t)
     }
     fn build(&mut self, e: &Expr, vars: &[String]) -> Run<usize> {

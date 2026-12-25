@@ -5,6 +5,8 @@
 //! References: M. Bronstein, Symbolic Integration I, chapters 2 and 5–9;
 //! Chebyshev's theorem on binomial differentials.
 mod algebraic;
+mod products;
+pub use products::radical_product;
 mod binomial;
 pub(crate) mod curve;
 mod field;
@@ -302,6 +304,10 @@ fn decide(expr: &Expr, var: &str, conditions: &mut Vec<String>) -> Result<Expr> 
             .any(|v| v == parameters::LOG2)
     {
         return Err("Geçersiz simge".into());
+    }
+    if let Some((primitive, domain)) = radical_product(expr, var) {
+        conditions.extend(domain);
+        return Ok(primitive);
     }
     let e = parameters::normalize(expr);
     check_size(&e, 2048)?;

@@ -1,6 +1,9 @@
 //! Exact algebraic commands for the universal solver.
 use super::*;
+mod advanced;
 mod algebraic;
+mod projection;
+mod sparse;
 mod cad;
 mod expansions;
 pub(super) use expansions::weighted_limit;
@@ -16,7 +19,7 @@ use rm::{
 pub(super) fn handles(t: Task) -> bool {
     matches!(
         t,
-        Groebner | Eliminate | RootOf | Asymptotic | Cad | Continuation
+        Algebra | F4 | F5 | Groebner | Eliminate | RootOf | Asymptotic | Cad | Continuation
     )
 }
 fn syntax() -> Fault {
@@ -98,7 +101,13 @@ fn basis(args: &[&str], a: &mut Answer) -> Run {
         })
         .collect::<Run<Vec<_>>>()?;
     a.variables = vars.iter().map(|x| x.to_string()).collect();
-    let mut basis = rm::groebner_basis(&polys, &a.variables).ok_or_else(limit)?;
+    let mut basis = if matches!(a.task, F4 | F5) {
+        let result = sparse::basis(&polys, &a.variables, a.task == F5).ok_or_else(limit)?;
+        a.step(format!("{:?} sparse reduction", a.task));
+        result
+    } else {
+        rm::groebner_basis(&polys, &a.variables).ok_or_else(limit)?
+    };
     a.step("Lex Gröbner tabanı ve her üretecin sıfır kalanı");
     if a.task == Eliminate {
         basis.retain(|p| p.terms.keys().all(|m| !m.contains_key(vars[0])));
@@ -113,7 +122,8 @@ fn basis(args: &[&str], a: &mut Answer) -> Run {
 pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
     let args = plan::arguments(&q.input)?;
     match q.task {
-        Groebner | Eliminate => basis(&args, a),
+        Algebra => advanced::command(&args, a),
+        F4 | F5 | Groebner | Eliminate => basis(&args, a),
         RootOf => algebraic::command(&args, a),
         Asymptotic => expansions::series(&args, a),
         Cad => cad::solve(&args, a),

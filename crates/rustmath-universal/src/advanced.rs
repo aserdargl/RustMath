@@ -3,6 +3,10 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("quad", Quadrature),
+    ("algebra", Algebra),
+    ("f4", F4),
+    ("f5", F5),
     ("audit", Audit),
     ("enclose", Enclose),
     ("smart", Smart),
@@ -68,7 +72,15 @@ pub(super) fn raw(t: Task) -> bool {
         || physics::handles(t)
         || matches!(
             t,
-            Numerics | GlobalSearch | Explain | Proof | Science | Audit | Enclose | Smart
+            Quadrature
+                | Numerics
+                | GlobalSearch
+                | Explain
+                | Proof
+                | Science
+                | Audit
+                | Enclose
+                | Smart
         )
 }
 fn syntax() -> Fault {
@@ -303,6 +315,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if q.task == Quadrature {
+        return quadrature::command(q, a);
+    }
     if matches!(q.task, Audit | Enclose | Smart) {
         return assurance::command(q, a);
     }

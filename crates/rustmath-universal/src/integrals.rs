@@ -32,6 +32,17 @@ fn paired_roots(e: &Expr, v: &str) -> Option<Expr> {
 }
 
 pub(super) fn primitive(e: &Expr, v: &str, a: &mut Answer) -> Run<Expr> {
+    if let Some((p, domain)) = rm::risch::radical_product(e, v) {
+        for c in domain {
+            a.condition(c)
+        }
+        a.step("Algebraic product differential equation");
+        return Ok(p);
+    }
+    if let Some((p, rule)) = quadrature::rule(e, v) {
+        a.step(rule);
+        return Ok(p);
+    }
     if let Some(p) = super::symbolic::legendre(e, v) {
         a.step("Çift kuvvetleri Legendre F, E ve Π biçimlerine indirgeme");
         a.condition(format!("-1 < {v} < 1"));

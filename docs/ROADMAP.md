@@ -287,3 +287,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 17. ve 18. paketler
 
 [Güvence raporu ve yöntem seçimi](ASSURANCE.md) aralık hesaplarını, kök denetimini, karşı örnekleri, hedefe göre yöntem seçimini ve oturum geçmişini açıklar.
+
+### 19. ve 20. paketler
+
+[İleri cebir ve integral yöntemleri](ALGEBRA_INTEGRALS.md) F4 ve F5, sayı cisimleri, parametreli eleme, cebirsel integral dönüşümleri, kontur ve esas değer hesabı, Filon, Levin ve sertifikalı integral komutlarını örnekler.
