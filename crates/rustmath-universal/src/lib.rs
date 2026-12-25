@@ -17,6 +17,7 @@ mod extrema;
 mod integrals;
 mod nonlinear_ode;
 pub mod numerics;
+pub mod signal;
 mod physics;
 pub mod pde;
 mod tensor;
@@ -127,6 +128,7 @@ pub enum Task {
     Algebra,
     Quadrature,
     Dynamics,
+    Signal,
     FieldSolve,
     TensorOps,
     F4,

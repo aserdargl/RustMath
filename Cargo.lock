@@ -857,6 +857,8 @@ name = "rustmath-universal"
 version = "0.3.0"
 dependencies = [
  "dynasmrt",
+ "microlp",
+ "rustfft",
  "rustmath-core",
  "serde",
  "serde_json",

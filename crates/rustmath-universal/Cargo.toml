@@ -9,6 +9,8 @@ publish = false
 rustmath-core = { path = "../rustmath-core" }
 serde.workspace = true
 serde_json.workspace = true
+microlp = "0.9"
+rustfft = "6.4"
 
 [[bin]]
 name = "universal"

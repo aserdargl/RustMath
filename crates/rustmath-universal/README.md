@@ -6,6 +6,8 @@ Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` 
 
 [Alan denklemleri, RustFEM ve tensör komutları](../../docs/FIELDS_TENSORS.md)
 
+[Optimizasyon, sinyal ve görüntü örnekleri](../../docs/DESIGN_SIGNAL.md)
+
 ## Kullanım
 
 Komutları bu klasörde çalıştırın. Windows geliştirme makinesinde geçici çıktılar için aşağıdaki yolu kullanın. Diğer makinelerde Cargo varsayılanları geçerlidir.

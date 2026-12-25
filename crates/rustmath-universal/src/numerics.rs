@@ -10,6 +10,7 @@ mod global;
 pub use global::verify_minimum;
 mod inclusion;
 mod optimize;
+pub mod design;
 mod sparse;
 mod dense;
 pub use dense::{blocked_mul, generalized_eigen, randomized_svd, LowRank};
@@ -18,13 +19,13 @@ pub use sparse::{Iteration, Sparse, SparseFactor, Preconditioner, Arnoldi};
 pub(crate) mod tape;
 pub use complex::BigComplex;
 use tape::{Tape, bounds, checked, point};
-fn syntax() -> Fault {
+pub(super) fn syntax() -> Fault {
     fail(
         Reason::Syntax,
         "Sayısal komutun argümanlarını ve boyutlarını kontrol edin",
     )
 }
-fn domain() -> Fault {
+pub(super) fn domain() -> Fault {
     fail(
         Reason::Domain,
         "Tanım kümesi veya sonlu sayı koşulu sağlanmadı",
@@ -48,13 +49,13 @@ fn limit() -> Fault {
 fn finite(x: f64) -> Run<f64> {
     x.is_finite().then_some(x).ok_or_else(domain)
 }
-fn num(s: &str) -> Run<f64> {
+pub(super) fn num(s: &str) -> Run<f64> {
     finite(s.trim().parse().map_err(|_| syntax())?)
 }
-fn vector(s: &str) -> Run<Vec<f64>> {
+pub(super) fn vector(s: &str) -> Run<Vec<f64>> {
     s.split(';').map(num).collect()
 }
-fn size(s: &str, max: usize) -> Run<usize> {
+pub(super) fn size(s: &str, max: usize) -> Run<usize> {
     let n = s.parse().map_err(|_| syntax())?;
     if n == 0 || n > max {
         return Err(limit());
@@ -78,6 +79,8 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
     let (&op, args) = args.split_first().ok_or_else(syntax)?;
     if q.task == Task::GlobalSearch {
         return match op {
+            "milp" | "interior" | "sqp" | "sdp" | "socp" | "topology" | "shape" | "robust"
+            | "stochastic" | "adjoint" => design::command(op, args, a),
             "de" | "cmaes" | "bayes" => optimize::heuristic(op, args, a),
             "lp" | "qp" => optimize::program(op, args, a),
             "pareto" => optimize::pareto(args, a),

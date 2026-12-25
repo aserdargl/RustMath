@@ -299,3 +299,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 23. ve 24. paketler
 
 [Alan denklemleri ve tensör hesabı](FIELDS_TENSORS.md) iki ve üç boyutlu elemanları, RustFEM ısı bağlantısını, sonlu hacimleri, spektral ve kesikli yöntemleri, birleşik alanları, tensör türevlerini, eğriliği ve dış cebiri kapsar.
+
+### 25. ve 26. paketler
+
+[Optimizasyon, sinyal ve görüntü işleme](DESIGN_SIGNAL.md) seyrek MILP, iç nokta, SQP, SDP, SOCP, malzeme dağılımı, senaryolar ve adjoint türevleri ile çok boyutlu FFT, filtreler, Haar, STFT, güç yoğunluğu, yeniden oluşturma, görüntü işlemleri ve örneklerden sınıflandırmayı kapsar.
