@@ -3,6 +3,8 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("control", Control),
+    ("learn", Learning),
     ("signal", Signal),
     ("tensor", TensorOps),
     ("field", FieldSolve),
@@ -76,7 +78,10 @@ pub(super) fn raw(t: Task) -> bool {
         || physics::handles(t)
         || matches!(
             t,
-            Signal | TensorOps
+            Control
+                | Learning
+                | Signal
+                | TensorOps
                 | FieldSolve
                 | Quadrature
                 | Numerics
@@ -321,6 +326,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if matches!(q.task, Control | Learning) {
+        return science::models(q, a);
+    }
     if q.task == Signal {
         return signal::command(q, a);
     }

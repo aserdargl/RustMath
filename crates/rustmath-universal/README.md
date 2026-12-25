@@ -8,6 +8,8 @@ Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` 
 
 [Optimizasyon, sinyal ve görüntü örnekleri](../../docs/DESIGN_SIGNAL.md)
 
+[Kontrol sistemleri ve makine öğrenmesi örnekleri](../../docs/CONTROL_LEARNING.md)
+
 ## Kullanım
 
 Komutları bu klasörde çalıştırın. Windows geliştirme makinesinde geçici çıktılar için aşağıdaki yolu kullanın. Diğer makinelerde Cargo varsayılanları geçerlidir.

@@ -11,6 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 microlp = "0.9"
 rustfft = "6.4"
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "universal"

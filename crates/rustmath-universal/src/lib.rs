@@ -128,6 +128,8 @@ pub enum Task {
     Algebra,
     Quadrature,
     Dynamics,
+    Control,
+    Learning,
     Signal,
     FieldSolve,
     TensorOps,

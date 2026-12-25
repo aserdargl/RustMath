@@ -858,6 +858,7 @@ version = "0.3.0"
 dependencies = [
  "dynasmrt",
  "microlp",
+ "nalgebra",
  "rustfft",
  "rustmath-core",
  "serde",

@@ -174,3 +174,6 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
         _ => Err(syntax()),
     }
 }
+
+mod inference;
+pub(super) use inference::models;
