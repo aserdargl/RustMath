@@ -1951,3 +1951,44 @@ pub fn eval_complex(expr: &Expr, vars: &HashMap<String, Complex>) -> Result<Comp
         Expr::Index(_, _) => Err("İndeksli ifade karmaşık skaler olarak değerlendirilemiyor".into()),
     }
 }
+
+/// Logarithm lifted along a polygonal path from the principal starting value.
+/// The sheet is relative to the principal argument at the endpoint.
+#[derive(Debug, Clone, Copy)]
+pub struct ContinuedLog {
+    pub value: Complex,
+    pub sheet: i64,
+}
+
+impl ContinuedLog {
+    /// Continue a real power on the same path, including roots.
+    pub fn power(&self, exponent: f64) -> Option<Complex> {
+        let y = (self.value * Complex::from_real(exponent)).exp();
+        y.is_finite().then_some(y)
+    }
+}
+
+pub fn continue_log(path: &[Complex]) -> Result<ContinuedLog, String> {
+    use std::f64::consts::{PI, TAU};
+    let end = path.last().ok_or("Boş devam yolu")?;
+    if path.iter().any(|z| !z.is_finite() || (z.re == 0. && z.im == 0.)) {
+        return Err("Yol sonlu olmalı ve sıfıra değmemeli".into());
+    }
+    let mut sheet = 0;
+    for pair in path.windows(2) {
+        let delta = pair[1].arg() - pair[0].arg();
+        // Antipodal endpoint rays imply a segment through zero. Refuse
+        // numerically indistinguishable cases rather than guessing a side.
+        if (delta.abs() - PI).abs() <= 16. * f64::EPSILON {
+            return Err("Yol parçası sıfırdan geçiyor veya çok yakın".into());
+        }
+        if delta < -PI {
+            sheet += 1;
+        } else if delta > PI {
+            sheet -= 1;
+        }
+    }
+    let mut value = end.ln();
+    value.im += TAU * sheet as f64;
+    Ok(ContinuedLog { value, sheet })
+}

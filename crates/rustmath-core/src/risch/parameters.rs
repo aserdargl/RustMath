@@ -32,6 +32,12 @@ pub(super) fn normalize(e: &Expr) -> Expr {
                 v => power(v, *b.clone()),
             }
         }
+        // Stable numeric primitives have exact log/exp tower equivalents.
+        // The final derivative check still uses the original expression.
+        Call(n, a) if n == "log1p" => call("ln", plus(num(1), normalize(a))),
+        Call(n, a) if n == "expm1" => minus(exponential(normalize(a)), num(1)),
+        Call(n, a) if n == "logistic" => over(num(1), plus(num(1), exponential(neg(normalize(a))))),
+        Call(n, a) if n == "softplus" => call("ln", plus(num(1), exponential(normalize(a)))),
         Call(n, a) if n == "exp" => exponential(normalize(a)),
         Call(n, a) if n == "ln" && matches!(&**a,Var(s) if s=="e") => num(1),
         Call(n, a) if n == "ln" && **a == num(2) => Var(LOG2.into()),

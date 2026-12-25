@@ -20,6 +20,7 @@ pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, R
 mod plan;
 mod roots;
 pub mod runtime;
+pub mod symbolic;
 pub mod verification;
 pub use plan::classify;
 
@@ -75,6 +76,12 @@ pub enum Task {
     InverseZTransform,
     Mellin,
     Hankel,
+    Groebner,
+    Eliminate,
+    RootOf,
+    Asymptotic,
+    Cad,
+    Continuation,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

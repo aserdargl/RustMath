@@ -167,6 +167,7 @@ impl AssumptionContext {
             Expr::ExactInt(s) => s.starts_with('-'),
             Expr::Var(name) => self.has(name, Assumption::Negative),
             Expr::Neg(a) => self.is_positive(a),
+            Expr::Pow(a, b) => self.is_negative(a) && self.is_odd(b),
             Expr::Mul(a, b) | Expr::Div(a, b) => {
                 (self.is_positive(a) && self.is_negative(b))
                     || (self.is_negative(a) && self.is_positive(b))
@@ -204,8 +205,9 @@ impl AssumptionContext {
     pub fn is_even(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Num(v) => {
-                v.is_finite() && v.fract() == 0.0 && (v.round() as i64) % 2 == 0
+                v.abs() < 9_007_199_254_740_992.0 && v % 2.0 == 0.0
             }
+            Expr::ExactInt(s) => s.ends_with(['0','2','4','6','8']),
             Expr::Var(name) => self.has(name, Assumption::Even),
             Expr::Neg(a) => self.is_even(a),
             Expr::Add(a, b) | Expr::Sub(a, b) => {
@@ -221,10 +223,9 @@ impl AssumptionContext {
     pub fn is_odd(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Num(v) => {
-                v.is_finite()
-                    && v.fract() == 0.0
-                    && (v.round() as i64).abs() % 2 == 1
+                v.abs() < 9_007_199_254_740_992.0 && v.abs() % 2.0 == 1.0
             }
+            Expr::ExactInt(s) => s.ends_with(['1','3','5','7','9']),
             Expr::Var(name) => self.has(name, Assumption::Odd),
             Expr::Neg(a) => self.is_odd(a),
             Expr::Add(a, b) | Expr::Sub(a, b) => {
@@ -292,7 +293,7 @@ fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {
             // sqrt(a)^2 -> a ONLY when a >= 0 in the current assumption context
             if let Expr::Call(name, inner) = &sb
                 && name == "sqrt"
-                && matches!(se, Expr::Num(v) if (v - 2.0).abs() < 1e-12)
+                && matches!(se, Expr::Num(2.0))
                 && ctx.is_non_negative(inner)
             {
                 return inner.as_ref().clone();
@@ -307,6 +308,12 @@ fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {
             let sa = simplify_exact_pass(arg, ctx);
             match name.as_str() {
                 "sqrt" => simplify_sqrt(&sa, ctx),
+                "exp" if matches!(&sa, Expr::Call(f,x) if f=="ln" && ctx.is_positive(x)) => {
+                    let Expr::Call(_, x) = sa else { unreachable!() };
+                    *x
+                }
+                "sign" | "sgn" if ctx.is_positive(&sa) => Expr::Num(1.),
+                "sign" | "sgn" if ctx.is_negative(&sa) => Expr::Num(-1.),
                 "ln" => {
                     if let Expr::Call(inner, x) = &sa
                         && inner == "exp" && ctx.is_real(x) {
@@ -319,6 +326,15 @@ fn simplify_exact_pass(expr: &Expr, ctx: &AssumptionContext) -> Expr {
                     Expr::Call(name.clone(), Box::new(sa))
                 }
                 "sin" | "cos" | "tan" => {
+                    if let Expr::Mul(l, r) = &sa {
+                        for (p, k) in [(l, r), (r, l)] {
+                            if matches!(p.as_ref(), Expr::Var(v) if v == "pi" || v == "π") {
+                                if name != "cos" && ctx.is_integer(k) { return Expr::Num(0.); }
+                                if name == "cos" && ctx.is_even(k) { return Expr::Num(1.); }
+                                if name == "cos" && ctx.is_odd(k) { return Expr::Num(-1.); }
+                            }
+                        }
+                    }
                     if let Some(exact) = exact_trig_pi_multiple(name, &sa) {
                         exact
                     } else {
@@ -341,6 +357,21 @@ fn is_minus_one(expr: &Expr) -> bool {
 }
 
 fn simplify_sqrt(arg: &Expr, ctx: &AssumptionContext) -> Expr {
+    // sqrt(x^(2k)) = |x^k|. Keep the absolute value for odd k
+    // unless the sign is known, and never extend through a pole.
+    if let Expr::Pow(base, exp) = arg
+        && let Expr::Num(n) = exp.as_ref()
+        && (4.0..=128.0).contains(n) && n % 2.0 == 0.0 && ctx.is_real(base)
+    {
+        let half = Expr::Pow(base.clone(), Box::new(Expr::Num(n / 2.)));
+        return if ctx.is_non_negative(&half) || ctx.is_non_negative(base) {
+            half
+        } else if ctx.is_negative(&half) {
+            Expr::Neg(Box::new(half))
+        } else {
+            Expr::Abs(Box::new(half))
+        };
+    }
     // sqrt(x^2) with assumptions
     if let Expr::Pow(base, exp) = arg
         && matches!(exp.as_ref(), Expr::Num(v) if *v == 2.0) {

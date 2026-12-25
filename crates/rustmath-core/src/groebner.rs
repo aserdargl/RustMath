@@ -380,6 +380,14 @@ fn groebner_basis_big(
         if iters > 2000 || basis.len() > 96 {
             return None;
         }
+        crate::limits::tick();
+        // Buchberger's product criterion: coprime leading monomials
+        // already give a standard representation of the S-polynomial.
+        let (mi, _) = leading_term_big(&basis[i], vars, order)?;
+        let (mj, _) = leading_term_big(&basis[j], vars, order)?;
+        if mi.keys().all(|v| !mj.contains_key(v)) {
+            continue;
+        }
         let s = s_polynomial_big(&basis[i], &basis[j], vars, order)?;
         let r = reduce_poly_big(&s, &basis, vars, order)?;
         if !r.terms.is_empty() {
@@ -404,7 +412,8 @@ fn groebner_basis_big(
         let redundant = basis.iter().enumerate().any(|(jdx, h)| {
             jdx != idx
                 && leading_term_big(h, vars, order)
-                    .is_some_and(|(hm, _)| mono_divides(hm, gm).is_some())
+                    // Keep one representative when leading monomials tie.
+                    .is_some_and(|(hm, _)| (hm != gm || jdx < idx) && mono_divides(hm, gm).is_some())
         });
         if !redundant {
             minimal.push(g.clone());
@@ -432,8 +441,18 @@ pub fn groebner_basis_with_order(
     vars: &[String],
     order: MonomialOrder,
 ) -> Option<Vec<MultiPoly>> {
+    if vars.iter().collect::<std::collections::BTreeSet<_>>().len() != vars.len()
+        || polys.iter().any(|p| p.terms.keys().any(|m| m.keys().any(|v| !vars.contains(v))))
+    {
+        return None;
+    }
     let big_polys: Vec<BigMultiPoly> = polys.iter().map(BigMultiPoly::from_multi_poly).collect();
     let reduced = groebner_basis_big(&big_polys, vars, order)?;
+    for p in &big_polys {
+        if !reduce_poly_big(p, &reduced, vars, order)?.terms.is_empty() {
+            return None;
+        }
+    }
     reduced.iter().map(BigMultiPoly::to_multi_poly).collect()
 }
 

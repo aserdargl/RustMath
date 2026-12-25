@@ -32,6 +32,11 @@ fn paired_roots(e: &Expr, v: &str) -> Option<Expr> {
 }
 
 pub(super) fn primitive(e: &Expr, v: &str, a: &mut Answer) -> Run<Expr> {
+    if let Some(p) = super::symbolic::legendre(e, v) {
+        a.step("Çift kuvvetleri Legendre F, E ve Π biçimlerine indirgeme");
+        a.condition(format!("-1 < {v} < 1"));
+        return Ok(p);
+    }
     if let Some(p) = paired_roots(e, v) {
         a.step("İki doğrusal kökün eşleniği ile rasyonelleştirme");
         return Ok(p);

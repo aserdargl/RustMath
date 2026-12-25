@@ -3,6 +3,12 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("groebner", Groebner),
+    ("eliminate", Eliminate),
+    ("rootof", RootOf),
+    ("asymptotic", Asymptotic),
+    ("cad", Cad),
+    ("continue_complex", Continuation),
     ("factor", Factor),
     ("expand", Expand),
     ("apart", Apart),
@@ -52,6 +58,10 @@ pub(super) fn unpack(q: &mut Request, task: Task, args: &[&str]) -> Run {
         return Err(syntax());
     }
     q.task = task;
+    if symbolic::handles(task) {
+        q.input = args.join(",");
+        return Ok(());
+    }
     q.input = args[0].into();
     let number = |s: &str| {
         s.parse::<f64>()
@@ -111,6 +121,16 @@ pub(super) fn validate(q: &Request) -> Run {
     }
     let n = q.variables.len();
     let valid = match q.task {
+        t if symbolic::handles(t) => {
+            n == 0
+                && q.variable.is_none()
+                && q.bindings.is_empty()
+                && q.assumptions.is_empty()
+                && q.bounds.is_none()
+                && q.initial_conditions.is_empty()
+                && q.point.is_none()
+                && q.direction == Direction::Both
+        }
         Divergence | Curl => {
             (1..=8).contains(&n) && (q.task != Curl || n == 3) && q.input.split(';').count() == n
         }
@@ -255,6 +275,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if symbolic::handles(q.task) {
+        return symbolic::compute(q, a);
+    }
     a.variables = q.variables.clone();
     if let Some(v) = q.variables.first() {
         a.variable = v.clone();
@@ -297,6 +320,11 @@ pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
                     exact::scalar(a, y);
                     return Ok(());
                 }
+            }
+            if let Some(y) = symbolic::weighted_limit(q, e) {
+                a.step("Ağırlıklı derecelerle tüm yaklaşım yollarında kalan sıfıra gider");
+                exact::scalar(a, y);
+                return Ok(());
             }
             let path = checks::paths(q, e, a)?;
             if a.status == Status::NoSolution {

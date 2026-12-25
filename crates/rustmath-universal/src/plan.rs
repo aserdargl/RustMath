@@ -175,6 +175,9 @@ fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     }
     a.task = q.task;
     advanced::validate(q)?;
+    if symbolic::handles(q.task) {
+        return Ok(vec![]);
+    }
     if matches!(
         q.task,
         Task::Ode
@@ -304,7 +307,9 @@ pub(super) fn accepts(set: &[Assumption], x: f64) -> bool {
 }
 fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
     let mut ctx = AssumptionContext::new();
-    if q.domain != Domain::Real && q.task != Task::Equation {
+    if q.domain != Domain::Real && q.task != Task::Equation
+        && !(q.task == Task::Continuation && q.domain == Domain::Complex)
+    {
         return Err(fail(
             Reason::UnsupportedDomain,
             "Bu işlem gerçel sayılarda destekleniyor",

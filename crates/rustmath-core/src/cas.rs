@@ -2337,7 +2337,12 @@ fn eval_inner(expr: &Expr, vars: &HashMap<String, f64>) -> Result<f64, String> {
                     Err("Gerçel tanım kümesi dışında".into())
                 }
                 "ln" => Ok(x.ln()),
+                "log1p" if x <= -1.0 => Err("Gerçel tanım kümesi dışında".into()),
                 "log1p" => Ok(x.ln_1p()),
+                "expm1" => Ok(x.exp_m1()),
+                "logistic" if x < 0.0 => Ok(x.exp() / (1.0 + x.exp())),
+                "logistic" => Ok(1.0 / (1.0 + (-x).exp())),
+                "softplus" => Ok(x.max(0.0) + (-x.abs()).exp().ln_1p()),
                 "log" | "log10" => Ok(x.log10()),
                 "log2" => Ok(x.log2()),
                 "exp" => Ok(x.exp()),
@@ -4000,7 +4005,12 @@ fn diff_raw(expr: &Expr, var: &str) -> Result<Expr, String> {
                 ))),
 
                 // Exponentials, logarithms, roots
-                "exp" => Expr::Call("exp".into(), u.clone()),
+                "exp" | "expm1" => Expr::Call("exp".into(), u.clone()),
+                "softplus" => Expr::Call("logistic".into(), u.clone()),
+                "logistic" => Expr::Mul(
+                    Box::new(Expr::Call("logistic".into(), u.clone())),
+                    Box::new(Expr::Call("logistic".into(), Box::new(Expr::Neg(u.clone())))),
+                ),
                 "ln" => Expr::Div(Box::new(Expr::Num(1.0)), u.clone()),
                 "log1p" => Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Add(Box::new(Expr::Num(1.0)), u.clone()))),
                 "log" | "log10" => Expr::Div(
