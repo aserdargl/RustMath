@@ -793,3 +793,11 @@ fn ode_44_compact_exact_simplification_suite() {
     assert!(s6.to_latex().contains("\\sqrt{2}"), "expected \\sqrt{{2}} in {}", s6.to_latex());
     verify_by_substitution(r"y^{(4)} + y = 0", &s6, "y", "x", 4, &[-3.0, -0.5, 1.0, 4.0]);
 }
+
+#[test]
+fn repeated_primitives_with_initial_conditions() {
+    let eq = Expr::Sub(Box::new(Expr::Var("y'''".into())),
+        Box::new(Expr::Call("sqrt".into(),Box::new(Expr::Var("x".into())))));
+    let s = dsolve(&eq,"y","x",&[(1.,0,8./105.),(1.,1,4./15.),(1.,2,2./3.)]).unwrap();
+    assert!((eval_rhs(&s,"x",4.,&[])-1024./105.).abs()<1e-7);
+}

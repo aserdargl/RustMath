@@ -172,7 +172,8 @@ pub fn sensitivity(f: &Expr, point: &HashMap<String, f64>) -> Result<Vec<(String
     for name in free_vars(f) {
         let x = *point.get(&name).ok_or_else(|| format!("'{name}' için değer verilmedi"))?;
         let slope = eval(&differentiate(f, &name)?, point)?;
-        out.push((name, slope, (base != 0.0).then(|| slope * x / base)));
+        let relative = if base == 0.0 { None } else { Some(slope * x / base) };
+        out.push((name, slope, relative));
     }
     out.sort_by(|a, b| {
         let size = |r: &(String, f64, Option<f64>)| r.2.unwrap_or(r.1).abs();

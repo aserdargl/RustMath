@@ -86,3 +86,12 @@ fn undefined_arguments_are_refused() {
         assert!(evaluate_decimal_certified(src, &HashMap::new(), 20, Rounding::HalfAway).is_err(), "{src}");
     }
 }
+
+#[test]
+fn certified_atan2_axes_and_quadrants() {
+    for (args, value) in [("1,-1","2.356194490192"), ("-1,-1","-2.356194490192"),
+        ("1,0","1.570796326795"), ("-1,0","-1.570796326795"), ("0,-1","3.141592653590")] {
+        assert_eq!(cert(&format!(r"\operatorname{{atan2}}({args})"),12),value);
+    }
+    assert!(evaluate_decimal_certified(r"\operatorname{atan2}(0,0)", &HashMap::new(), 12, Rounding::HalfAway).is_err());
+}

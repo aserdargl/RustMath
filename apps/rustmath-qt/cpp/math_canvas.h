@@ -74,6 +74,7 @@ public:
     }
 
     void refreshImage() {
+        const QSizeF previousSize(logicalW_, logicalH_);
         qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
         float renderScale = static_cast<float>(std::clamp(dpr * 2.0, 2.0, 4.0));
         RmImage img = rm_render_row_image(engine, rowIndex, fontPx, renderScale, darkMode ? 1 : 0, isActive ? 1 : 0);
@@ -88,14 +89,18 @@ public:
         rm_free_image(img);
 
         updateRowHeight();
-        updateGeometry();
+        if (previousSize != QSizeF(logicalW_, logicalH_)) updateGeometry();
         update();
     }
 
     void setCaretBlink(bool on) {
         if (caretVisible != on) {
             caretVisible = on;
-            if (isActive) update();
+            if (isActive && hasCaret_) {
+                // Invalidate just the cursor stroke, including antialiasing.
+                const QRectF caret(6 + pad_ + caretX_, formulaTop() + pad_ + caretY_, 1, caretH_);
+                update(caret.adjusted(-2, -2, 2, 2).toAlignedRect());
+            }
         }
     }
 
@@ -224,7 +229,13 @@ protected:
             pasteEquation();
             return;
         }
-        if (ctrl && ev->key() == Qt::Key_Z) {
+        if (ev->matches(QKeySequence::Redo) || (ctrl && shift && ev->key() == Qt::Key_Z)
+            || (ctrl && ev->key() == Qt::Key_Y)) {
+            rm_redo(engine);
+            if (onModified) onModified();
+            return;
+        }
+        if (ev->matches(QKeySequence::Undo) || (ctrl && ev->key() == Qt::Key_Z)) {
             rm_undo(engine);
             if (onModified) onModified();
             return;
@@ -236,11 +247,6 @@ protected:
         }
         if (ctrl && ev->key() == Qt::Key_Space) {
             if (onSuggest) onSuggest(this, rowIndex);
-            return;
-        }
-        if (ctrl && ev->key() == Qt::Key_Y) {
-            rm_redo(engine);
-            if (onModified) onModified();
             return;
         }
         if (ctrl && ev->key() == Qt::Key_Equal) {

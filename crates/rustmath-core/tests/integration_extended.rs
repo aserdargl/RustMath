@@ -408,3 +408,10 @@ fn wp3_review_followups_ibp_parser_exact_limits_and_readability() {
     let anti_2exp = symbolic_integrate(&parse_expr(r"2\exp(x) + 1 - 1"), "x").unwrap();
     assert_eq!(expr_to_latex(&anti_2exp), r"2e^{x}");
 }
+
+#[test]
+fn affine_cardinal_sine_and_shifted_log() {
+    for name in ["sinc", "log1p"] {
+        assert_integrates_and_matches(&format!(r"\operatorname{{{name}}}(2x+1)"), &[0.1,0.4,1.0]);
+    }
+}

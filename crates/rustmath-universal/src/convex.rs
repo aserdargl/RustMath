@@ -334,8 +334,27 @@ fn nonconvex(e: &Expr, vars: &[String], near: &[f64]) -> Option<(Row, R, &'stati
     if minimum.is_zero() && squares(e) && MultiPoly::from_expr(e).is_some() {
         return Some((x, minimum, "nonnegative_powers"));
     }
-    if vars.len() != 1 {
-        return None;
+    if vars.len() > 1 {
+        // For f = c + sum p_i(x_i), certify each gap independently.
+        let mut parts = vec![vec![int(0); 25]; vars.len()];
+        for (mon, coefficient) in MultiPoly::from_expr(e)?.terms {
+            if mon.is_empty() {
+                continue;
+            }
+            if mon.len() != 1 {
+                return None;
+            }
+            let (name, power) = mon.into_iter().next()?;
+            let i = vars.iter().position(|v| v == &name)?;
+            *parts[i].get_mut(power as usize)? = coefficient;
+        }
+        for (coeffs, &at) in parts.into_iter().zip(&x) {
+            let p = UniPoly::from_coeffs(coeffs);
+            if !nonnegative(&p.sub(&UniPoly::constant(p.eval_rational(at)?))?)? {
+                return None;
+            }
+        }
+        return Some((x, minimum, "separable_sturm"));
     }
     let p = UniPoly::from_expr(e, &vars[0])?;
     if p.degree() > 24 || !nonnegative(&p.sub(&UniPoly::constant(minimum))?)? {

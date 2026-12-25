@@ -519,10 +519,17 @@ fn eval(e: &Expr, vars: &HashMap<String, BigRational>, s: &Z) -> Option<I> {
             ("log", [x, base]) => ln(&run(x)?, s)?.div(&ln(&run(base)?, s)?, s)?,
             ("atan2", [y, x]) => {
                 let (yv, xv) = (run(y)?, run(x)?);
-                if !xv.0.is_positive() {
+                if xv.0.is_positive() {
+                    increasing(&yv.div(&xv, s)?, |v| atan_point(v, s))?
+                } else if yv.0.is_positive() || yv.1.is_negative() {
+                    let half = pi(s)?.over(&z(2));
+                    let axis = if yv.0.is_positive() { half } else { half.neg() };
+                    axis.add(&increasing(&xv.div(&yv, s)?, |v| atan_point(v, s))?.neg())
+                } else if xv.1.is_negative() && yv.0.is_zero() && yv.1.is_zero() {
+                    pi(s)?
+                } else {
                     return None;
                 }
-                increasing(&yv.div(&xv, s)?, |v| atan_point(v, s))?
             }
             ("bessel_j" | "besselj" | "J", [n, x]) => special::bessel("J", &run(n)?, &run(x)?, s)?,
             ("bessel_y" | "bessely" | "Y", [n, x]) => special::bessel("Y", &run(n)?, &run(x)?, s)?,

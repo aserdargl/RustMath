@@ -82,8 +82,8 @@ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "carbonplot-core"
-version = "0.2.0"
-source = "git+https://github.com/aserdargl/CarbonPlot?tag=v0.2.0#b2aca1c9695e67e998e1e6bd49281dc47e160aab"
+version = "0.3.0"
+source = "git+https://github.com/aserdargl/CarbonPlot?tag=v0.3.0#f53a25a3d1b03b970678a32b0bdedc6b6bff29d6"
 dependencies = [
  "rayon",
  "realfft",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustmath-core",
  "rustmath-layout",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustmath-units",
  "serde",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-editor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustmath-core",
  "rustmath-plot",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-engineering"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microlp",
  "ndarray",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-layout"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "rustmath-core",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-lean"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustmath-core",
  "serde",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-plot"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "carbonplot-core",
  "rustmath-core",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "rustmath-qt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
  "rustmath-core",
@@ -777,14 +777,14 @@ dependencies = [
 
 [[package]]
 name = "rustmath-units"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rustmath-universal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustmath-core",
  "serde",

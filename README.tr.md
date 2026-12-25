@@ -1,5 +1,8 @@
 # RustMath
 
+0.3.0 sürümünde afin sinc ve log1p integralleri, 3–8. mertebeden yalnızca en yüksek türevi içeren denklemlerde ardışık integrasyon, ayrılabilir polinomlar için küresel minimum doğrulaması ve dört bölgede doğrulanmış atan2 eklendi. Ctrl+Shift+Z işlemi yineler. İmleç yanıp sönerken yalnızca imleç alanı yeniden çizilir.
+
+
 [English](README.md)
 
 RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabilir ve denklemleri SVG olarak çizebilirsiniz. Örneğin bir ders uygulamasında öğrencinin yazdığı kesri tam değer olarak saklayıp aynı ifadeyi bir çalışma kâğıdına aktarabilirsiniz.
@@ -25,7 +28,7 @@ RustMath ile Rust uygulamanızda LaTeX ifadelerini hesaplayabilir, türev alabil
 Rust 2024 destekli bir projede aşağıdaki komutu çalıştırın ve örneği `src/main.rs` dosyasına koyun. Bu örnek için Qt, Python veya Lean gerekmez.
 
 ```sh
-cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.2.0
+cargo add rustmath-core --git https://github.com/aserdargl/RustMath --tag v0.3.0
 ```
 
 ```rust
@@ -121,11 +124,11 @@ Sonuçlarda gösterilecek anlamlı basamak sayısını Paper bölümündeki **Ba
 
 ```toml
 [dependencies]
-rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }
-rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # çizim gerekiyorsa
-rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" } # editör gerekiyorsa
-rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # grafik örnekleme gerekiyorsa
-rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.2.0" }   # Lean denetimi gerekiyorsa
+rustmath-core = { git = "https://github.com/aserdargl/RustMath", tag = "v0.3.0" }
+rustmath-layout = { git = "https://github.com/aserdargl/RustMath", tag = "v0.3.0" } # çizim gerekiyorsa
+rustmath-editor = { git = "https://github.com/aserdargl/RustMath", tag = "v0.3.0" } # editör gerekiyorsa
+rustmath-plot = { git = "https://github.com/aserdargl/RustMath", tag = "v0.3.0" }   # grafik örnekleme gerekiyorsa
+rustmath-lean = { git = "https://github.com/aserdargl/RustMath", tag = "v0.3.0" }   # Lean denetimi gerekiyorsa
 ```
 
 Örnek: kesin hesaplama ve Lean 4 teorem üretimi:
@@ -206,7 +209,7 @@ Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkar
 
 ### CarbonPlot ve indirilebilir paketler
 
-Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.2.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.1.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.
+Kaynak ağacında `rustmath-plot` paketinin isteğe bağlı `carbonplot` özelliği [CarbonPlot v0.3.0](https://github.com/aserdargl/CarbonPlot/releases/tag/v0.3.0) ile 2B grafik ve 3B sahne oluşturur. Bu bağlantıyı sınamak için `cargo test --locked -p rustmath-plot --features carbonplot` çalıştırın.
 
 Yeni paketleme akışında Windows ZIP veya Linux tar.gz arşivini açın. Klasördeki `rustmath-cli` ile hesap yapabilir, tarayıcı demosunu aşağıdaki komutla başlatabilirsiniz. Adresi tarayıcıda açın. Python yalnızca yerel dosyaları HTTP üzerinden sunar.
 

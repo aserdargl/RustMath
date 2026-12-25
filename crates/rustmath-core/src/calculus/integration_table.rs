@@ -441,6 +441,11 @@ pub(super) fn table_elementary_u(name: &str, u: &Expr) -> Option<Expr> {
     let half = || Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Num(2.0)));
 
     let res = match name {
+        "sinc" => Expr::Call("Si".into(), u_box()),
+        "log1p" => {
+            let shifted = Expr::Add(Box::new(Expr::Num(1.0)), u_box());
+            Expr::Sub(Box::new(Expr::Mul(Box::new(shifted), Box::new(Expr::Call("log1p".into(), u_box())))), u_box())
+        }
         // Basic trig
         "sin" => Expr::Neg(Box::new(Expr::Call("cos".into(), u_box()))),
         "cos" => Expr::Call("sin".into(), u_box()),

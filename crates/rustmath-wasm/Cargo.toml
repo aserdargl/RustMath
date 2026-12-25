@@ -1,6 +1,6 @@
 [package]
 name = "rustmath-wasm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "WebAssembly bindings for RustMath TeX + OpenType MATH typesetting engine."

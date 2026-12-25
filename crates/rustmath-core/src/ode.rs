@@ -3871,6 +3871,17 @@ fn solve_const_coeff_ode(
         ));
     }
 
+    // The homogeneous basis already supplies all integration constants.
+    if (3..=8).contains(&order) && coeffs[..order].iter().all(|&v| v == 0.0) {
+        let mut particular = g_x.clone();
+        for _ in 0..order {
+            particular = symbolic_integrate(&particular, var).ok()?;
+        }
+        let scaled = Expr::Div(Box::new(particular), Box::new(Expr::Num(coeffs[order])));
+        return Some((simplify_ode_expr(&add_clean(y_h, scaled)),
+                     "Ardışık sembolik integrasyon".into(), constants));
+    }
+
     // 2b. Variation of parameters fallback (2nd order)
     if order == 2
         && let Some(y_p) = try_variation_of_parameters_2nd(coeffs, &basis, g_x, var) {

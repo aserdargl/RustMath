@@ -305,3 +305,7 @@ Her JSONL satırı group, request ve bir beklenti içerir. Örnekler aşağıdad
 ~~~
 
 lab koşu sonunda JSON üretir. Uyumsuzluk varsa çıkış kodu 1 olur. tasks ve groups kapsamı, statuses sonuç durumlarını, reasons otomatik neden dağılımını, details ise tüm uyumsuzlukları ve nedenli yanıtları gösterir. Eşleşme oranına beklenen hatalar ile yerel sonuçlar dahildir. Şablon tabanlı bu oran bilinmeyen problemler için başarı tahmini vermez. Windows ölçüm betiği debug test çalıştırıcısını beş kez çalıştırır. report.md ve report.json varsayılan olarak test_x/rustmath_x/universal_x altına yazılır.
+
+### v0.3.0
+
+- `separable_sturm` ayrılabilir çok değişkenli polinomlarda her tek değişkenli bileşenin aday noktasındaki değerden farkını Sturm işaret denetiminden geçirir. Her bileşenin derecesi en çok 24 olabilir. Örneğin `optimize(x^4-2*x^2+y^4-8*y^2+5,x=1,y=2)` için küresel minimum −12 olur. Karışık terimler bu yöntemle doğrulanmaz.

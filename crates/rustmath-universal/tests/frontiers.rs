@@ -49,6 +49,10 @@ fn global_polynomial_minima() {
     let check = |s: &str| {
         serde_json::to_value(solve(s)).unwrap()["optimization"]["global_certificate"].clone()
     };
+    let multi = check("optimize(x^4-2*x^2+y^4-8*y^2+5,x=1,y=2)");
+    assert_eq!(multi["method"], "separable_sturm", "{multi}");
+    assert_eq!(multi["minimum"], "-12");
+    assert!(check("optimize(x^4-2*x^2+y^4-8*y^2,x=0,y=0)").is_null());
     let a = check("optimize(x^4-2*x^2,x=1)");
     assert_eq!(a["method"], "sturm_sign", "{a}");
     assert_eq!(a["minimum"], "-1");
