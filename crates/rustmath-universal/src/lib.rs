@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod advanced;
 mod analysis;
+pub mod assurance;
+pub mod strategy;
 mod checks;
 mod convex;
 pub use convex::GlobalCertificate;
@@ -116,6 +118,9 @@ pub enum Task {
     Explain,
     Proof,
     Science,
+    Audit,
+    Enclose,
+    Smart,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -231,6 +236,7 @@ pub enum SolutionForm {
 }
 #[derive(Debug, Serialize)]
 pub struct Answer {
+    pub assurance: assurance::Report,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<u32>,
     pub task: Task,
@@ -279,6 +285,7 @@ impl Answer {
     }
     fn new(req: &Request) -> Self {
         Self {
+            assurance: assurance::Report::default(),
             schema_version: req.schema_version.map(|_| SCHEMA_VERSION),
             task: req.task,
             domain: req.domain,
@@ -442,6 +449,7 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.expression = None;
         out.evidence = Evidence::Unchecked;
     }
+    assurance::finish(&mut out);
     out
 }
 

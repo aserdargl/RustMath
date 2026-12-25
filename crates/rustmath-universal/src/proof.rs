@@ -23,7 +23,7 @@ fn int(n: i128) -> R {
 fn one() -> P {
     P::constant(int(1))
 }
-fn rational(s: &str) -> Run<R> {
+pub(super) fn rational(s: &str) -> Run<R> {
     let parse = |x: &str| {
         x.trim()
             .parse::<i128>()
@@ -34,7 +34,7 @@ fn rational(s: &str) -> Run<R> {
     let (n, d) = s.split_once('/').unwrap_or((s, "1"));
     R::new(parse(n)?, parse(d)?).ok_or_else(syntax)
 }
-fn source(s: &str, v: &str) -> Run<Expr> {
+pub(super) fn source(s: &str, v: &str) -> Run<Expr> {
     if v.len() != 1
         || !v.starts_with(|c: char| c.is_ascii_alphabetic())
         || matches!(v, "i" | "e")
@@ -626,4 +626,26 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
         Some("derive" | "verify" | "lean" | "alternatives" | "certificate") => derive(&args, a),
         _ => inspect(&args, a),
     }
+}
+
+pub(super) fn hole(e: &Expr, v: &str, point: i32) -> bool {
+    Fraction::new(e, v).and_then(|f| f.defined(int(point.into()))) == Ok(false)
+}
+
+// Strip every factor with a root forbidden by an original denominator.
+// Even one cancellation must not restore a hole of higher multiplicity.
+pub(super) fn valid_polynomial(e: &Expr, v: &str) -> Option<(P, P)> {
+    let f = equation(e, v).ok()?;
+    if f.p.is_zero() {
+        return None;
+    }
+    let mut p = f.p;
+    while p.degree() > 0 && f.guard.degree() > 0 {
+        let d = p.gcd(&f.guard)?;
+        if d.degree() == 0 {
+            break;
+        }
+        p = p.div_rem(&d)?.0;
+    }
+    Some((p, f.guard))
 }

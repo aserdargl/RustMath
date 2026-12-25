@@ -182,9 +182,13 @@ fn scalar(e: &Expr, q: &Request, a: &mut Answer) -> Run {
         return Ok(());
     }
     a.step("Aralıkla yuvarlama denetimi");
-    if let Ok(text) =
-        rm::evaluate_decimal_certified(&q.input, &vars, q.digits, rm::Rounding::HalfEven)
-    {
+    if let Ok(text) = rm::precision::evaluate_decimal_traced(
+        &q.input,
+        &vars,
+        q.digits,
+        rm::Rounding::HalfEven,
+        &mut a.assurance.working_digits,
+    ) {
         a.value = text.parse::<f64>().ok().filter(|x| x.is_finite());
         a.success(text, Evidence::Certified);
         return Ok(());

@@ -121,7 +121,7 @@ pub(super) fn certify(q: &Request, a: &mut Answer) -> Run {
     }
     let mode = q.rounding.unwrap_or_default();
     a.step("Aralık uçlarında aynı ondalık yuvarlamayı zorunlu tutma");
-    let result = rm::evaluate_decimal_certified(
+    let result = rm::precision::evaluate_decimal_traced(
         &q.input,
         &HashMap::new(),
         q.digits,
@@ -129,6 +129,7 @@ pub(super) fn certify(q: &Request, a: &mut Answer) -> Run {
             RoundMode::HalfAway => rm::Rounding::HalfAway,
             RoundMode::HalfEven => rm::Rounding::HalfEven,
         },
+        &mut a.assurance.working_digits,
     );
     a.rounding = Some(RoundReport {
         mode,

@@ -108,6 +108,12 @@ impl Drop for Restore {
     }
 }
 
+/// Tighten the deadline without losing the caller's cancellation flag.
+pub fn with_deadline<T>(time: Option<Duration>, f: impl FnOnce() -> T) -> Result<T, Stopped> {
+    let cancel = current().map(|limit| limit.cancel).unwrap_or_default();
+    run(time, &cancel, f)
+}
+
 /// Run `f` with a time limit and a cancel flag. An enclosing limit stays in force.
 pub fn run<T>(time: Option<Duration>, cancel: &Cancel, f: impl FnOnce() -> T) -> Result<T, Stopped> {
     let outer = current();

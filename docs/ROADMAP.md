@@ -283,3 +283,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 15. ve 16. paketler
 
 [Çalışma motoru ve doğruluk laboratuvarı](RUNTIME_LAB.md) tek değişkenli ifade grafiği, eşitlik sınıfları, bütçeli değerlendirme, isteğe bağlı x86-64 JIT ve paralel isteklerle çalışır. 36 şablon ve dokuz alandaki 100.000 örnek, mevcut 1.000 regresyon sorusundan ayrı ölçülür.
+
+### 17. ve 18. paketler
+
+[Güvence raporu ve yöntem seçimi](ASSURANCE.md) aralık hesaplarını, kök denetimini, karşı örnekleri, hedefe göre yöntem seçimini ve oturum geçmişini açıklar.

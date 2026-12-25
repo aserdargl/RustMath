@@ -271,7 +271,7 @@ pub fn evaluate_decimal_with_rounding(
     digits: u32,
     mode: Rounding,
 ) -> Result<String, String> {
-    evaluate(source, vars, digits, mode, false)
+    evaluate(source, vars, digits, mode, None)
 }
 
 /// Write `mantissa · 10^exponent` without trailing zeros, positionally while the digits reach
@@ -349,14 +349,26 @@ pub fn evaluate_decimal_certified(
     digits: u32,
     mode: Rounding,
 ) -> Result<String, String> {
-    evaluate(source, vars, digits, mode, true)
+    evaluate_decimal_traced(source, vars, digits, mode, &mut Vec::new())
+}
+/// Certified rounding with the sequence of attempted interval precisions.
+/// Exact rational and direct radical rounding need no interval attempts.
+pub fn evaluate_decimal_traced(
+    source: &str,
+    vars: &HashMap<String, String>,
+    digits: u32,
+    mode: Rounding,
+    attempts: &mut Vec<u32>,
+) -> Result<String, String> {
+    attempts.clear();
+    evaluate(source, vars, digits, mode, Some(attempts))
 }
 fn evaluate(
     source: &str,
     vars: &HashMap<String, String>,
     digits: u32,
     mode: Rounding,
-    certify: bool,
+    attempts: Option<&mut Vec<u32>>,
 ) -> Result<String, String> {
     crate::evaluation_scope::check_bindings(vars)?;
     if digits > 10000 {
@@ -387,8 +399,8 @@ fn evaluate(
     if let Some(r) = crate::eval_exact_big_rational(&expr, &exact) {
         return Ok(round_ratio(r, digits, mode));
     }
-    if certify {
-        return certified::rounded(&expr, &exact, digits, mode);
+    if let Some(attempts) = attempts {
+        return certified::traced(&expr, &exact, digits, mode, attempts);
     }
     // Require agreement at two precisions away from a rounding boundary.
     // This is a stability check, not a certified enclosure for transcendental functions.

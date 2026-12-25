@@ -3,6 +3,9 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("audit", Audit),
+    ("enclose", Enclose),
+    ("smart", Smart),
     ("explain", Explain),
     ("proof", Proof),
     ("science", Science),
@@ -61,7 +64,12 @@ pub(super) fn handles(t: Task) -> bool {
     OPS.iter().any(|(_, k)| *k == t)
 }
 pub(super) fn raw(t: Task) -> bool {
-    symbolic::handles(t) || physics::handles(t) || matches!(t, Numerics | GlobalSearch | Explain | Proof | Science)
+    symbolic::handles(t)
+        || physics::handles(t)
+        || matches!(
+            t,
+            Numerics | GlobalSearch | Explain | Proof | Science | Audit | Enclose | Smart
+        )
 }
 fn syntax() -> Fault {
     fail(
@@ -295,6 +303,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if matches!(q.task, Audit | Enclose | Smart) {
+        return assurance::command(q, a);
+    }
     if matches!(q.task, Explain | Proof) {
         return proof::compute(q, a);
     }

@@ -554,7 +554,18 @@ pub(super) fn rounded(
     digits: u32,
     mode: Rounding,
 ) -> Result<String, String> {
+    traced(expr, vars, digits, mode, &mut Vec::new())
+}
+pub(super) fn traced(
+    expr: &Expr,
+    vars: &HashMap<String, BigRational>,
+    digits: u32,
+    mode: Rounding,
+    attempts: &mut Vec<u32>,
+) -> Result<String, String> {
     for guard in [16, 32, 64, 128, 256] {
+        crate::limits::tick();
+        attempts.push(digits + guard);
         let s = z(10).pow(digits + guard);
         if let Some(I(l, h)) = eval(expr, vars, &s) {
             let round = |v| {

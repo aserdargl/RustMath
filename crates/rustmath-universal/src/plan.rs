@@ -187,7 +187,7 @@ pub fn classify(input: &str) -> Result<Task, String> {
     prepare(&mut q, &mut a).map_err(|e| e.1)?;
     Ok(q.task)
 }
-fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
+pub(super) fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     unpack(q)?;
     if q.optimization.is_some() && matches!(q.task, Task::Minimize | Task::Auto) {
         q.task = Task::Optimize;
@@ -337,7 +337,7 @@ pub(super) fn accepts(set: &[Assumption], x: f64) -> bool {
         Odd => x.abs() % 2. == 1.,
     })
 }
-fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
+pub(super) fn context(q: &Request, a: &mut Answer, es: &[Expr]) -> Run<AssumptionContext> {
     let mut ctx = AssumptionContext::new();
     if q.domain != Domain::Real && q.task != Task::Equation
         && !(q.task == Task::Continuation && q.domain == Domain::Complex)
@@ -434,7 +434,9 @@ pub(super) fn restrictions(e: &Expr, a: &mut Answer) -> Run {
         }
         Call(f, x) => {
             let cond = match f.as_str() {
-                "ln" | "log" => Some(format!("{} > 0", tex(x))),
+                "log1p" => Some(format!("{} > -1", tex(x))),
+                "atanh" | "arctanh" => Some(format!("|{}| < 1", tex(x))),
+                "ln" | "log" | "log2" | "log10" => Some(format!("{} > 0", tex(x))),
                 "sqrt" => Some(format!("{} ≥ 0", tex(x))),
                 "tan" => Some(format!("cos({}) ≠ 0", tex(x))),
                 "arcsin" | "arccos" => Some(format!("|{}| ≤ 1", tex(x))),
@@ -460,7 +462,7 @@ pub(super) fn restrictions(e: &Expr, a: &mut Answer) -> Run {
                         None
                     }
                 }
-                _ => None,
+                _ => rm::eval_exact_big_rational(y, &HashMap::new()).map(|r| r.to_f64()),
             };
             if let Some(n) = exponent {
                 if n < 0. {
@@ -501,8 +503,12 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
     };
     a.step(format!("Sınıflandırma: {:?}", a.task));
     let ctx = context(q, a, &es)?;
+    execute(q, a, &es, &ctx)?;
+    assurance::inspect(q, a, &es)
+}
+fn execute(q: &Request, a: &mut Answer, es: &[Expr], ctx: &AssumptionContext) -> Run {
     if advanced::handles(q.task) {
-        return advanced::compute(q, a, &es);
+        return advanced::compute(q, a, es);
     }
     match q.task {
         Task::Equation => {
@@ -559,7 +565,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
             }) {
                 return Err(fail(Reason::UnsupportedForm, "Polinom kısıtları gerekli"));
             }
-            if let Some((var, result)) = linear_intersection(&es) {
+            if let Some((var, result)) = linear_intersection(es) {
                 a.variable = var;
                 a.step("Kesin doğrusal sınırların ve açık uçların kesişimi");
                 let empty = result == r"\emptyset";
@@ -570,7 +576,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 return Ok(());
             }
             a.step("Eşitsizlik kesişimi ve polinom bölge ayrıştırması");
-            let result = rm::cad::solve_inequalities(&es).map_err(missing)?;
+            let result = rm::cad::solve_inequalities(es).map_err(missing)?;
             a.success(result, Evidence::Unchecked);
             a.partial(Reason::Unverified, "Bölge sınırları bağımsız doğrulanmadı");
             Ok(())
@@ -580,7 +586,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 return Err(fail(Reason::Syntax, "Denklem sistemi gerekli"));
             }
             a.step("Denklem sistemi");
-            if let Some(solution) = linear_system(&es, a) {
+            if let Some(solution) = linear_system(es, a) {
                 let values = match solution {
                     Linear::Unique(values) => values,
                     Linear::Empty => {
@@ -604,7 +610,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                     }
                 };
                 a.step("Rasyonel eliminasyon ve her denklemde kesin yerine koyma");
-                for e in &es {
+                for e in es {
                     let Expr::Equation(l, r) = e else {
                         unreachable!()
                     };
@@ -626,14 +632,14 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 a.success(text, Evidence::Exact);
                 return Ok(());
             }
-            if checks::nonlinear(&es, a)? || boxes::infer(&es, q, a).is_some() {
+            if checks::nonlinear(es, a)? || boxes::infer(es, q, a).is_some() {
                 return Ok(());
             }
             a.step("Çoklu başlangıç, ölçekli güven bölgesi ve Levenberg–Marquardt");
-            if numeric_system::search(&es, a) {
+            if numeric_system::search(es, a) {
                 return Ok(());
             }
-            let s = rm::solve_exact::solve_system(&es).map_err(missing)?;
+            let s = rm::solve_exact::solve_system(es).map_err(missing)?;
             a.success(s, Evidence::Unchecked);
             a.partial(Reason::Unverified, "Sistem sonucu ayrıca doğrulanmalı");
             Ok(())
@@ -650,7 +656,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
         | Task::DaeSystem
         | Task::Wave
         | Task::Poisson => mesh::compute(q, a),
-        _ => analysis::compute(&es[0], q, a, &ctx),
+        _ => analysis::compute(&es[0], q, a, ctx),
     }
 }
 

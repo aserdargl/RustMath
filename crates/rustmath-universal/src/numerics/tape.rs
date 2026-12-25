@@ -121,7 +121,7 @@ impl Tape {
         Ok(k)
     }
     // One interval tangent column, or only the range for axis=None.
-    pub(super) fn interval(&self, x: &[I], axis: Option<usize>) -> Run<(I, I)> {
+    pub(crate) fn interval(&self, x: &[I], axis: Option<usize>) -> Run<(I, I)> {
         use Op::*;
         rm::limits::tick();
         let z = point(0.);
