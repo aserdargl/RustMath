@@ -19,6 +19,8 @@ mod nonlinear_ode;
 pub mod numerics;
 pub mod signal;
 mod physics;
+mod engineering;
+mod questions;
 pub mod pde;
 mod tensor;
 mod operations;
@@ -128,6 +130,8 @@ pub enum Task {
     Algebra,
     Quadrature,
     Dynamics,
+    Question,
+    Engineering,
     Control,
     Learning,
     Signal,

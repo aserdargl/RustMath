@@ -37,6 +37,10 @@ fn unpack(q: &mut Request) -> Run {
     if s.is_empty() {
         return Err(fail(Reason::Syntax, "Boş girdi"));
     }
+    if q.task == Task::Auto && questions::recognizes(s) {
+        q.task = Task::Question;
+        return Ok(());
+    }
     if !s.contains('\\') {
         arguments(s)?;
     }

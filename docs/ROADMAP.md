@@ -307,3 +307,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 27. ve 28. paketler
 
 [Kontrol sistemleri, ileri istatistik ve makine öğrenmesi](CONTROL_LEARNING.md) transfer fonksiyonlarını, ayrık durum uzayını, frekans ve kararlılık analizini, PID, LQR, LQG, MPC ve ARX yöntemlerini kapsar. İstatistik tarafında Bayes ve Gaussian process regresyonu, HMC ve NUTS, ağaç toplulukları, kümeleme, PCA, anomali ve değişim noktaları, deney tasarımı, yanıt yüzeyleri ve çapraz doğrulama bulunur.
+
+### 29. ve 30. paketler
+
+[Mühendislik modelleri ve iki dilde soru çözümü](ENGINEERING_QUESTIONS.md) boyut ve birim hesapları, termodinamik, mekanik, elektromanyetizma, taşınım, boru akışı ve kompozit modellerini içerir. Türkçe ve İngilizce sorular için desteklenen kalıplar, fiziksel bağıntılar, çözüm adımları ve eksik veri durumları aynı belgede açıklanır.
