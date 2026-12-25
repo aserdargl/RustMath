@@ -53,6 +53,30 @@ fn unpack(q: &mut Request) -> Run {
             *q = parsed;
             return Ok(());
         }
+        if matches!(
+            op,
+            "bvp"
+                | "dae"
+                | "heat"
+                | "allroots"
+                | "dae_system"
+                | "dae_implicit"
+                | "wave"
+                | "poisson"
+        ) {
+            q.task = match op {
+                "bvp" => Task::Bvp,
+                "allroots" => Task::Allroots,
+                "dae_system" => Task::DaeSystem,
+                "dae_implicit" => Task::DaeImplicit,
+                "wave" => Task::Wave,
+                "poisson" => Task::Poisson,
+                "dae" => Task::Dae,
+                _ => Task::Heat,
+            };
+            q.input = body.into();
+            return Ok(());
+        }
         if let Some(task) = data::operation(op) {
             q.task = task;
             return Ok(());
@@ -182,6 +206,14 @@ fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
         q.task,
         Task::Ode
             | Task::Certified
+            | Task::Bvp
+            | Task::Allroots
+            | Task::DaeImplicit
+            | Task::DaeSystem
+            | Task::Wave
+            | Task::Poisson
+            | Task::Dae
+            | Task::Heat
             | Task::OdeSystem
             | Task::Pde
             | Task::Matrix
@@ -475,9 +507,19 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
     match q.task {
         Task::Equation => {
             let result = roots::equation(&es[0], q, a);
+            if result.is_err() {
+                a.roots.clear();
+            }
             if q.domain == Domain::Real
                 && !q.assumptions.contains_key(&a.variable)
-                && (result.is_ok() || matches!(result, Err((Reason::IncompleteSearch, _))))
+                && (result.is_ok()
+                    || matches!(
+                        result,
+                        Err((
+                            Reason::IncompleteSearch | Reason::FailedCheck | Reason::NoConvergence,
+                            _
+                        ))
+                    ))
                 && exact::certify_roots(&es[0], q, a)?
             {
                 return Ok(());
@@ -538,7 +580,7 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 return Err(fail(Reason::Syntax, "Denklem sistemi gerekli"));
             }
             a.step("Denklem sistemi");
-            if let Some(solution) = linear_system(&es) {
+            if let Some(solution) = linear_system(&es, a) {
                 let values = match solution {
                     Linear::Unique(values) => values,
                     Linear::Empty => {
@@ -584,7 +626,11 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
                 a.success(text, Evidence::Exact);
                 return Ok(());
             }
-            if checks::nonlinear(&es, a)? {
+            if checks::nonlinear(&es, a)? || boxes::infer(&es, q, a).is_some() {
+                return Ok(());
+            }
+            a.step("Çoklu başlangıç, ölçekli güven bölgesi ve Levenberg–Marquardt");
+            if numeric_system::search(&es, a) {
                 return Ok(());
             }
             let s = rm::solve_exact::solve_system(&es).map_err(missing)?;
@@ -596,6 +642,14 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
         Task::Certified => optimization::certify(q, a),
         Task::OdeSystem | Task::Pde => differential::compute(q, a),
         Task::Ode => differential::scalar(q, a),
+        Task::Allroots => boxes::compute(q, a),
+        Task::Bvp
+        | Task::Dae
+        | Task::Heat
+        | Task::DaeImplicit
+        | Task::DaeSystem
+        | Task::Wave
+        | Task::Poisson => mesh::compute(q, a),
         _ => analysis::compute(&es[0], q, a, &ctx),
     }
 }
@@ -666,7 +720,7 @@ enum Linear {
     Empty,
     Family(BTreeMap<String, String>, Vec<String>),
 }
-fn linear_system(es: &[Expr]) -> Option<Linear> {
+fn linear_system(es: &[Expr], answer: &mut Answer) -> Option<Linear> {
     let vars: BTreeSet<_> = es.iter().flat_map(names).collect();
     if vars.is_empty() || es.len() > 64 || vars.len() > 32 {
         return None;
@@ -698,11 +752,30 @@ fn linear_system(es: &[Expr]) -> Option<Linear> {
     for (row, y) in rows.iter_mut().zip(rhs) {
         row.push(y);
     }
+    answer.step(format!(
+        "{} denklem, {} bilinmeyen: {}. Genişletilmiş matrisi satır indirgeme ile çöz",
+        rows.len(),
+        vars.len(),
+        vars.iter().cloned().collect::<Vec<_>>().join(", ")
+    ));
     let (reduced, _) = rm::linalg::RationalMatrix::new(rows.clone())
         .ok()?
         .rref()
         .ok()?;
     let n = vars.len();
+    if n <= 8 && rows.len() <= 12 {
+        for row in &reduced.data {
+            answer.step(format!(
+                "[{} | {}]",
+                row[..n]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                row[n]
+            ));
+        }
+    }
     if reduced
         .data
         .iter()
@@ -756,7 +829,7 @@ fn linear_system(es: &[Expr]) -> Option<Linear> {
 }
 
 /// Avoid expanding nested powers before the polynomial solver can inspect the degree.
-fn check_power_budget(e: &Expr) -> Run<u32> {
+pub(super) fn check_power_budget(e: &Expr) -> Run<u32> {
     use Expr::*;
     let size = match e {
         Pow(x, y) => {

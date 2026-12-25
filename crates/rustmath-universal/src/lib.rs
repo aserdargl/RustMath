@@ -21,6 +21,11 @@ pub mod proof;
 mod science;
 mod optimization;
 pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, RoundReport};
+mod boxes;
+mod branches;
+mod elimination;
+mod mesh;
+mod numeric_system;
 mod plan;
 mod roots;
 pub mod runtime;
@@ -65,6 +70,14 @@ pub enum Task {
     Ode,
     OdeSystem,
     Pde,
+    Allroots,
+    DaeSystem,
+    DaeImplicit,
+    Wave,
+    Poisson,
+    Bvp,
+    Heat,
+    Dae,
     Matrix,
     Gradient,
     Jacobian,
@@ -248,6 +261,9 @@ pub struct Answer {
     pub enclosure: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Vec<String>>,
+    /// Certified enclosures ordered like components, then variables.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub solution_boxes: Vec<Vec<[f64; 2]>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<String>,
     #[serde(skip)]
@@ -285,6 +301,7 @@ impl Answer {
             estimated_error: None,
             enclosure: None,
             components: vec![],
+            solution_boxes: vec![],
             variables: vec![],
             expression: None,
         }
@@ -417,6 +434,7 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
         out.root_intervals.clear();
         out.assignments.clear();
         out.components.clear();
+        out.solution_boxes.clear();
         out.value = None;
         out.unit = None;
         out.enclosure = None;

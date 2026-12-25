@@ -243,6 +243,10 @@ pub fn solve_ode_scalar_formula(
     )
 }
 
+#[path = "trust_region.rs"]
+mod trust_region;
+pub use trust_region::solve_trust_region;
+
 /// Result of solving a multivariable nonlinear system `F(x) = 0`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NonlinearSystemResult {
@@ -302,12 +306,7 @@ where
 
         let rhs: Vec<f64> = fx.iter().map(|v| -v).collect();
         let Some(dx) = solve_linear_system(jac, rhs) else {
-            return Ok(NonlinearSystemResult {
-                x,
-                residual_norm: res,
-                iterations: iter,
-                converged: false,
-            });
+            return newton_rescue(f, &x, tol, max_iter, iter);
         };
 
         // Backtracking line search for global convergence stability
@@ -332,7 +331,7 @@ where
             alpha *= 0.5;
         }
         if !improved {
-            return Ok(NonlinearSystemResult {x,residual_norm:res,iterations:iter+1,converged:false});
+            return newton_rescue(f, &x, tol, max_iter, iter);
         }
     }
 
@@ -342,6 +341,13 @@ where
         iterations: max_iter,
         converged: res < tol,
     })
+}
+
+fn newton_rescue(f: impl FnMut(&[f64]) -> Vec<f64>, x: &[f64], tol: f64, limit: usize, used: usize) -> Result<NonlinearSystemResult, String> {
+    let mut result = solve_trust_region(f, |_| None, x, tol.min(1e-12), 0., limit - used)?;
+    result.iterations += used;
+    result.converged = result.residual_norm < tol;
+    Ok(result)
 }
 
 /// Result of Levenberg-Marquardt nonlinear least-squares curve fitting.

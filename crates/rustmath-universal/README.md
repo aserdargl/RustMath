@@ -38,6 +38,10 @@ assert_eq!(answer.roots[0].exact.as_deref(), Some("-1"));
 | 1/3+1/6, sin(1) | Kesin kesir, aralıkla yuvarlama veya açıkça belirtilmiş yaklaşık değer |
 | x+x, simplify(x/x) | Varsayımlı sadeleştirme ve örnek karşılaştırma |
 | x^2=4, solve(x^5-x-1,x) | Rasyonel kök, çarpan ayırma, dengelenmiş karmaşık kök hesabı, katsayı ve kalan kontrolü |
+| `x*exp(x)=-0.1` | İki gerçel Lambert W dalı. Karmaşık alanda tam sayı indisli aile. |
+| `sin(x)=0.001*x` | Genlik sınırı ve türevin sıfırlarıyla monoton aralıklara bölme |
+| `solve(a*x^4+b=0,x)` | Baş katsayının sıfır olduğu dal, gerçel işaret koşulları veya karmaşık kök ailesi |
+| `bvp(0,2,0,1,0,0,16)`, `dae(-z,z-y,0,1,1,1,64)`, `heat(sin(pi*x),1,1,0.1,16,64)` | [Sayısal sınır problemleri, DAE ve ısı denklemi](#sayısal-diferansiyel-problemler) |
 | sin(x)=0 | Sembolik aile veya sınırlı gerçel kök taraması |
 | -2*x+3>1 | Doğrusal işaret dönüşümü veya çekirdeğin işaret tablosu |
 | x+y=5;2*x-y=1 | Rasyonel matris çözümü ve özgün denklemlerde kontrol, ardından genel sistem çözücüsü |
@@ -56,7 +60,7 @@ Varsayılan domain real. Polinom denklemleri için complex ve integer da kullan�
 
 | Girdi | Sonucun kapsamı |
 |---|---|
-| `solve(a*x^2+b*x+c=0,x)` | Gerçel bilinmeyeni açıkça belirtin. Polinom katsayılarıyla birinci ve ikinci derecede, baş katsayının sıfır olabildiği dallar da gösterilir. Serbest parametreler için çözüm formülü result alanındadır. |
+| `solve(a*x^2+b*x+c=0,x)` | Gerçel veya karmaşık bilinmeyeni açıkça belirtin. Polinom katsayılarıyla birinci ve ikinci derecede, baş katsayının sıfır olabildiği dallar da gösterilir. Serbest parametreler için çözüm formülü result alanındadır. |
 | `solve(sin(x)=0,x,314,315)` | Kapalı aralıkta arama. Polinom kökleri aralığa süzülür. Sayısal tarama kısmi sonuç verir. Kök bulunamaması tek başına çözümsüzlük sayılmaz. |
 | `-2*x<=-2;x<=3` | Tek değişkenli doğrusal koşulların kesişimi kesin hesaplanır. Genel polinom bölgeleri bağımsız doğrulanmadığı için kısmi sonuçtur. |
 | `x+y=3;x-y=1;2*x=4` | Dikdörtgen doğrusal sistemler rasyonel satır indirgemeyle çözülür. Serbest değişkenler conditions içinde yer alır. |
@@ -107,7 +111,7 @@ Jacobian için işlevleri noktalı virgülle ayırın. `variables` sırası tür
 
 ### Üçüncü pakette doğrulama kapsamı
 
-- **Kökler.** Uygun gerçel polinomlarda (derece en çok 12, ek varsayım yok) Sturm dizisi farklı kökleri sayar. `root_intervals` küçükten büyüğe sıralı rasyonel uç çiftleridir. Tek nokta bir kesin kökü gösterir. Aralıklar sayısal kök değerlerinin bütün basamaklarını garanti etmez. Kesin aritmetik sınırları aşılırsa aralık alanı atlanır.
+- **Kökler.** Uygun gerçel polinomlarda (küçük rasyonellerle en çok 12, büyük rasyonellerle en çok 32. derece, ek varsayım yok) Sturm dizisi farklı kökleri sayar. `root_intervals` küçükten büyüğe sıralı rasyonel uç çiftleridir. Tek nokta bir kesin kökü gösterir. Aralıklar sayısal kök değerlerinin bütün basamaklarını garanti etmez. Kesin aritmetik sınırları aşılırsa aralık alanı atlanır.
 - **Eşitsizlikler.** Rasyonel doğrusal çarpanlara tamamen ayrılan polinomlarda derece 12'ye kadar katlılığa göre işaret denetlenir. Diğer biçimlerde genel işaret tablosu gerekebilir.
 - **Sistemler.** Doğrusal çözüm aileleri serbest değişkenlerin sıfır noktasında ve her baz vektöründe sınanır. Çelişkiler büyük rasyonellerle yeniden kontrol edilir.
 - **Limit ve integral.** Rasyonel fonksiyonların uygun limitleri ve polinomların çok değişkenli limitleri kesin aritmetikle değerlendirilir. Sonlu sınırlı polinom integrallerinde derece 64'e kadar ilkel fonksiyonun türevi ve uç değer farkı denetlenir.
@@ -309,3 +313,71 @@ lab koşu sonunda JSON üretir. Uyumsuzluk varsa çıkış kodu 1 olur. tasks ve
 ### v0.3.0
 
 - `separable_sturm` ayrılabilir çok değişkenli polinomlarda her tek değişkenli bileşenin aday noktasındaki değerden farkını Sturm işaret denetiminden geçirir. Her bileşenin derecesi en çok 24 olabilir. Örneğin `optimize(x^4-2*x^2+y^4-8*y^2+5,x=1,y=2)` için küresel minimum −12 olur. Karışık terimler bu yöntemle doğrulanmaz.
+## Denklem çözümü ve doğrulama
+
+- `trace` yöntem seçimini, ara işlemleri ve doğrulama adımlarını içerir. Örneğin `sqrt(x+6)=x` için sağ tarafın negatif olamayacağı belirtilir. Karesi alınan denklemin −2 adayı bu yüzden elenir. Kalan 3 değeri özgün denklemde sınanır.
+- Bir polinomun sayısal kök listesi Sturm aralıklarıyla uyuşmuyorsa çözücü katlı çarpanları ayırıp rasyonel aralıklarda büyük rasyonel işaret hesabıyla yeniden arar. Son değerler `f64` olarak aktarılır. Farklı köklerin bu türde ayırt edilemediği durumlarda kontrol başarısız olabilir.
+- `sin(x)=m*x+b` ve `cos(x)=m*x+b` için m sıfırdan farklıysa sağ tarafın [−1,1] aralığında kalması gerekir. Çözücü bu sınırı kullanıcı aralığıyla kesiştirir. En çok 4096 periyot ve mutlak uç değeri 10¹⁰ olan aralıklarda kritik noktalara göre arar. Daha geniş alanlarda genel yöntemlere döner. Kayan noktalı kritik nokta kontrolü teğet kökleri kaçırabilir.
+- `exp(m*x+b)=c`, `ln(m*x+b)=c` ve `x*exp(m*x+b)=c` uygun sabitlerle ters fonksiyona indirgenir. Karmaşık üstel ve Lambert W aileleri için örnek istek `{"input":"x*exp(x)=-0.1","domain":"complex"}`. Sonsuz aile `result` içinde gösterilir.
+- `x^2=1;exp(x)=y` gibi sistemlerde kesin yöntemler sonuç vermezse en çok 8 değişken ve 16 denklem için çoklu başlangıç denenir. Ölçekli Levenberg–Marquardt yöntemi güven bölgesini gerçek ve öngörülen azalmaya göre günceller. Sembolik Jacobian hesaplanamadığında sonlu fark kullanır. Doğrulanan satırlar `variables` sırasıyla `components` içine yazılır. Sayısal örnekler `Partial` döner. Özellikle eksik belirlenmiş sistemlerde bunlar çözüm kümesinin tamamını temsil etmez.
+- Rust çağrıları için `rustmath_core::solvers::solve_trust_region(f, jacobian, initial, atol, rtol, limit)` dikdörtgen sistemleri de kabul eder. Sayısal türev için ikinci argümana `|_| None` verin. Toleranslar satır ölçeğinde uygulanır. `residual_norm` özgün ölçekteki Öklid normudur. Tutarsız sistemlerde bir en küçük kareler durağan noktası bulunması tek başına yakınsama sayılmaz.
+
+## Sayısal diferansiyel problemler
+
+| İstek | Model ve çıktı |
+| --- | --- |
+| `bvp(p,f,a,b,A,B,n)` | −y″ + p(x)y = f(x), y(a) = A ve y(b) = B. Merkezi farkla x ve y sütunları. |
+| `dae(f,g,a,b,y0,z0,n)` | y′ = f(t,y,z), g(t,y,z) = 0. İndis-1 için tutarlı başlangıçla geri Euler, g yalnızca t ve y içeriyorsa düzenli indis-2 için kısıtlı BDF2. Çıktı sütunları t, y ve z. |
+| `heat(u0,k,L,T,n,m)` | uₜ = k uₓₓ, x ∈ [0,L], sıfır uç değerleri ve u(x,0) = u0(x). Geri Euler ile T anında x ve u sütunları. k, L ve T pozitif olmalıdır. |
+
+Bölme sayıları n ve m, 2–512 aralığında tam sayılardır. Çözücü tüm bölme sayılarını ikiye katlayarak ikinci kez hesaplar. `components` ince ağdaki 2n+1 satırı içerir. `estimated_error` ortak düğümlerdeki en büyük mutlak farktır. Bu fark hata üst sınırı sağlamaz. Sonuç `Partial`, kanıt türü `Numeric` olur. Tekil veya kararsız eleme ve yakınsamayan zaman adımları çözüm olarak sunulmaz.
+
+Örneğin `{"task":"bvp","input":"0,2,0,1,0,0,16"}` isteği −y″ = 2 ve y(0) = y(1) = 0 problemini çözer. Analitik karşılık y = x(1−x) olduğundan ince ağın 16. indisinde y ≈ 0.25 beklenir.
+
+## Sistemlerde tüm gerçel kökler
+
+`x^2+y^2=5;x*y=2` iki bilinmeyenli bir polinom sistemidir. Çözücü dört noktayı da bulur. Her satır `variables` alanındaki sırayı izler. Doğrusal olmayan sistemlerde iki ayrı eksiksizlik kontrolü vardır.
+
+1. Uygun polinom sistemlerinde Gröbner elemesiyle bir h(u) polinomu ve her bilinmeyen için bir xᵢ = pᵢ(u) bağıntısı aranır. Tek koordinat çözümleri ayırmıyorsa yardımcı doğrusal birleşimler denenir. Çözücü katlı çarpanları ayırır, özgün denklemlerin ve yardımcı bağıntının yerine koyma sonrasındaki kalanlarını tam rasyonel aritmetikle sıfıra karşı sınar. Sturm aralıkları h'nin ayrı gerçel köklerini sayar. `trace` içinde bağıntılar ve aralıklar yer alır. `Certified` çözüm kümesinin eksiksizliğini ifade eder. `components` içindeki koordinatlar sayısal yaklaşımlardır. Bu yol 2–5 değişken, en çok 8 denklem, toplam 128 terim ve en çok 32. dereceden eleme polinomu ile sınırlıdır. Uygun bağıntılar bulunamazsa diğer yöntemler denenir.
+2. `allroots(sin(x)=y;y=0,x=-7:7,y=-1:1)` kapalı dikdörtgende beş çözüm verir. Her değişkene ayrı alt ve üst sınır verilir. 1–4 değişken ve aynı sayıda denklem kullanılabilir. Aralık aritmetiğiyle otomatik türev alınır. Krawczyk görüntüsü kutunun kesin olarak içinde kalıyor ve daralma katsayısı 1'in altındaysa tek kök doğrulanır. Elenemeyen kutular bölünür. Polinomlarda uygun kesin noktalar doğrudan da sınanabilir.
+
+`x^2+y^2=1;exp(x)=y` gibi sistemlerde aynı işaretli çift kuvvetlerin toplamı her bilinmeyeni sınırlıyorsa çözücü kapsayıcı bir kutuyu kendisi çıkarır. Bu örnekte iki gerçel çözümü de doğrular. Bu işlemle elde edilen sınırlar tüm gerçel çözümleri kapsar.
+
+`allroots` için örnek JSON isteği `{"task":"allroots","input":"exp(x)=y;y=2,x=-2:2,y=-3:3"}` biçimindedir. Satır i ve sütun j için `solution_boxes[i][j]` ilgili koordinatın alt ve üst sınırlarını verir. Sütunlar sınırların yazılma sırasındadır. Kutu uçları sonlu makine sayılarıdır. Aritmetik işlemler, 1–16 arası pozitif tam sayı kuvvetleri, sin, cos, exp, ln ve sqrt desteklenir. Trigonometrik ve üstel aralık değerlendirmesinde mutlak argüman sınırı 512'dir.
+
+Arama en çok 8192 kutu ve 55 bölme derinliği kullanır. Sınırdaki kökler, tekil Jacobian, kutuplar, tanım kümesi sorunları ve sürekli çözüm kümeleri belirsiz kutular bırakabilir. Bu durumda doğrulanan kutular varsa `Partial`, yoksa `Unknown` döner. Yalnız bütün bölge incelenip elenmişse `NoSolution` döner. Sınırlı bir arama dışarıda kök bulunmadığını göstermez.
+
+## Çok değişkenli ve örtük DAE
+
+- `dae_system(f1;f2,g1;g2,a,b,y=1;v=2,z=0;w=0,n)` için y′=f1, v′=f2 ve g1=g2=0'dır. Cebirsel başlangıçlar çözüm tahminidir. Çözücü y ve v değerlerini koruyup z ve w değerlerini kısıtlarla tutarlı hale getirir. Örnek olarak `dae_system(-z;-w,z-y;w-v,0,1,y=1;v=2,z=0;w=0,32)` girilebilir.
+- `dae_implicit(2*p+z;z-y,0,1,y=1,p=0,z=0,32)` için p=y′, 2p+z=0 ve z=y'dir. Çıktı sütunları t, y, p, z sırasındadır. Birden çok türev değişkeni aynı sıradaki durum değişkeniyle eşleşir. Denklem sayısı türev ve cebirsel değişken sayılarının toplamı olmalıdır.
+
+İki işlemde de diferansiyel durumlar ve cebirsel bilinmeyenlerin toplamı en çok 8 olabilir. Zaman ve örtük biçimde ayrıca adlandırılan türevler bu sayıya girmez. İlk adım geri Euler, devamı ikinci mertebeden geri fark (BDF2) kullanır. Dal seçimi başlangıç tahminlerine bağlıdır.
+
+### İndis-2 ve indis-3 kısıtları
+
+Çözücü düzenli Hessenberg biçimindeki sistemlerde gerekli türev sayısını satır bazında belirler. y′ = f(t,y,z) sisteminde bir kısıt h(t,y) cebirsel değişkenleri içermiyorsa toplam türev Dh = ∂h/∂t + (∂h/∂y)f hesaplanır. Dh cebirsel değişkenleri içermiyorsa bir kez daha türev alınır. Her satırın son denklemiyle oluşturulan cebirsel Jacobian tersinir, alt düzey kısıtların durum gradyanları bağımsız olmalıdır. Doğrudan cebirsel satırlar ile bir ve iki türev gerektiren satırlar birlikte kullanılabilir.
+
+| Örnek | Denetlenen sonuç |
+| --- | --- |
+| `dae(z,y-t^2,0,1,0,0,12)` | İndis-2. y=t² ve z=2t. |
+| `dae_system(-x+z;-y+z,x+y-1,0,1,x=1;y=0,z=0,32)` | İndis-2. x+y=1 korunur, z=1/2. |
+| `dae_system(v;z,x-sin(t),0,1,x=0;v=1,z=0,16)` | İndis-3. x=sin(t), v=cos(t), z=−sin(t). |
+| `dae_implicit(p-v;q-z;x-t^2,0,1,x=0;v=0,p=0;q=0,z=0,12)` | İndis-3. p=x′=v, q=v′=z=2. |
+| `dae_system(u;v;-z*x;-z*y-9.81,x^2+y^2-1,0,1,x=1;y=0;u=0;v=0,z=0,32)` | Birim uzunluklu sarkaçta x²+y²=1 ve xu+yv=0 korunur. |
+
+Varsayılan olarak verilen diferansiyel durumlar korunur. Özgün veya türevden gelen gizli kısıtlara uymayan başlangıçlar reddedilir. Cebirsel değerler ve örtük biçimin türev değerleri ilk tahminlerdir. Başlangıç durumunu da düzeltmek için yüksek indisli isteğin sonuna `project` ekleyin. Örneğin `dae_system(v;z,x-t^2,0,1,x=0.01;v=0.1,z=0,12,project)` başlangıçta x ve v değerlerini sıfıra getirir. Bu işlem yerel bir izdüşümdür. En yakın küresel çözümü garanti etmez.
+
+Her adımda indirgenmiş denklemlerle birlikte özgün ve gizli kısıtlar çözülür. Ayrık durum güncellemesindeki yardımcı düzeltme çarpanları çıktıdaki fiziksel cebirsel değişkenlerden ayrıdır. `trace` türetilen denklemleri, başlangıç düzeltmesini, belirlenen indisi ve iki ağdaki en büyük ölçeklenmiş kısıt kalanını gösterir. `estimated_error` iki ağın farkıdır. Sayısal sonuçlar `Partial` olarak sunulur.
+
+Düzgün türevlenebilen bağıntılar gerekir. Örtük indis-3 için konum türevinin durumlarla bağıntısı doğrudan veya sabit katsayılı doğrusal bir polinom satırından çıkarılabilmelidir. Genel örtük sistemlerin otomatik indis ayrıştırması, tekil geçişler ve iki türevden fazlası desteklenmez. Yöntem arka planı için [Hairer, Differential-Algebraic Equations](https://www.unige.ch/~hairer/poly-sde-mani.pdf#page=35) bölümüne bakın.
+
+## Kaynak terimli ve iki boyutlu PDE
+
+| İşlem | Model ve örnek |
+| --- | --- |
+| `heat(u0,s,A,B,k,L,T,n,m)` | uₜ=k uₓₓ+s(x,t). Örneğin `heat(x,1,t,1+t,1,1,0.25,8,16)` için u=x+t olur. |
+| `wave(u0,v0,s,A,B,c,L,T,n,m)` | uₜₜ=c² uₓₓ+s(x,t), başlangıç hızı v0(x). Örneğin `wave(sin(pi*x),0,0,0,0,1,1,0.25,16,16)`. Merkezi farkın kararlılığı için cΔt/Δx ≤ 1 gerekir. |
+| `poisson(f,g,Lx,Ly,n)` | [0,Lx] × [0,Ly] üzerinde −Δu=f ve sınırda u=g. Örneğin `poisson(-4,x^2+y^2,1,2,8)` için u=x²+y² olur. |
+
+Isı ve dalga problemlerinde A(t) ve B(t) sol ve sağ uç değerleridir. Başlangıç profili bu uçlarla uyumlu olmalıdır. n uzay ve m zaman bölme sayısıdır. T anındaki profil döner. Poisson çözümünde n her yönde 2–64 arasında seçilir. Beş noktalı fark sistemi matrisi kurmadan eşlenik gradyanla çözülür ve kalan yeniden hesaplanır. Çıktı (2n+1)² adet x, y, u satırıdır. Aynı y için önce x artar. Her üç yöntemde de iki ağ arasındaki fark yaklaşık bir hata göstergesidir.

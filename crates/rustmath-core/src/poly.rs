@@ -63,6 +63,33 @@ pub struct UniPoly {
 }
 
 impl UniPoly {
+    /// Both quadratic roots, including multiplicity. Compute the discriminant
+    /// exactly before conversion, and use Vieta's product for the smaller root.
+    pub fn quadratic_roots(&self) -> Option<[crate::Complex; 2]> {
+        use crate::{BigRational as Big, Complex};
+        if self.degree() != 2 || self.coeffs[2].is_zero() {
+            return None;
+        }
+        let [c, b, a] = [0, 1, 2].map(|i| Big::from_rational(self.coeffs[i]));
+        let delta = b.clone() * b.clone()
+            - Big::from_rational(Rational::from_int(4)) * a.clone() * c.clone();
+        let (a, b, c) = (a.to_f64(), b.to_f64(), c.to_f64());
+        let center = -0.5 * b / a;
+        let d = delta.to_f64().abs().sqrt();
+        match delta.signum() {
+            -1 => {
+                let im = 0.5 * d / a.abs();
+                Some([Complex::new(center, -im), Complex::new(center, im)])
+            }
+            0 => Some([Complex::from_real(center); 2]),
+            _ => {
+                let q = -0.5 * (b + d.copysign(b));
+                let (x, y) = (q / a, c / q);
+                Some([Complex::from_real(x.min(y)), Complex::from_real(x.max(y))])
+            }
+        }
+    }
+
     pub fn zero() -> Self {
         Self { coeffs: Vec::new() }
     }

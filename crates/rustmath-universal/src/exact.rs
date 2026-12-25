@@ -231,6 +231,58 @@ fn bisect(
     }
     Some(out)
 }
+// Bisect the square-free polynomial, even for even multiplicities. Never
+// infer a sign from a rounded f64 evaluation in a cluster of close roots.
+fn recover(e: &Expr, v: &str, intervals: &[(R, R)]) -> Option<Vec<Root>> {
+    if intervals.is_empty() {
+        return None;
+    }
+    let p = residual(e, v)?;
+    refine(&p, intervals)?
+        .into_iter()
+        .map(|(re, exact)| {
+            Some(Root {
+                re,
+                im: 0.,
+                exact,
+                residual: verification::residual(e, v, rm::Complex::from_real(re)).ok()?,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn refine(p: &Poly, intervals: &[(R, R)]) -> Option<Vec<(f64, Option<String>)>> {
+    let seq = chain(p.coeffs.iter().copied().map(B::from_rational).collect())?;
+    let (square, rem) = divide(&seq[0], seq.last()?)?;
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut roots = Vec::<(f64, Option<String>)>::new();
+    for &(mut l, mut h) in intervals {
+        let sign = big_sign(&square, l);
+        for _ in 0..100 {
+            if l.to_f64() == h.to_f64() {
+                break;
+            }
+            let mid = ((l + h)? / int(2))?;
+            match big_sign(&square, mid) {
+                0 => {
+                    l = mid;
+                    h = mid;
+                    break;
+                }
+                s if s == sign => l = mid,
+                _ => h = mid,
+            }
+        }
+        let re = l.to_f64().midpoint(h.to_f64());
+        if !re.is_finite() || roots.last().is_some_and(|r| r.0 >= re) {
+            return None;
+        }
+        roots.push((re, (l == h).then(|| l.to_string())));
+    }
+    Some(roots)
+}
 pub(super) fn certify_roots(e: &Expr, q: &Request, a: &mut Answer) -> Run<bool> {
     let Some(intervals) = residual(e, &a.variable).and_then(|p| isolate(&p, q.bounds)) else {
         return Ok(false);
@@ -252,10 +304,15 @@ pub(super) fn certify_roots(e: &Expr, q: &Request, a: &mut Answer) -> Run<bool> 
             .zip(xs)
             .any(|((l, h), x)| x < l.to_f64() || x > h.to_f64())
     {
-        return Err(fail(
-            Reason::FailedCheck,
-            "Kök listesi Sturm aralıklarıyla uyuşmuyor",
-        ));
+        let recovered = recover(e, &a.variable, &intervals).ok_or_else(|| {
+            fail(
+                Reason::FailedCheck,
+                "Kök listesi Sturm aralıklarıyla uyuşmuyor",
+            )
+        })?;
+        a.step("Ayrık Sturm aralıklarında büyük rasyonel işaret hesabı ve özgün denklem kontrolü");
+        a.roots = recovered;
+        roots::finish(a, Evidence::Numeric);
     }
     a.root_intervals = intervals
         .into_iter()

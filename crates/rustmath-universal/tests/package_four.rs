@@ -31,12 +31,14 @@ fn defining_integrals_and_sums() {
 }
 #[test]
 fn original_constraints() {
-    for s in ["x^2<2", "1/(x-1)>0", "x^2+y^2=5;x-y=1"] {
+    for s in ["x^2<2", "1/(x-1)>0"] {
         let a = solve(s);
         assert_eq!(a.status, Status::Partial, "{s} {a:?}");
         assert_eq!(a.evidence, Evidence::Sampled);
     }
-    assert_eq!(solve("x^2+y^2=5;x-y=1").components.len(), 2);
+    let all = solve("x^2+y^2=5;x-y=1");
+    assert_eq!(all.status, Status::Solved);
+    assert_eq!(all.components.len(), 2);
     assert_ne!(solve("x^2+y^2=-1;x-y=1").status, Status::Solved);
 }
 #[test]

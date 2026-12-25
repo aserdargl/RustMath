@@ -5,7 +5,7 @@ fn empty(a: &mut Answer) {
     a.success("∅".into(), Evidence::Exact);
     a.status = Status::NoSolution;
 }
-fn finish(a: &mut Answer, evidence: Evidence) {
+pub(super) fn finish(a: &mut Answer, evidence: Evidence) {
     let labels = a
         .roots
         .iter()
@@ -74,10 +74,11 @@ pub(super) fn equation(e: &Expr, q: &Request, a: &mut Answer) -> Run {
 
 fn parameters(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     use rm::poly::MultiPoly;
-    if q.domain != Domain::Real || q.bounds.is_some() || q.assumptions.contains_key(&a.variable) {
+    if q.domain == Domain::Integer || q.bounds.is_some() || q.assumptions.contains_key(&a.variable)
+    {
         return Err(fail(
             Reason::UnsupportedDomain,
-            "Parametreli denklem için sınırsız gerçel bilinmeyen gerekli",
+            "Parametreli denklem için sınırsız gerçel veya karmaşık bilinmeyen gerekli",
         ));
     }
     let diff = match e {
@@ -86,14 +87,79 @@ fn parameters(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     };
     let p = MultiPoly::from_expr(&diff)
         .ok_or_else(|| fail(Reason::UnsupportedForm, "Polinom katsayıları gerekli"))?;
-    let x = &a.variable;
+    let x = &a.variable.clone();
+    let field = if q.domain == Domain::Complex {
+        "C"
+    } else {
+        "R"
+    };
+    let degree = p
+        .terms
+        .keys()
+        .filter_map(|t| t.get(x))
+        .copied()
+        .max()
+        .unwrap_or(0);
+    if degree > 2
+        && p.terms
+            .keys()
+            .all(|t| t.get(x).is_none_or(|&k| k == degree))
+    {
+        let (mut lead, mut constant) = (MultiPoly::zero(), MultiPoly::zero());
+        for (mut term, k) in p.terms {
+            if term.remove(x).is_some() {
+                lead.terms.insert(term, k);
+            } else {
+                constant.terms.insert(term, k);
+            }
+        }
+        let (d, c) = (tex(&lead.to_expr()), tex(&constant.to_expr()));
+        let used = names(e);
+        let t = if used.contains("t") { r"\tau_{0}" } else { "t" };
+        let k = if used.contains("k") { r"k_{0}" } else { "k" };
+        let roots = if q.domain == Domain::Complex {
+            format!(
+                r"{t}=0:\ {x}=0;\quad {t}\ne 0:\ {x}=|{t}|^{{1/{degree}}}\exp(i(\arg {t}+2{k}\pi)/{degree}),\ {k}=0,\ldots,{}",
+                degree - 1
+            )
+        } else if degree % 2 == 0 {
+            format!(r"{t}\ge 0:\ {x}=\pm\sqrt[{degree}]{{{t}}};\quad {t}<0:\ \emptyset")
+        } else {
+            format!(r"{x}=\sqrt[{degree}]{{{t}}}")
+        };
+        a.step(format!(
+            "Derece {degree}: baş katsayı sıfırsa sabit denklemi incele"
+        ));
+        a.step(format!(
+            "{x}^{degree}={t} için {field} alanındaki dalları ayır"
+        ));
+        let zero_case = if lead.terms.keys().all(|m| m.is_empty()) {
+            String::new()
+        } else {
+            let result = if constant.terms.is_empty() {
+                format!(r"{d}=0:\ {x}\in\mathbb{{{field}}}")
+            } else if constant.terms.keys().all(|m| m.is_empty()) {
+                format!(r"{d}=0:\ \emptyset")
+            } else {
+                format!(
+                    r"{d}=0,\ {c}=0:\ {x}\in\mathbb{{{field}}};\quad {d}=0,\ {c}\ne 0:\ \emptyset"
+                )
+            };
+            format!(r"{result};\quad {d}\ne 0,\ ")
+        };
+        a.success(
+            format!(r"{zero_case}{t}=-\frac{{{c}}}{{{d}}}:\ {roots}"),
+            Evidence::Symbolic,
+        );
+        return Ok(());
+    }
     let mut coeff = [MultiPoly::zero(), MultiPoly::zero(), MultiPoly::zero()];
     for (mut term, k) in p.terms {
         let degree = term.remove(x).unwrap_or(0) as usize;
         let c = coeff.get_mut(degree).ok_or_else(|| {
             fail(
                 Reason::UnsupportedForm,
-                "Parametreli derece en çok iki olabilir",
+                "Genel parametreli polinomlarda derece en çok iki olabilir. Daha yüksek derecede yalnız baş terim ve sabit terim desteklenir",
             )
         })?;
         c.terms.insert(term, k);
@@ -113,10 +179,17 @@ fn parameters(e: &Expr, q: &Request, a: &mut Answer) -> Run {
             format!(r"{d}\ne 0,\ ")
         };
         rows.push(format!(r"\Delta={delta}"));
+        let delta_guard = if q.domain == Domain::Complex {
+            ""
+        } else {
+            r"\Delta\ge 0:\ "
+        };
         rows.push(format!(
-            r"{lead}\Delta\ge 0:\ {x}=\frac{{-({b})\pm\sqrt{{\Delta}}}}{{2({d})}}"
+            r"{lead}{delta_guard}{x}=\frac{{-({b})\pm\sqrt{{\Delta}}}}{{2({d})}}"
         ));
-        rows.push(format!(r"{lead}\Delta<0:\ \emptyset"));
+        if q.domain == Domain::Real {
+            rows.push(format!(r"{lead}\Delta<0:\ \emptyset"));
+        }
         guard = format!(r"{d}=0,\ ");
     }
     if zero_d || !constant_d {
@@ -132,13 +205,13 @@ fn parameters(e: &Expr, q: &Request, a: &mut Answer) -> Run {
         if zero_b || !constant_b {
             if constant_c {
                 let result = if zero_c {
-                    format!(r"{x}\in\mathbb{{R}}")
+                    format!(r"{x}\in\mathbb{{{field}}}")
                 } else {
                     r"\emptyset".to_string()
                 };
                 rows.push(format!("{guard}{result}"));
             } else {
-                rows.push(format!(r"{guard}{c}=0:\ {x}\in\mathbb{{R}}"));
+                rows.push(format!(r"{guard}{c}=0:\ {x}\in\mathbb{{{field}}}"));
                 rows.push(format!(r"{guard}{c}\ne 0:\ \emptyset"));
             }
         }
@@ -160,6 +233,9 @@ fn unrestricted(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     if let Some(p) = rational_numerator(&residual, &v) {
         a.step("Payda köklerini dışlayarak polinoma indirgeme");
         return polynomial(p, &residual, q, a);
+    }
+    if branches::solve(e, q, a).is_some() {
+        return Ok(());
     }
     if q.domain != Domain::Real {
         return Err(fail(
@@ -248,6 +324,14 @@ fn unrestricted(e: &Expr, q: &Request, a: &mut Answer) -> Run {
 fn polynomial(mut p: UniPoly, e: &Expr, q: &Request, a: &mut Answer) -> Run {
     let v = a.variable.clone();
     a.step(format!("Rasyonel katsayılı polinom, derece {}", p.degree()));
+    match p.coeffs.as_slice() {
+        [c, b] => a.step(format!("({b})·{v} + ({c}) = 0 ⇒ {v} = −({c})/({b})")),
+        [c, b, d] => {
+            a.step(format!("Δ = ({b})² − 4·({d})·({c})"));
+            a.step(format!("{v} = (−({b}) ± √Δ)/(2·({d}))"));
+        }
+        _ => {}
+    }
     if p.is_zero() {
         a.success(format!("{} ∈ {:?}", v, q.domain), Evidence::Exact);
         return Ok(());
@@ -403,10 +487,15 @@ fn polynomial(mut p: UniPoly, e: &Expr, q: &Request, a: &mut Answer) -> Run {
     if !scale.is_finite() || scale == 0. || balanced.iter().any(|v| !v.is_finite()) {
         return Err(fail(Reason::NoConvergence, "Polinom ölçeklenemedi"));
     }
-    let zs: Vec<_> = rm::polynomial_roots_complex(&balanced)
-        .into_iter()
-        .map(|z| Complex::new(z.re * scale, z.im * scale))
-        .collect();
+    let zs: Vec<_> = if let Some(pair) = p.quadratic_roots() {
+        a.step("Diskriminantı büyük rasyonellerle hesapla, gerçek köklerde Vieta çarpımını kullan");
+        pair.to_vec()
+    } else {
+        rm::polynomial_roots_complex(&balanced)
+            .into_iter()
+            .map(|z| Complex::new(z.re * scale, z.im * scale))
+            .collect()
+    };
     verification::coefficients(&coeff, &zs).map_err(checked)?;
     for z in zs {
         if q.domain != Domain::Complex && (z.im != 0. || !allowed(q, &v, z.re)) {

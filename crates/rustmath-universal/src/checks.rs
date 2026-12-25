@@ -342,6 +342,9 @@ pub(super) fn nonlinear(es: &[Expr], a: &mut Answer) -> Run<bool> {
     else {
         return Ok(false);
     };
+    if elimination::complete(&polys, &vars, es, a).is_some() {
+        return Ok(true);
+    }
     let Some(tuples) = rm::solve_exact::polynomial_candidates(&polys, &vars) else {
         return Ok(false);
     };

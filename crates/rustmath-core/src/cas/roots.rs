@@ -21,10 +21,25 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
         .collect();
     let bindings: Vec<_> = constants.iter().map(|(name, value)| (*name, value)).collect();
     let substituted = crate::calculus::substitute_many(&target, &bindings);
-    if let Some(poly) = UniPoly::from_expr(&simplify(&substituted), var)
+    let original = UniPoly::from_expr(&substituted, var);
+    let simplified = original.is_none();
+    if let Some(poly) = original.or_else(|| UniPoly::from_expr(&simplify(&substituted), var))
         && poly.degree() >= 1
-        && let Some(roots) = polynomial_real_roots(&poly)
+        && let Some(mut roots) = polynomial_real_roots(&poly)
     {
+        // Simplifying a quotient or radical can remove a domain restriction.
+        if simplified {
+            let mut env = base_vars.clone();
+            roots.retain(|&x| {
+                env.insert(var.to_owned(), x);
+                let (l, r) = match &target {
+                    Expr::Sub(l, r) => (eval(l, &env), eval(r, &env)),
+                    _ => (eval(&target, &env), Ok(0.)),
+                };
+                matches!((l,r), (Ok(y),Ok(z)) if y.is_finite() && z.is_finite()
+                    && (y-z).abs() <= 1e-9 * (1. + y.abs().max(z.abs())))
+            });
+        }
         return roots;
     }
 
@@ -53,7 +68,7 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
         }
         let Some(y) = y else { continue };
         let Some(&(next_x, Some(next_y))) = grid.get(i + 1) else { continue };
-        if y * next_y < 0.0 {
+        if next_y != 0.0 && y.is_sign_negative() != next_y.is_sign_negative() {
             if let Some(root) = crossing(&mut f, x, next_x) {
                 push_root(&mut roots, root);
             }
@@ -63,7 +78,7 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
         // touch zero there, or cross it twice between two grid points.
         if i > 0
             && let (previous_x, Some(previous_y)) = grid[i - 1]
-            && previous_y * y > 0.0
+            && previous_y != 0.0 && previous_y.is_sign_negative() == y.is_sign_negative()
             && next_y != 0.0
             && y.abs() <= previous_y.abs()
             && y.abs() <= next_y.abs()
@@ -117,6 +132,15 @@ pub fn find_roots(expr: &Expr, var: &str, base_vars: &HashMap<String, f64>) -> V
         roots.retain(|r| r.abs() <= 100.0);
     }
     roots.sort_by(f64::total_cmp);
+    // A rounded extremum, e.g. sin(x) = 1, can have a short plateau of
+    // identical zeros. Collapse that plateau only, preserving close crossings
+    // with a nonzero residual between them.
+    roots.dedup_by(|x, y| {
+        (*x - *y).abs() <= 1e-6 * (1. + x.abs())
+            && f(*x) == Some(0.)
+            && f(*y) == Some(0.)
+            && [0.25, 0.5, 0.75].iter().all(|t| f(*x + t * (*y - *x)) == Some(0.))
+    });
     roots
 }
 
@@ -191,8 +215,7 @@ pub(crate) fn search_note(expr: &Expr, var: &str) -> Option<&'static str> {
 type Function<'a> = dyn FnMut(f64) -> Option<f64> + 'a;
 
 fn push_root(roots: &mut Vec<f64>, x: f64) {
-    let x = if x.abs() < 1e-9 { 0.0 } else { x };
-    let same = |r: &f64| (r - x).abs() <= 1e-6 * (1.0 + x.abs());
+    let same = |r: &f64| (r - x).abs() <= 64. * f64::EPSILON * (1.0 + x.abs());
     if !roots.iter().any(same) {
         roots.push(x);
     }
@@ -222,7 +245,7 @@ fn confirm(f: &mut Function, x: f64) -> Vec<f64> {
     }
     let h = reach(x);
     match (f(x - h), f(x + h)) {
-        (Some(left), Some(right)) if left * right < 0.0 => {
+        (Some(left), Some(right)) if left != 0. && right != 0. && left.is_sign_negative() != right.is_sign_negative() => {
             crossing(f, x - h, x + h).into_iter().collect()
         }
         (Some(left), Some(right)) if left != 0.0 && right != 0.0 => near_minimum(f, x - h, x + h),
@@ -265,6 +288,11 @@ fn polynomial_real_roots(poly: &UniPoly) -> Option<Vec<f64>> {
         .and_then(|g| poly.div_rem(&g))
         .map(|(quotient, _)| quotient);
     let source = reduced.as_ref().unwrap_or(poly);
+    if let Some(pair) = source.quadratic_roots() {
+        let mut xs: Vec<_> = pair.into_iter().filter(|z| z.im == 0.).map(|z| z.re).collect();
+        xs.dedup();
+        return Some(xs);
+    }
     let zeros = source.coeffs.iter().take_while(|c| c.is_zero()).count();
     let coeffs: Vec<f64> = source.coeffs[zeros..].iter().map(|c| c.to_f64()).collect();
     if coeffs.iter().any(|c| !c.is_finite()) || coeffs.last().is_none_or(|c| *c == 0.0) {

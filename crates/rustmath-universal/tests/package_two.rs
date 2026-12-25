@@ -19,7 +19,10 @@ fn parameter_degree_drop() {
         a.result.contains(r"\Delta") && a.result.contains("b=0"),
         "{a:?}"
     );
-    assert_eq!(solve("solve(a*x^3=1,x)").status, Status::Unsupported);
+    let cubic = solve("solve(a*x^3=1,x)");
+    assert_eq!(cubic.status, Status::Solved);
+    assert!(cubic.result.contains("a=0") && cubic.result.contains(r"\sqrt[3]"));
+    assert_eq!(solve("solve(a*x^3+x=1,x)").status, Status::Unsupported);
     assert_eq!(solve("a*x=1").reason, Some(Reason::MissingParameter));
 }
 #[test]
