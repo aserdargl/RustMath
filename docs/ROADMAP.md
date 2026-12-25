@@ -291,3 +291,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 19. ve 20. paketler
 
 [İleri cebir ve integral yöntemleri](ALGEBRA_INTEGRALS.md) F4 ve F5, sayı cisimleri, parametreli eleme, cebirsel integral dönüşümleri, kontur ve esas değer hesabı, Filon, Levin ve sertifikalı integral komutlarını örnekler.
+
+### 21. ve 22. paketler
+
+[Dinamik sistemler ve lineer cebir](DYNAMICS_LINEAR.md) doğrusal olmayan akışlar, Lie indirgemesi, yüksek indis, gecikme, stokastik ve kesirli denklemler, sınır tabakası, Lyapunov analizi, seyrek çözücüler ve paralel matris yöntemlerini kapsar.

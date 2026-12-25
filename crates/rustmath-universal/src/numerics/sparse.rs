@@ -1,5 +1,9 @@
+mod factors;
+mod krylov;
 use super::batch::dot;
 use super::*;
+pub use factors::{Preconditioner, SparseFactor};
+pub use krylov::Arnoldi;
 /// Canonical square CSR. Input triples are zero-based. Duplicate entries are summed.
 pub struct Sparse {
     offset: Vec<usize>,
@@ -163,9 +167,45 @@ impl Sparse {
         if m == 0 || m > 128 || n.checked_mul(m)? > 16_000_000 || !self.symmetric() {
             return None;
         }
-        let mut q = (1..=n)
+        self.ritz(m, self.seed_vector())
+    }
+    fn seed_vector(&self) -> Vec<f64> {
+        (1..=self.n())
             .map(|i| ((i as f64) * ((1. + 5f64.sqrt()) / 2.)).sin())
-            .collect::<Vec<_>>();
+            .collect()
+    }
+    pub fn restarted_lanczos(
+        &self,
+        steps: usize,
+        cycles: usize,
+        tol: f64,
+    ) -> Option<(f64, Iteration)> {
+        let m = steps.min(self.n());
+        if m == 0
+            || m > 128
+            || m.checked_mul(self.n())? > 16_000_000
+            || !self.symmetric()
+            || !(1..=1024).contains(&cycles)
+            || !tol.is_finite()
+            || tol <= 0.
+        {
+            return None;
+        }
+        let mut q = self.seed_vector();
+        let mut total = 0;
+        for i in 0..cycles {
+            let (lambda, mut r) = self.ritz(m, q)?;
+            total += r.iterations;
+            if r.residual <= tol * (1. + lambda.abs()) || i + 1 == cycles {
+                r.iterations = total;
+                return Some((lambda, r));
+            }
+            q = r.vector;
+        }
+        None
+    }
+    fn ritz(&self, m: usize, mut q: Vec<f64>) -> Option<(f64, Iteration)> {
+        let n = self.n();
         let mut basis = vec![];
         let mut a = vec![vec![0.; m]; m];
         for k in 0..m {
@@ -200,36 +240,7 @@ impl Sparse {
             q = w;
         }
         let k = basis.len();
-        let mut v = vec![vec![0.; k]; k];
-        for (i, r) in v.iter_mut().enumerate() {
-            r[i] = 1.
-        }
-        // Diagonalize only the small symmetric projected problem.
-        for _ in 0..40 {
-            let mut changed = false;
-            for i in 0..k {
-                for j in i + 1..k {
-                    let z = a[i][j];
-                    if z.abs() <= 1e-15 * (a[i][i].abs() + a[j][j].abs()) {
-                        continue;
-                    }
-                    changed = true;
-                    let theta = 0.5 * (2. * z).atan2(a[j][j] - a[i][i]);
-                    let (s, c) = theta.sin_cos();
-                    for row in a.iter_mut().take(k).chain(v.iter_mut()) {
-                        (row[i], row[j]) = (c * row[i] - s * row[j], s * row[i] + c * row[j]);
-                    }
-                    for l in 0..k {
-                        (a[i][l], a[j][l]) = (c * a[i][l] - s * a[j][l], s * a[i][l] + c * a[j][l])
-                    }
-                    a[i][j] = 0.;
-                    a[j][i] = 0.;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let v = super::dense::jacobi(&mut a, k);
         let i = (0..k).max_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))?;
         let mut x = vec![0.; n];
         for (row, u) in v.iter().zip(basis) {
@@ -257,20 +268,7 @@ pub(super) fn command(op: &str, args: &[&str], a: &mut Answer) -> Run {
     let &[n, entries, param] = args else {
         return Err(syntax());
     };
-    let n = size(n, 10000)?;
-    let mut triples = vec![];
-    for s in entries.split(';') {
-        let row = s.split(':').collect::<Vec<_>>();
-        let [i, j, v] = row.as_slice() else {
-            return Err(syntax());
-        };
-        triples.push((
-            i.parse().map_err(|_| syntax())?,
-            j.parse().map_err(|_| syntax())?,
-            num(v)?,
-        ))
-    }
-    let m = Sparse::new(n, triples).ok_or_else(syntax)?;
+    let m = parse_sparse(n, entries)?;
     if op == "lanczos" {
         let (lambda, r) = m.lanczos(size(param, 128)?).ok_or_else(failed)?;
         rows(
@@ -293,4 +291,127 @@ pub(super) fn command(op: &str, args: &[&str], a: &mut Answer) -> Run {
         rows(a, vec![r.vector, vec![r.residual, r.iterations as f64]], op)?;
     }
     Ok(())
+}
+
+fn parse_sparse(n: &str, entries: &str) -> Run<Sparse> {
+    let n = size(n, 10000)?;
+    let mut triples = vec![];
+    for s in entries.split(';') {
+        let row = s.split(':').collect::<Vec<_>>();
+        let [i, j, v] = row.as_slice() else {
+            return Err(syntax());
+        };
+        triples.push((
+            i.parse().map_err(|_| syntax())?,
+            j.parse().map_err(|_| syntax())?,
+            num(v)?,
+        ))
+    }
+    Sparse::new(n, triples).ok_or_else(syntax)
+}
+
+impl Sparse {
+    /// CSR product with no dense expansion, writing disjoint output slices.
+    pub fn parallel_mv(&self, x: &[f64], jobs: usize) -> Option<Vec<f64>> {
+        if x.len() != self.n() || !(1..=32).contains(&jobs) || x.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        let mut out = vec![0.; self.n()];
+        let work = |first: usize, dst: &mut [f64]| {
+            for (i, v) in dst.iter_mut().enumerate() {
+                let r = i + first;
+                *v = (self.offset[r]..self.offset[r + 1])
+                    .map(|k| self.data[k] * x[self.col[k]])
+                    .sum();
+            }
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if jobs > 1 {
+            let size = self.n().div_ceil(jobs);
+            std::thread::scope(|scope| {
+                for (i, part) in out.chunks_mut(size).enumerate() {
+                    let run = &work;
+                    scope.spawn(move || run(i * size, part));
+                }
+            })
+        } else {
+            work(0, &mut out)
+        }
+        #[cfg(target_family = "wasm")]
+        work(0, &mut out);
+        out.iter().all(|x| x.is_finite()).then_some(out)
+    }
+}
+pub(super) fn advanced(op: &str, args: &[&str], a: &mut Answer) -> Run {
+    let [n, entries, s, rest @ ..] = args else {
+        return Err(syntax());
+    };
+    let m = parse_sparse(n, entries)?;
+    if let ("restart", [cycles]) = (op, rest) {
+        let (lambda, r) = m
+            .restarted_lanczos(size(s, 128)?, size(cycles, 1024)?, 1e-10)
+            .ok_or_else(failed)?;
+        rows(
+            a,
+            vec![vec![lambda, r.residual, r.iterations as f64], r.vector],
+            op,
+        )?;
+        a.value = Some(lambda);
+        if r.residual > 1e-10 * (1. + lambda.abs()) {
+            a.partial(Reason::NoConvergence, "Ritz residual above target")
+        }
+        return Ok(());
+    }
+    let b = vector(s)?;
+    if b.len() != m.n() {
+        return Err(syntax());
+    }
+    let result = match (op, rest) {
+        ("spmv", [jobs]) => {
+            return rows(
+                a,
+                vec![m.parallel_mv(&b, size(jobs, 32)?).ok_or_else(failed)?],
+                op,
+            );
+        }
+        ("arnoldi", [steps]) => {
+            let basis = m.arnoldi(&b, size(steps, 256)?).ok_or_else(failed)?;
+            a.step(format!("{} Q columns then H rows", basis.q.len()));
+            return rows(a, basis.q.into_iter().chain(basis.h).collect(), op);
+        }
+        ("lu" | "cholesky", []) => {
+            let f = if op == "lu" { m.lu() } else { m.cholesky() }.ok_or_else(failed)?;
+            let x = f.solve(&b).ok_or_else(failed)?;
+            let residual = norm(&m.residual(&x, &b));
+            if residual > 1e-9 * (1. + norm(&b)) {
+                return Err(failed());
+            }
+            Iteration {
+                vector: x,
+                residual,
+                iterations: 1,
+            }
+        }
+        ("gmres", [k, p]) => {
+            let pre = match *p {
+                "none" => Preconditioner::None,
+                "ilu" => Preconditioner::Ilu0,
+                "icc" => Preconditioner::Icc0,
+                "amg" => Preconditioner::Amg,
+                _ => return Err(syntax()),
+            };
+            m.gmres(&b, 1e-10, 4096, size(k, 256)?, pre)
+                .ok_or_else(failed)?
+        }
+        ("minres", []) => m.minres(&b, 1e-10, 4096).ok_or_else(failed)?,
+        _ => return Err(syntax()),
+    };
+    rows(
+        a,
+        vec![
+            result.vector,
+            vec![result.residual, result.iterations as f64],
+        ],
+        op,
+    )
 }

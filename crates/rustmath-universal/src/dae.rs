@@ -37,7 +37,7 @@ pub(super) fn implicit(args: &[&str], a: &mut Answer) -> Run {
     a.step(format!(
         "Örtük sistemde türev değişkenleri: {f}. F(t,y,y′,z) = 0"
     ));
-    integrate(&[&f, eq, lo, hi, y, &guesses, n], true, project, a)
+    integrate(&[&f, eq, lo, hi, y, &guesses, n], true, project, 2, a)
 }
 
 fn options<'a>(args: &'a [&'a str]) -> (&'a [&'a str], bool) {
@@ -47,10 +47,14 @@ fn options<'a>(args: &'a [&'a str]) -> (&'a [&'a str], bool) {
     }
 }
 pub(super) fn solve(args: &[&str], a: &mut Answer) -> Run {
+    let (args, depth) = match args {
+        [body @ .., "high"] => (body, 6),
+        _ => (args, 2),
+    };
     let (args, project) = options(args);
-    integrate(args, false, project, a)
+    integrate(args, false, project, depth, a)
 }
-fn integrate(args: &[&str], implicit: bool, project: bool, a: &mut Answer) -> Run {
+fn integrate(args: &[&str], implicit: bool, project: bool, depth: usize, a: &mut Answer) -> Run {
     let [f, g, lo, hi, states, guesses, n] = args else {
         return Err(syntax());
     };
@@ -93,6 +97,7 @@ fn integrate(args: &[&str], implicit: bool, project: bool, a: &mut Answer) -> Ru
             n,
             implicit,
             project,
+            depth,
         }
         .solve(init.iter().map(|(_, x)| *x).collect(), a);
     }

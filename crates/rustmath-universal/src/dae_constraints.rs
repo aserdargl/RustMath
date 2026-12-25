@@ -1,6 +1,6 @@
 //! Index reduction and constraint-preserving BDF steps for Hessenberg DAEs.
 //! The algebraic variables enter each differentiated row after zero, one
-//! or two derivatives. A row that still lacks them is not treated as regular.
+//! or more derivatives (up to six in high-index mode). A row that still lacks them is not treated as regular.
 use super::*;
 use rm::calculus::{jacobian, partial_derivative};
 type Point = HashMap<String, f64>;
@@ -79,6 +79,7 @@ impl Constraints {
         y: &[&str],
         z: &[&str],
         implicit: bool,
+        max_depth: usize,
         a: &mut Answer,
     ) -> Run<Self> {
         let flow = f
@@ -97,9 +98,9 @@ impl Constraints {
             let mut h = row.clone();
             let mut depth = 0;
             while !depends(&h, z) {
-                if depth == 2 {
+                if depth == max_depth {
                     return Err(invalid(
-                        "İkinci türevden sonra cebirsel değişken yok. İndis 3 üstü veya eksik sistem",
+                        "Türev sınırında cebirsel değişken yok. İndis çok yüksek veya sistem eksik",
                     ));
                 }
                 let d = total(&h, y, &flow)?;
@@ -210,6 +211,7 @@ pub(super) struct Problem<'a> {
     pub n: usize,
     pub implicit: bool,
     pub project: bool,
+    pub depth: usize,
 }
 impl Problem<'_> {
     fn env(&self, t: f64, x: &[f64]) -> Point {
@@ -225,7 +227,7 @@ impl Problem<'_> {
         let ny = self.f.len();
         let size = start.len();
         let (y, z) = self.labels[1..].split_at(ny);
-        let c = Constraints::reduce(self.f, self.g, y, z, self.implicit, a)?;
+        let c = Constraints::reduce(self.f, self.g, y, z, self.implicit, self.depth, a)?;
         let at_start = |state: &[f64]| self.env(lo, state);
         let orig = start.clone();
         let init_error = || {

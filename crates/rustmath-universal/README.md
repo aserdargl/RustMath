@@ -2,6 +2,8 @@
 
 Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` çözücü ve referans testlerini de çalıştırır. Qt araçlarında **Otomatik** komutu, MathSheet belgelerinde tek bilinmeyenli denklemler aynı çözüm motorunu kullanır. Python ve WebAssembly bağlayıcıları `solve_universal_json` ile formül veya JSON isteği alır ve JSON metni döndürür. Tarayıcıda süre sınırı ve iptal için `solveAsync` kullanın.
 
+[Dinamik sistemler, yüksek indisli DAE ve lineer cebir örnekleri](../../docs/DYNAMICS_LINEAR.md)
+
 ## Kullanım
 
 Komutları bu klasörde çalıştırın. Windows geliştirme makinesinde geçici çıktılar için aşağıdaki yolu kullanın. Diğer makinelerde Cargo varsayılanları geçerlidir.
@@ -370,7 +372,7 @@ Varsayılan olarak verilen diferansiyel durumlar korunur. Özgün veya türevden
 
 Her adımda indirgenmiş denklemlerle birlikte özgün ve gizli kısıtlar çözülür. Ayrık durum güncellemesindeki yardımcı düzeltme çarpanları çıktıdaki fiziksel cebirsel değişkenlerden ayrıdır. `trace` türetilen denklemleri, başlangıç düzeltmesini, belirlenen indisi ve iki ağdaki en büyük ölçeklenmiş kısıt kalanını gösterir. `estimated_error` iki ağın farkıdır. Sayısal sonuçlar `Partial` olarak sunulur.
 
-Düzgün türevlenebilen bağıntılar gerekir. Örtük indis-3 için konum türevinin durumlarla bağıntısı doğrudan veya sabit katsayılı doğrusal bir polinom satırından çıkarılabilmelidir. Genel örtük sistemlerin otomatik indis ayrıştırması, tekil geçişler ve iki türevden fazlası desteklenmez. Yöntem arka planı için [Hairer, Differential-Algebraic Equations](https://www.unige.ch/~hairer/poly-sde-mani.pdf#page=35) bölümüne bakın.
+Düzgün türevlenebilen bağıntılar gerekir. Örtük indis-3 için konum türevinin durumlarla bağıntısı doğrudan veya sabit katsayılı doğrusal bir polinom satırından çıkarılabilmelidir. Genel örtük sistemlerin otomatik indis ayrıştırması ve tekil geçişler desteklenmez. Yarı açık `dae_system` için son argüman olarak `high` eklenirse kısıt başına en çok altı toplam türev alınır. Örneğin `dae_system(v;w;z,x-t^3,0,1,x=0;v=0;w=0,z=1,8,high)` indis 4 örneğidir. Yöntem arka planı için [Hairer, Differential-Algebraic Equations](https://www.unige.ch/~hairer/poly-sde-mani.pdf#page=35) bölümüne bakın.
 
 ## Kaynak terimli ve iki boyutlu PDE
 

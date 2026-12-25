@@ -180,6 +180,7 @@ fn exact_flow(args: &[&str], out: &mut Answer) -> Run {
     Ok(())
 }
 
+mod dynamics;
 mod phase;
 mod space;
 mod time;
@@ -187,7 +188,8 @@ pub(crate) use time::Noise;
 pub(super) fn handles(t: Task) -> bool {
     matches!(
         t,
-        ExactFlow
+        Dynamics
+            | ExactFlow
             | Bdf
             | Radau
             | IndexOne
@@ -204,6 +206,7 @@ pub(super) fn handles(t: Task) -> bool {
 pub(super) fn compute(q: &Request, out: &mut Answer) -> Run {
     let args = plan::arguments(&q.input)?;
     match q.task {
+        Dynamics => dynamics::compute(&args, out),
         ExactFlow => match exact_flow(&args, out) {
             Err(e) if e.0 == Reason::UnsupportedForm => phase::affine(&args, out),
             result => result,

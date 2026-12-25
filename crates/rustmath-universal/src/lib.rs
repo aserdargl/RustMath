@@ -124,6 +124,7 @@ pub enum Task {
     Smart,
     Algebra,
     Quadrature,
+    Dynamics,
     F4,
     F5,
 }

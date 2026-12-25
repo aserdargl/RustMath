@@ -3,6 +3,7 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("dynamics", Dynamics),
     ("quad", Quadrature),
     ("algebra", Algebra),
     ("f4", F4),

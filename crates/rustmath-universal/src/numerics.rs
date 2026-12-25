@@ -11,8 +11,10 @@ pub use global::verify_minimum;
 mod inclusion;
 mod optimize;
 mod sparse;
+mod dense;
+pub use dense::{blocked_mul, generalized_eigen, randomized_svd, LowRank};
 pub use batch::{gpu_matvec, matvec};
-pub use sparse::{Iteration, Sparse};
+pub use sparse::{Iteration, Sparse, SparseFactor, Preconditioner, Arnoldi};
 pub(crate) mod tape;
 pub use complex::BigComplex;
 use tape::{Tape, bounds, checked, point};
@@ -59,7 +61,7 @@ fn size(s: &str, max: usize) -> Run<usize> {
     }
     Ok(n)
 }
-fn rows(a: &mut Answer, data: Vec<Vec<f64>>, method: &str) -> Run {
+pub(super) fn rows(a: &mut Answer, data: Vec<Vec<f64>>, method: &str) -> Run {
     if data.is_empty() || data.iter().flatten().any(|v| !v.is_finite()) {
         return Err(failed());
     }
@@ -87,6 +89,10 @@ pub(super) fn compute(q: &Request, a: &mut Answer) -> Run {
     match op {
         "bounds" | "forward" | "reverse" => tape::command(op, args, a),
         "cg" | "bicgstab" | "lanczos" => sparse::command(op, args, a),
+        "blocked" | "geigen" | "rsvd" => dense::command(op, args, a),
+        "lu" | "cholesky" | "gmres" | "minres" | "arnoldi" | "restart" | "spmv" => {
+            sparse::advanced(op, args, a)
+        }
         "matvec" => batch::command(args, a),
         "stability" => batch::stability(args, a),
         "complex" => complex::command(args, a),
