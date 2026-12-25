@@ -9,7 +9,7 @@ pub(super) fn checked(x: I) -> Run<I> {
     }
     Ok(x)
 }
-pub(super) fn bounds(s: &str) -> Run<(Vec<String>, Vec<I>)> {
+pub(crate) fn bounds(s: &str) -> Run<(Vec<String>, Vec<I>)> {
     let mut vars = vec![];
     let mut xs = vec![];
     for spec in s.split(';') {
@@ -68,9 +68,9 @@ enum Op {
     Sqrt,
 }
 struct Node(Op, usize, usize);
-pub(super) struct Tape(Vec<Node>, usize);
+pub(crate) struct Tape(Vec<Node>, usize);
 impl Tape {
-    pub(super) fn new(src: &str, vars: &[String]) -> Run<Self> {
+    pub(crate) fn new(src: &str, vars: &[String]) -> Run<Self> {
         let mut t = Self(vec![], vars.len());
         t.build(&parse(src)?, vars)?;
         Ok(t)
@@ -173,7 +173,7 @@ impl Tape {
         }
         Ok(*v.last().ok_or_else(syntax)?)
     }
-    pub(super) fn value(&self, x: &[f64]) -> Run<f64> {
+    pub(crate) fn value(&self, x: &[f64]) -> Run<f64> {
         Ok(self.pass(x, false)?.0)
     }
     fn pass(&self, x: &[f64], diff: bool) -> Run<(f64, Vec<(f64, f64)>)> {
@@ -219,7 +219,7 @@ impl Tape {
         }
         Ok((*v.last().ok_or_else(syntax)?, slopes))
     }
-    fn gradient(&self, x: &[f64], reverse: bool) -> Run<Vec<f64>> {
+    pub(crate) fn gradient(&self, x: &[f64], reverse: bool) -> Run<Vec<f64>> {
         let (y, s) = self.pass(x, true)?;
         let mut result = vec![y];
         result.resize(self.1 + 1, 0.);

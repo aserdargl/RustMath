@@ -17,6 +17,8 @@ mod nonlinear_ode;
 pub mod numerics;
 mod physics;
 mod operations;
+pub mod proof;
+mod science;
 mod optimization;
 pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, RoundReport};
 mod plan;
@@ -98,6 +100,9 @@ pub enum Task {
     Bifurcation,
     Numerics,
     GlobalSearch,
+    Explain,
+    Proof,
+    Science,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

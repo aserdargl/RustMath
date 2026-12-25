@@ -13,7 +13,7 @@ mod optimize;
 mod sparse;
 pub use batch::{gpu_matvec, matvec};
 pub use sparse::{Iteration, Sparse};
-mod tape;
+pub(crate) mod tape;
 pub use complex::BigComplex;
 use tape::{Tape, bounds, checked, point};
 fn syntax() -> Fault {

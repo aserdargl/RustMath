@@ -276,6 +276,10 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 
 [Sayısal hesaplama ve küresel optimizasyon](NUMERICS.md) aralık hesapları, otomatik türev, seyrek matrisler, CPU ve GPU çarpımı, küresel arama ve bağımsız sertifika kontrolünü kapsar.
 
+### 14. ve 13. paketler
+
+[İspat, açıklama ve istatistik](PROOFS_STATS.md) tam kesirli türetim, Lean kök teoremleri, karşı örnekler, çözüm sertifikaları, istatistik modelleri, deney tasarımı ve belirsizlik yayılımını kapsar.
+
 ### 15. ve 16. paketler
 
 [Çalışma motoru ve doğruluk laboratuvarı](RUNTIME_LAB.md) tek değişkenli ifade grafiği, eşitlik sınıfları, bütçeli değerlendirme, isteğe bağlı x86-64 JIT ve paralel isteklerle çalışır. 36 şablon ve dokuz alandaki 100.000 örnek, mevcut 1.000 regresyon sorusundan ayrı ölçülür.
