@@ -175,7 +175,7 @@ fn prepare(q: &mut Request, a: &mut Answer) -> Run<Vec<Expr>> {
     }
     a.task = q.task;
     advanced::validate(q)?;
-    if symbolic::handles(q.task) {
+    if advanced::raw(q.task) {
         return Ok(vec![]);
     }
     if matches!(

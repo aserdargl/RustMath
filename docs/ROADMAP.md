@@ -268,6 +268,10 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 
 [Sembolik işlemler](SYMBOLIC.md) için sekiz başlığın örnekleri, kesinlik düzeyleri ve sınırları belgelendi.
 
+### 10. paket
+
+[Diferansiyel denklemler ve fizik](PHYSICS.md) sembolik sistemleri, sert ODE, DAE, DDE, SDE, bir ve iki boyutlu parabolik PDE, spektral ve adaptif çözümleri, kararlılık ve çatallanma analizini kapsar.
+
 ### 15. ve 16. paketler
 
 [Çalışma motoru ve doğruluk laboratuvarı](RUNTIME_LAB.md) tek değişkenli ifade grafiği, eşitlik sınıfları, bütçeli değerlendirme, isteğe bağlı x86-64 JIT ve paralel isteklerle çalışır. 36 şablon ve dokuz alandaki 100.000 örnek, mevcut 1.000 regresyon sorusundan ayrı ölçülür.

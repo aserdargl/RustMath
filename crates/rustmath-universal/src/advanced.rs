@@ -3,6 +3,18 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("flow_exact", ExactFlow),
+    ("bdf", Bdf),
+    ("radau", Radau),
+    ("dae_index1", IndexOne),
+    ("dde", Dde),
+    ("sde", Sde),
+    ("parabolic", Parabolic),
+    ("parabolic2d", Parabolic2d),
+    ("chebyshev_bvp", SpectralBvp),
+    ("adaptive_fem", AdaptiveFem),
+    ("phase", Phase),
+    ("bifurcation", Bifurcation),
     ("groebner", Groebner),
     ("eliminate", Eliminate),
     ("rootof", RootOf),
@@ -43,6 +55,9 @@ pub(super) fn operation(name: &str) -> Option<Task> {
 pub(super) fn handles(t: Task) -> bool {
     OPS.iter().any(|(_, k)| *k == t)
 }
+pub(super) fn raw(t: Task) -> bool {
+    symbolic::handles(t) || physics::handles(t)
+}
 fn syntax() -> Fault {
     fail(
         Reason::Syntax,
@@ -58,7 +73,7 @@ pub(super) fn unpack(q: &mut Request, task: Task, args: &[&str]) -> Run {
         return Err(syntax());
     }
     q.task = task;
-    if symbolic::handles(task) {
+    if raw(task) {
         q.input = args.join(",");
         return Ok(());
     }
@@ -121,7 +136,7 @@ pub(super) fn validate(q: &Request) -> Run {
     }
     let n = q.variables.len();
     let valid = match q.task {
-        t if symbolic::handles(t) => {
+        t if raw(t) => {
             n == 0
                 && q.variable.is_none()
                 && q.bindings.is_empty()
@@ -275,6 +290,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if physics::handles(q.task) {
+        return physics::compute(q, a);
+    }
     if symbolic::handles(q.task) {
         return symbolic::compute(q, a);
     }

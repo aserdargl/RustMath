@@ -14,6 +14,7 @@ mod exact;
 mod extrema;
 mod integrals;
 mod nonlinear_ode;
+mod physics;
 mod operations;
 mod optimization;
 pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, RoundReport};
@@ -82,6 +83,18 @@ pub enum Task {
     Asymptotic,
     Cad,
     Continuation,
+    ExactFlow,
+    Bdf,
+    Radau,
+    IndexOne,
+    Dde,
+    Sde,
+    Parabolic,
+    Parabolic2d,
+    SpectralBvp,
+    AdaptiveFem,
+    Phase,
+    Bifurcation,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
