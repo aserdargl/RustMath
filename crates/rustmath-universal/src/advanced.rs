@@ -3,6 +3,8 @@ use Task::*;
 use rm::{calculus as calc, matrix_expr::MatValue, transforms as tr, verify::Certainty};
 
 const OPS: &[(&str, Task)] = &[
+    ("numeric", Numerics),
+    ("global", GlobalSearch),
     ("flow_exact", ExactFlow),
     ("bdf", Bdf),
     ("radau", Radau),
@@ -56,7 +58,7 @@ pub(super) fn handles(t: Task) -> bool {
     OPS.iter().any(|(_, k)| *k == t)
 }
 pub(super) fn raw(t: Task) -> bool {
-    symbolic::handles(t) || physics::handles(t)
+    symbolic::handles(t) || physics::handles(t) || matches!(t, Numerics | GlobalSearch)
 }
 fn syntax() -> Fault {
     fail(
@@ -290,6 +292,9 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     Ok(())
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
+    if matches!(q.task, Numerics | GlobalSearch) {
+        return numerics::compute(q, a);
+    }
     if physics::handles(q.task) {
         return physics::compute(q, a);
     }

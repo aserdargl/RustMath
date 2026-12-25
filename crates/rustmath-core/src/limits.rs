@@ -84,7 +84,7 @@ fn state(limit: &Limit) -> Option<Stopped> {
 
 /// Leave the computation when the limit is over. Costs one thread-local read otherwise.
 #[inline]
-pub(crate) fn tick() {
+pub fn tick() {
     if ACTIVE.with(Cell::get) {
         slow_tick();
     }

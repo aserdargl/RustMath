@@ -14,6 +14,7 @@ mod exact;
 mod extrema;
 mod integrals;
 mod nonlinear_ode;
+pub mod numerics;
 mod physics;
 mod operations;
 mod optimization;
@@ -95,6 +96,8 @@ pub enum Task {
     AdaptiveFem,
     Phase,
     Bifurcation,
+    Numerics,
+    GlobalSearch,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

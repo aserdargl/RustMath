@@ -204,6 +204,17 @@ pub(super) fn certify(
             *eq || (value - b.to_f64()).abs() <= 1e-5 * (1. + b.to_f64().abs())
         })
         .collect();
+    kkt(vars, &p, &pivots, &constraints, active)
+}
+type Constraint = (Row, R, bool, String);
+fn kkt(
+    vars: &[String],
+    p: &Quad,
+    pivots: &[R],
+    constraints: &[Constraint],
+    active: Vec<&Constraint>,
+) -> Option<GlobalCertificate> {
+    let n = vars.len();
     let m = active.len();
     if m > n {
         return None;
@@ -223,7 +234,7 @@ pub(super) fn certify(
     }
     let solution = solve(matrix)?;
     let (x, lambda) = solution.split_at(n);
-    for (g, b, eq, _) in &constraints {
+    for (g, b, eq, _) in constraints {
         let y = dot(g, x)?;
         if y > *b || *eq && y != *b {
             return None;
@@ -259,6 +270,56 @@ pub(super) fn certify(
     })
 }
 
+/// Exhaust the small active sets. All primal constraints (including
+/// equalities not selected in a redundant system) are checked by kkt.
+pub(super) fn program(
+    src: &str,
+    vars: &[String],
+    cons: &str,
+    linear: bool,
+) -> Option<GlobalCertificate> {
+    for s in [src, cons] {
+        if s.contains('.')
+            || s.split(|c: char| !c.is_ascii_digit()).any(|s| s.len() > 15)
+            || s.as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_digit() && matches!(w[1], b'e' | b'E'))
+        {
+            return None;
+        }
+    }
+    let p = polynomial(&parse(src).ok()?, vars)?;
+    if linear && p.h.iter().flatten().any(|v| !v.is_zero()) {
+        return None;
+    }
+    let pivots = psd(p.h.clone())?;
+    let constraints = if cons == "-" {
+        vec![]
+    } else {
+        cons.split(';')
+            .map(|s| constraint(s, vars))
+            .collect::<Option<Vec<_>>>()?
+    };
+    if constraints.len() > 14 || vars.len() > 6 {
+        return None;
+    }
+    for mask in 0usize..(1 << constraints.len()) {
+        rm::limits::tick();
+        let count = mask.count_ones() as usize;
+        if count > vars.len() || linear && count < vars.len() {
+            continue;
+        }
+        let active = constraints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (mask & (1 << i) != 0).then_some(c))
+            .collect();
+        if let Some(proof) = kkt(vars, &p, &pivots, &constraints, active) {
+            return Some(proof);
+        }
+    }
+    None
+}
 // A real polynomial with positive leading coefficient and even degree is
 // nonnegative iff none of its odd-multiplicity factors has a real root.
 // Yun's successive gcds separate multiplicities. Sturm variations at

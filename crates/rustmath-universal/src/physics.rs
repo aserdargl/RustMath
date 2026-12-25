@@ -183,6 +183,7 @@ fn exact_flow(args: &[&str], out: &mut Answer) -> Run {
 mod phase;
 mod space;
 mod time;
+pub(crate) use time::Noise;
 pub(super) fn handles(t: Task) -> bool {
     matches!(
         t,
