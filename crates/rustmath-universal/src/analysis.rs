@@ -60,68 +60,7 @@ pub(super) fn compute(e: &Expr, q: &Request, a: &mut Answer, ctx: &AssumptionCon
             }
             Ok(())
         }
-        Task::Definite => {
-            let [l, h] = q
-                .bounds
-                .ok_or_else(|| fail(Reason::MissingParameter, "İki integral sınırı gerekli"))?;
-            if l.is_nan() || h.is_nan() || l == h && l.is_infinite() {
-                return Err(fail(Reason::Domain, "Geçersiz integral sınırları"));
-            }
-            if integrals::sine_root(e, &v, l, h, a)? || integrals::chirp(e, &v, l, h, a, q)? {
-                return Ok(());
-            }
-            if let Some(y) = exact::integral(e, &v, l, h) {
-                a.form = Some(SolutionForm::Closed);
-                a.step("Rasyonel ilkel fonksiyonun türevi ve uç değer farkı");
-                exact::scalar(a, y);
-                a.estimated_error = Some(0.);
-                return Ok(());
-            }
-            a.form = Some(SolutionForm::Numerical);
-            if l.is_infinite() || h.is_infinite() {
-                a.step("Sonsuz uçlar için değişken dönüşümü");
-            }
-            a.step("Belirli integral ve bağımsız orta nokta kuralı");
-            let (y, err, _) =
-                rm::calculus::definite_integrate_with_error(e, &v, l, h, &HashMap::new())
-                    .map_err(missing)?;
-            if !y.is_finite() || !err.is_finite() {
-                return Err(fail(Reason::NoConvergence, "Sonlu integral elde edilemedi"));
-            }
-            if let Some(expected) = checks::exponential_area(e, &v, l, h) {
-                let difference = (expected - y).abs();
-                if difference > err.abs() + 1e-10 * expected.abs().max(f64::MIN_POSITIVE) {
-                    return Err(fail(
-                        Reason::FailedCheck,
-                        "Analitik üstel integral ile sonuç uyuşmadı",
-                    ));
-                }
-                a.step("Doğrusal üstel integrali uç noktalarda taşma ve çıkarma kaybı olmadan denetlendi");
-                a.value = Some(y);
-                a.estimated_error = Some(err.abs().max(difference));
-                a.success(y.to_string(), Evidence::Sampled);
-                return checks::integral(e, &v, l, h, y, a);
-            }
-            let coarse = verification::integral(e, &v, l, h, 128);
-            let fine = verification::integral(e, &v, l, h, 512);
-            let mut evidence = Evidence::Numeric;
-            if let (Some(b), Some(c)) = (coarse, fine) {
-                let gap = (c - b).abs();
-                if gap < 1e-4 * (1. + c.abs()) {
-                    if (y - c).abs() > 2. * gap + 1e-7 * (1. + c.abs()) + err.abs() {
-                        return Err(fail(Reason::FailedCheck, "Bağımsız integral uyuşmuyor"));
-                    }
-                    evidence = Evidence::Sampled;
-                }
-            }
-            a.value = Some(y);
-            a.estimated_error = Some(err);
-            a.success(y.to_string(), evidence);
-            if evidence == Evidence::Numeric {
-                a.partial(Reason::Unverified, "Orta nokta denetimi kararsız")
-            }
-            checks::integral(e, &v, l, h, y, a)
-        }
+        Task::Definite => integrals::definite(e, &v, q, a),
         Task::Limit => {
             let point = q
                 .point

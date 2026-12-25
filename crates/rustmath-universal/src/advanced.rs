@@ -171,7 +171,11 @@ fn matrix(q: &Request, a: &mut Answer) -> Run {
         MatValue::Matrix(rows) => a.components = entries(rows),
         MatValue::Named(_) => {}
     }
-    let verified = checks::matrix(&q.input, &result, a)?;
+    let mut verified = checks::matrix(&q.input, &result, a)?;
+    if !verified && a.value == Some(0.) && singular_integer_matrix(&q.input) == Some(true) {
+        a.step("Küçük tamsayı determinantı kofaktörlerle sıfır olarak doğrulandı");
+        verified = true;
+    }
     a.success(
         result.to_latex(),
         if verified {
@@ -184,6 +188,36 @@ fn matrix(q: &Request, a: &mut Answer) -> Run {
         a.partial(Reason::Unverified, "Matris sonucu bağımsız doğrulanmadı");
     }
     Ok(())
+}
+// A zero floating determinant alone is not evidence of singularity.
+fn singular_integer_matrix(input: &str) -> Option<bool> {
+    let body = input
+        .trim()
+        .strip_prefix(r"\det\begin{pmatrix}")?
+        .strip_suffix(r"\end{pmatrix}")?;
+    let rows: Vec<Vec<i128>> = body
+        .split(r"\\")
+        .map(|r| {
+            r.split('&')
+                .map(|x| {
+                    x.trim()
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|x| x.unsigned_abs() <= 1_000_000_000)
+                        .map(i128::from)
+                })
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    let det = match rows.as_slice() {
+        [a, b] if a.len() == 2 && b.len() == 2 => a[0] * b[1] - a[1] * b[0],
+        [a, b, c] if rows.iter().all(|r| r.len() == 3) => {
+            a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        }
+        _ => return None,
+    };
+    Some(det == 0)
 }
 fn entries(rows: &[Vec<Expr>]) -> Vec<Vec<String>> {
     rows.iter().map(|r| r.iter().map(tex).collect()).collect()

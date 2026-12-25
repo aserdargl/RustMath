@@ -17,3 +17,9 @@ path = "src/main.rs"
 [[bin]]
 name = "lab"
 path = "src/lab.rs"
+
+[features]
+native-jit = ["dep:dynasmrt"]
+
+[target.'cfg(all(target_arch = "x86_64", not(target_family = "wasm")))'.dependencies]
+dynasmrt = { version = "4", optional = true }

@@ -263,3 +263,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 - Çok dallı veya tek olmayan örtük başlangıç değer problemleri ve yüzlerden afin ara değerlemeyle kurulamayan genel PDE koşulları.
 - Çok değişkenli genel dışbükey olmayan optimizasyonda küresel eniyilik ve rasyonel olmayan adayların sertifikaları.
 - Güncel kaynakların üç işletim sisteminde uzak CI doğrulaması. v0.2.0 için macOS ikilisi yayımlanmadı.
+
+### 15. ve 16. paketler
+
+[Çalışma motoru ve doğruluk laboratuvarı](RUNTIME_LAB.md) tek değişkenli ifade grafiği, eşitlik sınıfları, bütçeli değerlendirme, isteğe bağlı x86-64 JIT ve paralel isteklerle çalışır. 36 şablon ve dokuz alandaki 100.000 örnek, mevcut 1.000 regresyon sorusundan ayrı ölçülür.

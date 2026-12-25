@@ -19,6 +19,7 @@ mod optimization;
 pub use optimization::{Algorithm, Optimization, OptimizationReport, RoundMode, RoundReport};
 mod plan;
 mod roots;
+pub mod runtime;
 pub mod verification;
 pub use plan::classify;
 

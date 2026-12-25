@@ -137,3 +137,46 @@ pub(super) fn integral(e: &Expr, v: &str, l: f64, h: f64, n: usize) -> Option<f6
     let result = sum * dx;
     result.is_finite().then_some(result)
 }
+
+/// Run the main adaptive quadrature on the caller's thread so the CAS
+/// deadline and cancellation token stay active. Only bounded DAG work
+/// (two fixed grids) may be sent to a helper. Small inputs run serially.
+pub(super) fn with_midpoints<T>(
+    e: &Expr,
+    v: &str,
+    l: f64,
+    h: f64,
+    primary: impl FnOnce() -> Run<T>,
+) -> Run<(T, Option<(f64, f64)>)> {
+    let compiled = if l.is_finite() && h.is_finite() {
+        runtime::Program::compile(e, v, 640, runtime::Budget::default()).ok()
+    } else {
+        None
+    };
+    let Some(program) = compiled else {
+        return Ok((primary()?, None));
+    };
+    let eval = |n: usize| {
+        let dx = (h - l) / n as f64;
+        let values = program
+            .apply(
+                n,
+                |i| l + dx * (i as f64 + 0.5),
+                false,
+                &rm::limits::Cancel::new(),
+            )
+            .ok()?;
+        let result = values.iter().sum::<f64>() * dx;
+        result.is_finite().then_some(result)
+    };
+    let grids = || eval(128).zip(eval(512));
+    if !cfg!(target_family = "wasm") && program.stats().cost * 640 > 100_000 {
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, grids);
+            let result = primary()?;
+            Ok((result, worker.ok().and_then(|w| w.join().ok()).flatten()))
+        })
+    } else {
+        Ok((primary()?, grids()))
+    }
+}

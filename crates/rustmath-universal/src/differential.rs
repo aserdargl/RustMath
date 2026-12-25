@@ -205,6 +205,9 @@ pub(super) fn scalar(q: &Request, a: &mut Answer) -> Run {
         }
         a.step(format!("Ek dal {}: {kind}", i + 1));
     }
+    if !sol.is_implicit && sol.alternatives.is_empty() && sol.constants.is_empty() {
+        a.expression = sol.rhs().cloned();
+    }
     a.success(sol.to_latex(), evidence);
     if evidence == Evidence::Unchecked {
         a.partial(Reason::Unverified, "Tüm çözüm dalları doğrulanamadı");
