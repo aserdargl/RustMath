@@ -47,6 +47,31 @@ mod tests {
     use rustmath_core::{parse_latex, Cursor, Selection};
 
     #[test]
+    fn repeated_division_preserves_fraction_glyph_sizes() {
+        let glyph_size = |latex: &str, glyph: &str| {
+            layout_math(&parse_latex(latex), &DefaultMetrics, 32.0, None, false)
+                .items
+                .into_iter()
+                .find_map(|item| match item {
+                    DrawItem::Glyph { text, size, .. } if text == glyph => Some(size),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let single = r"\frac{x^2}{4}";
+        for nested in [
+            r"\frac{\frac{x^2}{4}}{5}",
+            r"\frac{5}{\frac{6}{\frac{x^2}{4}}}",
+        ] {
+            for glyph in ["x", "2", "4"] {
+                assert_eq!(glyph_size(nested, glyph), glyph_size(single, glyph));
+            }
+        }
+        assert!(glyph_size(single, "2") < glyph_size(single, "x"));
+        assert!(glyph_size(r"\tfrac{x}{4}", "x") < glyph_size(single, "x"));
+    }
+
+    #[test]
     fn layout_and_svg_and_hit_test() {
         let ast = parse_latex(r"\frac{x^{2} + 1}{\sqrt{x}}");
         let sel = Selection::collapsed(Cursor::root(0));

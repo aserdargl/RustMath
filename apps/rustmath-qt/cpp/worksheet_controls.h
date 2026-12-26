@@ -33,12 +33,15 @@ inline bool confirmRowDeletion(QWidget* parent, int number) {
 // Let tall equations and plots keep their intrinsic size above the preferred row height.
 class EquationRow final : public QFrame {
     QSize withHeight(QSize hint) const {
-        if (auto* paper=parentWidget())
-            hint.setHeight(qMax(hint.height(),paper->property("equationRowHeight").toInt()));
+        const int preferred=preferredHeight<0 && parentWidget()
+            ? parentWidget()->property("equationRowHeight").toInt() : preferredHeight;
+        hint.setHeight(qMax(hint.height(),preferred));
         return hint;
     }
 public:
     explicit EquationRow(QWidget* parent=nullptr) : QFrame(parent) { setMouseTracking(true); }
+    int preferredHeight = -1;
+    std::function<void(int)> saveHeight;
     int index = -1;
     QRubberBand* highlight = nullptr;
     void mark(bool on) {

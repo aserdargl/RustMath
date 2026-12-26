@@ -35,4 +35,19 @@ MathSheet ve Qt tarafında `solve_equation` ile alınan `Answer` nesnesinin `mat
 
 `cargo test -p rustmath-universal --test maturity` dal, ODE, integral, editör, doğal dil ve CPU bütçesi kontrollerini çalıştırır. `python tools/oracle/maturity.py` güncel `rustmath_py`, SymPy ve mpmath yüklü ortamda 48 kök kümesini ve 32 integral farkını karşılaştırır. İntegral testinde editöre verilen LaTeX yeniden okunur. Sayısal referans doğrudan integrandın 45 basamaklı kuadratüründen gelir.
 
-İsteğe bağlı `--wolfram-kernel` ve `--cmaple` seçenekleri kurulu yerel programların yollarını alır. Bu seçenekler aynı kök kümesi örneklerini çalıştırır. Yalnızca WolframScript bulunması yerel Mathematica çekirdeği bulunduğu anlamına gelmez.
+### Yerel Wolfram Engine ile karşılaştırma
+
+Wolfram Engine geliştirme sırasında isteğe bağlıdır. RustMath çalışma zamanına veya dağıtımına eklenmez. [Wolfram'ın etkinleştirme ve kullanım koşulları](https://www.wolfram.com/engine/faq/) geçerlidir. Windows'ta kurulumdan sonra kendi terminalinizde `wolframscript -activate` çalıştırıp Wolfram hesabınızla etkinleştirin. Parolaları komut satırına, test dosyalarına veya depoya kaydetmeyin.
+
+Proje kökünde aşağıdaki PowerShell komutlarıyla önce çevrimdışı iletişim testlerini, sonra gerçek karşılaştırmayı çalıştırın.
+
+```powershell
+.venv\Scripts\python.exe -m unittest tools.oracle.test_maturity
+.venv\Scripts\python.exe tools/oracle/maturity.py --wolfram
+```
+
+`--wolfram` önce `RUSTMATH_WOLFRAM_KERNEL` değişkenine, sonra PATH'e ve Windows'taki standart kurulum dizinlerine bakar. Belirli bir çekirdek seçmek için `--wolfram-kernel` ile doğrudan WolframKernel çalıştırılabilir dosyasının yolunu verin. WolframScript tek başına yeterli değildir.
+
+Test sabit verilerden bir yerel betik oluşturur. 48 kök kümesini `SolveValues` ile kesir olarak, 32 integral farkını `NIntegrate` ile 40 basamak çalışma hassasiyetinde denetler. RustMath'in çift duyarlıklı değerlendirmesiyle karşılaştırmada bağıl tolerans 10⁻⁷, mutlak tolerans 10⁻⁹ olur. Çekirdek başlatılmazsa, yanıt eksikse veya sonuç farklıysa komut hata koduyla sonlanır. Çevrimdışı iletişim testleri tek başına gerçek çekirdeği doğrulamaz.
+
+Wolfram seçeneği olmadan SymPy ve mpmath kontrolleri çalışır. İsteğe bağlı `--cmaple` kurulu Maple programının yolunu alır ve aynı 48 kök kümesini karşılaştırır.

@@ -34,6 +34,7 @@ pub(super) fn notebook_from_sheet(sheet: &CalcSheet, session: bool) -> NotebookF
             .cells
             .iter()
             .map(|c| NotebookCellDto {
+                row_height: c.row_height,
                 worksheet_id: if session { c.worksheet_id.clone() } else { None },
                 source: (session && c.kind == CellKind::Equation).then(|| c.source()),
                 math: (c.kind == CellKind::Equation).then(|| c.editor.root.clone()),
@@ -143,6 +144,7 @@ pub(super) fn sheet_from_notebook(dto: NotebookFileDto, active_cell: usize) -> C
                 cell
             };
             restored.worksheet_id = c.worksheet_id;
+            restored.row_height = c.row_height.and_then(valid_row_height);
             restored
         })
         .collect();

@@ -56,6 +56,8 @@ int32_t rm_duplicate_sheet(RustMathEngine* e, int32_t idx);
 void rm_set_sheet_lean(RustMathEngine* e, int32_t idx, int32_t is_lean);
 
 // Rows
+int32_t rm_row_height(const RustMathEngine* e, int32_t row);
+void rm_set_row_height(RustMathEngine* e, int32_t row, int32_t height);
 int32_t rm_row_count(const RustMathEngine* e);
 int32_t rm_active_row(const RustMathEngine* e);
 void rm_set_active_row(RustMathEngine* e, int32_t idx);

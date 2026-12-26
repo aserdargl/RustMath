@@ -637,6 +637,11 @@ fn layout_node<M: FontMetrics>(
             let (num_style, den_style) = match kind {
                 FractionKind::Display => (MathStyle::Text, MathStyle::TextCramped),
                 FractionKind::Text => (MathStyle::Script, MathStyle::ScriptCramped),
+                // Repeated division wraps the existing fraction in a text-style
+                // slot. Keep its glyphs at that size without promoting scripts.
+                FractionKind::Standard if matches!(style, MathStyle::Text | MathStyle::TextCramped) => {
+                    (style, style.cramp())
+                }
                 _ => (style.numerator(), style.denominator()),
             };
             let mut scaled_ctx = ctx.clone_ctx();

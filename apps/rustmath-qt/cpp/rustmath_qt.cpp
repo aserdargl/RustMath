@@ -445,6 +445,12 @@ public:
         setObjectName("PaperSurface");
     }
 
+    QSize minimumSizeHint() const override {
+        auto size=QFrame::minimumSizeHint();
+        size.setHeight(qMax(size.height(),680));
+        return size;
+    }
+
     QSize sizeHint() const override {
         auto size=QFrame::sizeHint();
         if (grid) size.setWidth(920);
@@ -2311,7 +2317,6 @@ private:
         }
         paperSurface_->setMinimumWidth(520);
         paperSurface_->setMaximumWidth(920);
-        paperSurface_->setMinimumHeight(680);
         paperSurface_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
 
         paperRowsLayout_ = new QVBoxLayout(paperSurface_);
@@ -3010,6 +3015,8 @@ private:
                 numHandle->setProperty("equationNumber",true);
                 auto* row=static_cast<worksheet_controls::EquationRow*>(rowBox);
                 row->index=idx;
+                row->preferredHeight=rm_row_height(engine_,idx);
+                row->saveHeight=[this,idx](int h) { rm_set_row_height(engine_,idx,h); };
                 row->moveTo=[this,idx](int to) {
                     if (to<0 || to>=rm_row_count(engine_)) return;
                     const int step=to>idx ? 1 : -1;
@@ -3310,7 +3317,7 @@ private:
                 numHandle->setStyleSheet(isAct ? "QLabel { color: #2563EB; background: transparent; border: none; font-size: 12px; }"
                                               : "QLabel { color: #64748B; background: transparent; border: none; font-size: 12px; }");
             }
-            if (equationsOnly_) numHandle->setToolTip("Denklemi seç · Satırı sol çizgiden taşı");
+            if (equationsOnly_) numHandle->setToolTip("Denklemi seç · Satırı sol çizgiden taşı\nAlt kenarı sürükle veya çift tıkla · Shift ile tüm satırlar · Sağ tıkla yükseklik menüsü");
             if (!canvas) continue;
             if (isAct) activeCanvas_ = canvas;
             if (canvas->isActive != isAct) {

@@ -73,6 +73,7 @@ enum CellKind {
 }
 
 struct MathCell {
+    row_height: Option<i32>,
     worksheet_id: Option<String>,
     // Original plain-text input and its initial editor representation.
     origin: Option<(String, rustmath_core::MathList)>,
@@ -139,6 +140,7 @@ impl MathCell {
         copy.editor.paste_nodes(self.editor.root.clone());
         copy.editor.clear_history();
         copy.origin = self.origin.clone();
+        copy.row_height = self.row_height;
         copy.lean_code = generate_lean4_theorem(&copy.editor.root, "rustmath_thm");
         copy
     }
@@ -148,6 +150,7 @@ impl MathCell {
         let lean_code = generate_lean4_theorem(&editor.root, "rustmath_thm");
         Self {
             worksheet_id: None,
+            row_height: None,
             origin: None,
             kind: CellKind::Equation,
             note_text: String::new(),
@@ -161,6 +164,7 @@ impl MathCell {
     fn note(text: &str) -> Self {
         Self {
             worksheet_id: None,
+            row_height: None,
             origin: None,
             kind: CellKind::Note,
             note_text: text.to_string(),
@@ -721,6 +725,28 @@ pub unsafe extern "C" fn rm_set_sheet_lean(e: *mut RustMathEngine, idx: i32, is_
             }
         }
     }
+}
+
+/// # Safety
+/// The engine must be live and immutably borrowed for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_row_height(e: *const RustMathEngine, row: i32) -> i32 {
+    unsafe { &*e }.sheet().cells.get(row as usize).and_then(|c| c.row_height).unwrap_or(-1)
+}
+
+/// # Safety
+/// The engine must be live and exclusively borrowed for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_set_row_height(e: *mut RustMathEngine, row: i32, height: i32) {
+    if let Some(cell) = unsafe { &mut *e }.sheet_mut().cells.get_mut(row as usize) {
+        cell.row_height = valid_row_height(height);
+    }
+}
+
+// Missing follows the user preference. Zero fits the equation dynamically.
+fn valid_row_height(height: i32) -> Option<i32> {
+    // Match Qt's QWIDGETSIZE_MAX for saved and interactively resized rows.
+    (height == 0 || (40..=16_777_215).contains(&height)).then_some(height)
 }
 
 /// # Safety
@@ -2652,6 +2678,8 @@ pub unsafe extern "C" fn rm_eval_graph_y(
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct NotebookCellDto {
+    #[serde(default, rename = "rowHeight", skip_serializing_if = "Option::is_none")]
+    row_height: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worksheet_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2697,6 +2725,30 @@ mod transfer_tests {
         let value = from_c_str(ptr).to_string();
         unsafe { rm_free_str(ptr) };
         value
+    }
+
+    #[test]
+    fn notebook_height_follows_cell_and_roundtrips() {
+        let mut sheet = CalcSheet::blank("test".into(), SheetEngine::RustCas);
+        sheet.cells[0].row_height = Some(148);
+        sheet.cells.push(sheet.cells[0].duplicate_equation());
+        sheet.cells[0].row_height = Some(0);
+        sheet.cells.push(MathCell::equation(""));
+        for session in [false, true] {
+            let dto = notebook::notebook_from_sheet(&sheet, session);
+            let mut json = serde_json::to_value(dto).unwrap();
+            assert!(json["cells"][2].get("rowHeight").is_none());
+            let restored = notebook::sheet_from_notebook(serde_json::from_value(json.clone()).unwrap(), 0);
+            assert_eq!(restored.cells[0].row_height, Some(0));
+            assert_eq!(restored.cells[1].row_height, Some(148));
+            assert_eq!(restored.cells[2].row_height, None);
+            json["cells"][0]["rowHeight"] = 9000.into();
+            let restored = notebook::sheet_from_notebook(serde_json::from_value(json.clone()).unwrap(), 0);
+            assert_eq!(restored.cells[0].row_height, Some(9000));
+            json["cells"][0]["rowHeight"] = 16_777_216.into();
+            let restored = notebook::sheet_from_notebook(serde_json::from_value(json).unwrap(), 0);
+            assert_eq!(restored.cells[0].row_height, None);
+        }
     }
 
     #[test]
