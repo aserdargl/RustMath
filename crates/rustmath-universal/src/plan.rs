@@ -1,5 +1,6 @@
 use super::*;
 use Assumption::*;
+mod affine;
 
 pub(super) fn arguments(s: &str) -> Run<Vec<&str>> {
     let mut depth = 0;
@@ -104,7 +105,7 @@ fn unpack(q: &mut Request) -> Run {
             "ode" => Task::Ode,
             "ode_system" => Task::OdeSystem,
             "pdsolve" | "pde" => Task::Pde,
-            _ => return Ok(()),
+            _ => return infer_structure(q),
         };
         let args = arguments(body)?;
         let num = |s: &str| {
@@ -174,6 +175,9 @@ fn unpack(q: &mut Request) -> Run {
         q.task = t;
         q.input = args[0].into();
     }
+    infer_structure(q)
+}
+fn infer_structure(q: &mut Request) -> Run {
     if q.input.contains(';') && matches!(q.task, Task::Auto | Task::Equation) {
         q.task = Task::System
     } else if q.input.contains('\'') && q.input.contains('=') && q.task == Task::Auto {
@@ -513,6 +517,9 @@ pub(super) fn dispatch(q: &mut Request, a: &mut Answer, tree: Option<Expr>) -> R
 fn execute(q: &Request, a: &mut Answer, es: &[Expr], ctx: &AssumptionContext) -> Run {
     if advanced::handles(q.task) {
         return advanced::compute(q, a, es);
+    }
+    if matches!(q.task, Task::Equation | Task::System) && affine::solve(es, q, a)? {
+        return Ok(());
     }
     match q.task {
         Task::Equation => {

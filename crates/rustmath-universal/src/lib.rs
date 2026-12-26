@@ -473,13 +473,17 @@ fn dispatch(mut request: Request, tree: Option<Expr>) -> Answer {
 
 /// Shared wire format for CLI, Python and WASM.
 pub fn solve_json(input: &str) -> String {
-    let answer = if input.trim_start().starts_with('{') {
+    serde_json::to_string(&solve_input(input)).expect("serializable answer")
+}
+
+/// Parse either a formula or a JSON request for editor clients.
+pub fn solve_input(input: &str) -> Answer {
+    if input.trim_start().starts_with('{') {
         match serde_json::from_str::<Request>(input) {
             Ok(q) => run(q),
             Err(e) => Answer::invalid_input(e.to_string()),
         }
     } else {
         solve(input)
-    };
-    serde_json::to_string(&answer).expect("serializable answer")
+    }
 }

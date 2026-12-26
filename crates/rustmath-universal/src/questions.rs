@@ -175,7 +175,8 @@ fn number(a: &mut Answer, y: f64, u: &str) -> Run {
     a.success(result, Evidence::Numeric);
     Ok(())
 }
-fn arithmetic(s: &str, a: &mut Answer) -> Run<bool> {
+fn arithmetic(q: &Request, a: &mut Answer) -> Run<bool> {
+    let s = &q.input;
     let mut text = lower(s.trim().trim_end_matches(['?', '.']));
     for prefix in ["what is ", "calculate ", "hesapla "] {
         if let Some(rest) = text.strip_prefix(prefix) {
@@ -208,16 +209,36 @@ fn arithmetic(s: &str, a: &mut Answer) -> Run<bool> {
     {
         return Ok(false);
     }
-    let y = numerics::tape::Tape::new(&text, &[])?.value(&[])?;
+    let e = parse(&text)?;
     a.step(&text);
-    number(a, y, "")?;
+    let request = Request {
+        input: text,
+        digits: q.digits,
+        ..Default::default()
+    };
+    analysis::scalar(&e, &request, a)?;
+    a.step(a.result.clone());
     Ok(true)
 }
-pub(super) fn answer(s: &str, a: &mut Answer) -> Run {
-    if linear(s, a)? || arithmetic(s, a)? {
+pub(super) fn answer(q: &Request, a: &mut Answer) -> Run {
+    let s = &q.input;
+    if linear(s, a)? || arithmetic(q, a)? {
         return Ok(());
     }
-    let tokens = tokenize(s);
+    let mut tokens = tokenize(s);
+    // Turkish rates can precede the numeral ("saatte 80 km").
+    for triple in tokens
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, w)| {
+            (lower(&w[0]) == "saatte" && w[1].parse::<f64>().is_ok() && unit(&w[2]) == Some("km"))
+                .then_some(i)
+        })
+        .collect::<Vec<_>>()
+    {
+        tokens[triple].clear();
+        tokens[triple + 2] = "km/h".into();
+    }
     let mut known = vec![];
     let mut targets = vec![];
     let mut hints = vec![];
@@ -236,10 +257,35 @@ pub(super) fn answer(s: &str, a: &mut Answer) -> Run {
                 .and_then(|w| unit(w))
                 .ok_or_else(missing)?;
             let q = Quantity::with_unit(v, u).map_err(|s| fail(Reason::Domain, s))?;
-            if known.iter().any(|k: &Quantity| k.dimension == q.dimension) {
-                return Err(ambiguous());
+            if let Some(prev) = known
+                .iter_mut()
+                .find(|k: &&mut Quantity| k.dimension == q.dimension)
+            {
+                // Merge only adjacent, descending time units within one duration.
+                let left = if i > 0 && matches!(tokens[i - 1].as_str(), "and" | "ve") {
+                    i - 1
+                } else {
+                    i
+                };
+                if q.dimension != Dimension::TIME
+                    || left < 2
+                    || tokens[left - 2].parse::<f64>().is_err()
+                    || !matches!(
+                        (unit(&tokens[left - 1]), u),
+                        (Some("h"), "min" | "s") | (Some("min"), "s")
+                    )
+                    || prev.si_value < 0.
+                    || v < 0.
+                    || v >= 60.
+                {
+                    return Err(ambiguous());
+                }
+                prev.si_value += q.si_value;
+                prev.display_unit = Some("s".into());
+                a.step(format!("{} s", prev.si_value));
+            } else {
+                known.push(q)
             }
-            known.push(q);
             i += 2;
             continue;
         }

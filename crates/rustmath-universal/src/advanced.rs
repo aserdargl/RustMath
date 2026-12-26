@@ -331,7 +331,7 @@ fn derivatives(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
 }
 pub(super) fn compute(q: &Request, a: &mut Answer, es: &[Expr]) -> Run {
     if q.task == Question {
-        return questions::answer(&q.input, a);
+        return questions::answer(q, a);
     }
     if q.task == Engineering {
         return engineering::command(q, a);

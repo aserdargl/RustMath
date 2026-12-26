@@ -97,6 +97,10 @@ impl Answer {
             lines.push(format!("{} ondalık basamak · {:?}", r.digits, r.mode));
         }
         lines.extend(self.trace.iter().cloned());
+        if self.assurance.complete == Some(true) {
+            lines.push("Çözüm kümesinin eksiksizliği doğrulandı".into());
+        }
+        lines.extend(self.assurance.warnings.iter().map(|w| format!("Uyarı: {w}")));
         lines.extend(self.conditions.iter().map(|c| format!("Koşul: {c}")));
         if let Some(msg) = &self.message {
             lines.push(msg.clone())

@@ -232,10 +232,72 @@ impl Program {
         if xs.len() > self.budget.max_ops || xs.len() > self.budget.max_bytes / 8 {
             return Err(Error::Budget);
         }
-        // Strictly increasing grids never reuse a point. Skip hashing and
-        // reserve only the output array on this common plotting path.
-        let cache = !xs.windows(2).all(|w| w[0] < w[1]);
+        // Neither direction of a strictly monotone plot grid needs a hash table.
+        let cache = !xs.windows(2).all(|w| w[0] < w[1]) && !xs.windows(2).all(|w| w[0] > w[1]);
         self.apply(xs.len(), |i| xs[i], cache, cancel)
+    }
+    /// Evaluate large monotone grids on disjoint CPU slices, preserving order.
+    /// Irregular grids retain the shared per-call cache and operation accounting.
+    pub fn evaluate_parallel(
+        &self,
+        xs: &[f64],
+        jobs: usize,
+        cancel: &Cancel,
+    ) -> Result<Vec<f64>, Error> {
+        let workers = jobs.min(32).min(xs.len() / 1024);
+        if cfg!(target_family = "wasm")
+            || workers < 2
+            || cancel.is_cancelled()
+            || !(xs.windows(2).all(|w| w[0] < w[1]) || xs.windows(2).all(|w| w[0] > w[1]))
+        {
+            return self.evaluate(xs, cancel);
+        }
+        let overhead = self
+            .nodes
+            .len()
+            .saturating_mul(64 + 8 * workers)
+            .saturating_add(if self.stats.backend == Backend::Native {
+                65536
+            } else {
+                0
+            });
+        if xs.len() > self.budget.max_bytes.saturating_sub(overhead) / 8 {
+            return self.evaluate(xs, cancel);
+        }
+        if xs.len() > self.budget.max_ops / self.stats.cost.max(1) {
+            return Err(Error::Budget);
+        }
+        let mut output = vec![0.; xs.len()];
+        let chunk = xs.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut handles = vec![];
+            for (input, out) in xs.chunks(chunk).zip(output.chunks_mut(chunk)) {
+                handles.push(scope.spawn(move || {
+                    let mut slots = self.scratch();
+                    for (&x, y) in input.iter().zip(out) {
+                        if cancel.is_cancelled() {
+                            return Err(Error::Cancelled);
+                        }
+                        *y = self.point(x, &mut slots)?;
+                    }
+                    Ok(())
+                }))
+            }
+            for handle in handles {
+                handle.join().map_err(|_| Error::Unsupported)??
+            }
+            Ok(())
+        })?;
+        Ok(output)
+    }
+    fn scratch(&self) -> Vec<f64> {
+        let mut slots = vec![0.; self.nodes.len()];
+        for (v, n) in slots.iter_mut().zip(&self.nodes) {
+            if let Lit(k) = n.0 {
+                *v = f64::from_bits(k)
+            }
+        }
+        slots
     }
     pub(super) fn apply(
         &self,
@@ -256,12 +318,7 @@ impl Program {
             return Err(Error::Budget);
         }
         let mut remaining = self.budget.max_ops;
-        let mut slots = vec![0.; self.nodes.len()];
-        for (i, n) in self.nodes.iter().enumerate() {
-            if let Lit(k) = n.0 {
-                slots[i] = f64::from_bits(k);
-            }
-        }
+        let mut slots = self.scratch();
         let mut memo = HashMap::new();
         let mut out = Vec::with_capacity(n);
         for i in 0..n {

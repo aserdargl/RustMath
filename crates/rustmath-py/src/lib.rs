@@ -1659,6 +1659,20 @@ fn render_doc_html(
 mod bindings;
 use bindings::*;
 
+/// Return the same solution, explanation and editable math as the Qt client.
+#[pyfunction]
+fn solve_universal_editor_json(py: Python<'_>, input: String) -> String {
+    py.detach(move || {
+        let answer = rustmath_universal::solve_input(&input);
+        serde_json::json!({
+            "summary": answer.summary(),
+            "explanation": answer.explanation(),
+            "math": answer.math(),
+            "answer": answer,
+        }).to_string()
+    })
+}
+
 /// Accept a formula or a JSON request and return a structured solver answer.
 #[pyfunction]
 fn solve_universal_json(py: Python<'_>, input: String) -> String {
@@ -1717,6 +1731,7 @@ fn rustmath_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sample_surface_carbonplot_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_formula, m)?)?;
     m.add_function(wrap_pyfunction!(solve_universal_json, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_universal_editor_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_decimal, m)?)?;
     m.add_function(wrap_pyfunction!(minimize_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_batch, m)?)?;

@@ -160,7 +160,7 @@ pub(super) fn bounds(q: &Request) -> Run<[f64; 2]> {
         .filter(|b| b.iter().all(|x| x.is_finite()))
         .ok_or_else(|| fail(Reason::MissingParameter, "İki sonlu sınır gerekli"))
 }
-fn scalar(e: &Expr, q: &Request, a: &mut Answer) -> Run {
+pub(super) fn scalar(e: &Expr, q: &Request, a: &mut Answer) -> Run {
     if q.digits > 1000 {
         return Err(fail(Reason::ResourceLimit, "En çok 1000 basamak"));
     }

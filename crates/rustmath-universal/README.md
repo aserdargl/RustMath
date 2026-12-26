@@ -12,6 +12,8 @@ Bu paket RustMath çalışma alanının bir üyesidir. `cargo test --workspace` 
 
 [Mühendislik, Türkçe ve İngilizce problem çözümü](../../docs/ENGINEERING_QUESTIONS.md)
 
+[Kesin çözüm dalları, integral ve karşılaştırma testleri](../../docs/MATURITY.md)
+
 ## Kullanım
 
 Komutları bu klasörde çalıştırın. Windows geliştirme makinesinde geçici çıktılar için aşağıdaki yolu kullanın. Diğer makinelerde Cargo varsayılanları geçerlidir.

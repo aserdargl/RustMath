@@ -17,6 +17,10 @@ app = QApplication([])
 import rustmath_py
 from rustmath_qt.paper_sheet import RustMathPaperSheet
 
+editor_result = json.loads(rustmath_py.solve_universal_editor_json("abs(x-2)=3"))
+assert editor_result["answer"]["assurance"]["complete"] is True
+assert len(editor_result["answer"]["roots"]) == 2
+assert editor_result["math"]["nodes"] and editor_result["explanation"]
 assert json.loads(rustmath_py.solve_universal_json("x^2=4"))["status"] == "Solved"
 request = json.dumps({"input": "x^2+1=0", "domain": "complex"})
 assert sorted(r["im"] for r in json.loads(rustmath_py.solve_universal_json(request))["roots"]) == [-1, 1]

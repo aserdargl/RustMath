@@ -39,11 +39,53 @@ fn elliptic(f: &str, phi: Expr, m: Expr) -> Expr {
 }
 
 pub(super) fn try_special_functions(expr: &Expr, var: &str) -> Option<(Expr, &'static str)> {
-    let (candidate, label) = dilogarithm(expr, var)
-        .map(|e| (e, "Özel fonksiyon (dilogaritma ailesi)"))
+    let (candidate, label) = log_moment(expr, var)
+        .map(|e| (e, "Logaritmik moment, kısmi integrasyon ve polilogaritma"))
+        .or_else(|| dilogarithm(expr, var)
+        .map(|e| (e, "Özel fonksiyon (dilogaritma ailesi)")))
         .or_else(|| elliptic_integral(expr, var).map(|e| (e, "Özel fonksiyon (eliptik integral)")))?;
     let candidate = simplify(&candidate);
     verify_antiderivative(expr, &candidate, var).then_some((candidate, label))
+}
+
+// Integral of x^(k-1) log(x)^m/(1+c*x^k), x>0. Differentiating
+// Li_j(-c*x^k) gives k*Li_(j-1)(-c*x^k)/x. Stop at m=2 because
+// the real evaluator supports continuation below -1 up to Li_3.
+fn log_moment(e: &Expr, var: &str) -> Option<Expr> {
+    let Expr::Div(top, base) = e else { return None };
+    let x = Expr::Var(var.into());
+    let log = call("ln", x.clone());
+    let square = mul(log.clone(), log.clone());
+    let degree = |v: &Expr| match v {
+        _ if *v == log => Some(1),
+        Expr::Pow(l, k) if **l == log && **k == n(2.) => Some(2),
+        _ if *v == square => Some(2),
+        _ => None,
+    };
+    let (m, weight) = match top.as_ref() {
+        Expr::Mul(l, r) if degree(l).is_some() => (degree(l)?, (**r).clone()),
+        Expr::Mul(l, r) if degree(r).is_some() => (degree(r)?, (**l).clone()),
+        t => (degree(t)?, n(1.)),
+    };
+    let p = UniPoly::from_expr(base, var)?;
+    let k = p.degree();
+    if !(1..=16).contains(&k) || p.coeffs[0] != crate::Rational::from_int(1)
+        || p.coeffs[1..k].iter().any(|v| !v.is_zero()) || p.coeffs[k].signum() <= 0
+        || UniPoly::from_expr(&weight, var)?.coeffs != UniPoly::var().pow((k-1) as u32)?.coeffs
+    { return None; }
+    let c = crate::poly::rational_to_expr(p.coeffs[k]);
+    let k = n(k as f64);
+    let z = Expr::Neg(Box::new(mul(c.clone(), Expr::Pow(Box::new(x), Box::new(k.clone())))));
+    let l = call("ln", (**base).clone());
+    let d = div(li2(z.clone()), k.clone());
+    let primitive = if m == 1 {
+        add(mul(log, l), d)
+    } else {
+        let tri = Expr::CallMulti("polylog".into(), vec![n(3.), z]);
+        let last = div(tri, mul(k.clone(), k.clone()));
+        add(mul(square, l), mul(n(2.), sub(mul(log, d), last)))
+    };
+    Some(div(primitive, mul(k, c)))
 }
 
 fn poly(e: &Expr, var: &str) -> Option<Vec<f64>> {

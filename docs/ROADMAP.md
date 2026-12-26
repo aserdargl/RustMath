@@ -311,3 +311,7 @@ Windows doğrulamasında çalışma alanında 657 test geçti. Ayrı çalıştı
 ### 29. ve 30. paketler
 
 [Mühendislik modelleri ve iki dilde soru çözümü](ENGINEERING_QUESTIONS.md) boyut ve birim hesapları, termodinamik, mekanik, elektromanyetizma, taşınım, boru akışı ve kompozit modellerini içerir. Türkçe ve İngilizce sorular için desteklenen kalıplar, fiziksel bağıntılar, çözüm adımları ve eksik veri durumları aynı belgede açıklanır.
+
+### Matematiksel olgunlaştırma
+
+[Doğruluk, sembolik kapsam ve uygulama bağlantıları](MATURITY.md) ilk iyileştirmeleri, örnekleri, bağımsız karşılaştırmaları ve açık sınırları listeler. Dağıtık hesaplama ve yeni GPU arka uçları ertelendi.
