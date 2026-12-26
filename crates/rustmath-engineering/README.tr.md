@@ -6,7 +6,7 @@ Bu paketi kullanmak için tüketici projenin Cargo.toml dosyasında `rustmath-en
 rustmath-engineering = { path = "../rustmath-engineering" }
 ```
 
-Tüm indisler sıfırdan başlar. [Çalıştırılabilir örnekler](README.md) ve [doğruluk testleri](tests/engineering.rs) altı modülün birlikte nasıl kullanıldığını gösterir. RustMath kökünde `cargo test --locked -p rustmath-engineering` komutuyla ikisini de çalıştırabilirsiniz.
+Tüm indisler sıfırdan başlar. Girdiler birimsiz sayılardır; büyüklükleri önce aynı birim sistemine çevirin. [Çalıştırılabilir örnekler](README.md) ve [doğruluk testleri](tests/engineering.rs) altı modülün birlikte nasıl kullanıldığını gösterir. RustMath kökünde `cargo test --locked -p rustmath-engineering` komutuyla ikisini de çalıştırabilirsiniz.
 
 | Modül | Girdi ve işlem | Sonucu yorumlarken |
 |---|---|---|

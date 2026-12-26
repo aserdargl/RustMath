@@ -100,7 +100,8 @@ Sonuçlarda gösterilecek anlamlı basamak sayısını Paper bölümündeki **Ba
 
 | Crate | Ne yapar | Ana Bağımlılıklar |
 |---|---|---|
-| **`rustmath-core`** | Arayüz ve I/O bağımsız matematik AST, ayrıştırıcılar, dışa aktarım, kod üretimi, CAS, kesin/büyük sayı aritmetiği, sayısal yöntemler, Lean 4 çevirici | `serde` |
+| **`rustmath-units`** | Birimler, SI boyutları, dönüşüm ve büyüklükler; matematik motorundan bağımsız | `serde` |
+| **`rustmath-core`** | Arayüz ve I/O bağımsız matematik AST, ayrıştırıcılar, dışa aktarım, kod üretimi, CAS, kesin/büyük sayı aritmetiği, sayısal yöntemler, Lean 4 çevirici | `rustmath-units`, `serde` |
 | **`rustmath-layout`** | TeX esinli 2D dizgi, `hit_test`, OpenType `MATH`, SVG / PNG / PDF / HTML çıktı | `rustmath-core`, `ttf-parser`, `tiny-skia`, `flate2` |
 | [`rustmath-engineering`](crates/rustmath-engineering/README.tr.md) | Seyrek doğrusal sistemler, tensörler, LP/MILP, hesaplamalı geometri, graf algoritmaları ve yerel diferansiyel geometri | `rustmath-core`, sprs, ndarray, microlp, spade, parry3d-f64, petgraph |
 | **`rustmath-editor`** | Word benzeri yapısal formül düzenleme (`MathEditor`) | `rustmath-core` |
@@ -169,6 +170,9 @@ cargo run -p rustmath-cli -- --to matlab "\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pm
 cargo run -p rustmath-cli -- --to word "\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
 cargo run -p rustmath-cli -- --to eval --var x=3 "x^2 + 2x + 1"
 cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
+cargo run -p rustmath-cli -- --to units "12 [kN] / 300 [mm^2] -> [MPa]"
+cargo run -p rustmath-cli -- --to units --unit km/h "12 [m/s]"
+cargo run -p rustmath-cli -- --to uncertainty "F/(w*h); F=100±2 [N]; w=5.0±0.1 [mm]; h=2.0±0.05 [mm]; birim=MPa"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 ```
 
@@ -197,13 +201,35 @@ Belirli integrallerde sonsuz aralıklar dahil olmak üzere uç değerler çıkar
 
 **Girdi kuralları.** `\sin^{-1}(x)`, `\cos^{-1}(x)` ve `\tan^{-1}(x)` artık ters fonksiyonu gösterir. Eski belgelerde çarpmaya göre ters için `1/\sin(x)` veya `(\sin(x))^{-1}` yazın. `\sin^2(x)` kare olarak kalır. Birimler yalnız birim kutusuna yazılır (aşağıda).
 
-**Birimler.** Birim, sayıdan hemen sonra gelen kutuya yazılır: metinde `300 [mm^2]`, LaTeX'te `300\,\unit{mm^2}` veya `\qty{300}{mm^2}`, Studio'da sayıdan sonra `[` tuşu. Kutunun dışındaki her harf değişkendir; `m = 3 [kg]` tanımı `5 [m]` değerini etkilemez.
+### Birimler
+
+Birimi, sayısından hemen sonra bir kutuya yazın. Kutunun dışındaki her harf değişkendir; `m = 3 [kg]` tanımı `5 [m]` değerini etkilemez.
+
+| Yer | Yazım |
+|---|---|
+| Studio | sayıdan sonra `[` tuşu veya Cebir bölümündeki `5 kN` düğmesi; `]` ya da boşluk kutudan çıkarır |
+| Metin ve komut satırı | `300 [mm^2]` |
+| LaTeX | `300\,\unit{mm^2}`, `\qty{300}{mm^2}` veya `\SI{300}{mm^2}` |
+| Sonucun birimi | `F/A -> [MPa]`, Studio'da `→ MPa` düğmesi |
+
+```text
+F = 12 [kN]
+A = 300 [mm^2]
+F/A -> [MPa]        40 MPa
+5 [m] + 1 [s]       hata: boyut uyumsuzluğu
+```
 
 - Kutu kendi sayısına aittir: `F / 300 [mm^2]`, 300 mm²'ye böler. Üs kutunun içine yazılır.
-- `F/A -> [MPa]` sonucun birimini seçer.
-- Değişkenden veya kapanan parantezden sonra `[ ]` yine indis ya da matristir. Birimsiz bir sayıya birim vermek için `x * 1 [kN]` yazın.
-- `20 [°C]` sıcaklık değeri, `20 [Δ°C]` sıcaklık farkıdır. `C` kulon, `F` faraddır.
-- Birimler ve boyutlar `rustmath-units` paketindedir; bu paket matematik motorunu kullanmaz. Motor yalnız SI sayılarıyla hesaplar, boyutlar ayrıca denetlenir.
+- Değişkenden veya kapanan parantezden sonra `[ ]` yine indis ya da matristir. Birimsiz bir sayıya birim vermek için `x * 1 [kN]`, ampirik formül gibi yerlerde birimi kaldırmak için `F / 1 [kN]` yazın.
+- `20 [°C]` sıcaklık değeri, `20 [Δ°C]` sıcaklık farkıdır. `[C]` kulon, `[F]` faraddır.
+- `->` yazılmazsa hesaplanan sonuç SI birimiyle gösterilir, örneğin `40000000 Pa`.
+- Denklem ve integraller birim kabul eder: `F/(300 [mm^2]) = 40 [MPa]` çözümü `F = 12000 N` olur. Bilinmeyenin birimi belirlenemezse çözümün başlığında yazar.
+- Üretilen kod SI birimleriyle hesaplar. Lean birimli ifadeleri ispatlamaz; dışa aktarımda birimin yerine `sorry` konur.
+- Birim kutusu `v0.2.0` etiketinden yenidir. Kutusuz `300 mm^2` artık büyüklük olarak okunmaz.
+
+Birimler ve boyutlar `rustmath-units` paketindedir; bu paket matematik motorunu kullanmaz. Motor yalnız SI sayılarıyla hesaplar, boyutlar ayrıca denetlenir.
+
+### Yönlü ODE olayları
 
 `solvers::solve_ode_rk45_with_directed_events` artan ve azalan geçişleri integrasyon yönüne göre süzer. Dördüncü dereceden ara değer polinomu ile kabul edilen her adımda en fazla bir geçiş bulunur. Aynı adımın içindeki birden fazla geçiş gözden kaçabilir.
 

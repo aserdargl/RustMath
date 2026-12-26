@@ -2,6 +2,7 @@
 
 Use this workspace crate from Rust with a path dependency on `crates/rustmath-engineering`.
 It uses RustMath expressions and dense matrices. All indices start at zero.
+Inputs are plain numbers without units; convert quantities to one consistent system first.
 Run `cargo test --locked -p rustmath-engineering` for the examples and regression tests.
 
 ## Sparse systems and linear optimization

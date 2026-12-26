@@ -100,7 +100,8 @@ Choose **Basamak** in the Paper section to set the number of significant digits 
 
 | Crate | Purpose | Key Dependencies |
 |---|---|---|
-| **`rustmath-core`** | Headless math AST, parsers, exporters, codegen, CAS, exact/big arithmetic, algebra, numerics, Lean 4 translator | `serde` |
+| **`rustmath-units`** | Units, SI dimensions, conversion and quantities; independent of the math engine | `serde` |
+| **`rustmath-core`** | Headless math AST, parsers, exporters, codegen, CAS, exact/big arithmetic, algebra, numerics, Lean 4 translator | `rustmath-units`, `serde` |
 | **`rustmath-layout`** | TeX-inspired 2D layout, `hit_test`, OpenType `MATH`, SVG / PNG / PDF / HTML renderers | `rustmath-core`, `ttf-parser`, `tiny-skia`, `flate2` |
 | [`rustmath-engineering`](crates/rustmath-engineering/README.md) | Sparse linear systems, tensors, LP/MILP, computational geometry, graph algorithms and local differential geometry | `rustmath-core`, sprs, ndarray, microlp, spade, parry3d-f64, petgraph |
 | **`rustmath-editor`** | Word-style structural WYSIWYG formula editor (`MathEditor`) | `rustmath-core` |
@@ -172,6 +173,8 @@ cargo run -p rustmath-cli -- --to exact "\frac{1}{3} + \frac{1}{6}"
 cargo run -p rustmath-cli -- --to svg "\sqrt{x^2 + 1}"
 cargo run -p rustmath-cli -- --to region "x^2+y^2<1; y>x"
 cargo run -p rustmath-cli -- --to random "X~Normal(mu,sigma); E(X^2); Var(X)"
+cargo run -p rustmath-cli -- --to units "12 [kN] / 300 [mm^2] -> [MPa]"
+cargo run -p rustmath-cli -- --to units --unit km/h "12 [m/s]"
 cargo run -p rustmath-cli -- --to uncertainty "F/(w*h); F=100±2 [N]; w=5.0±0.1 [mm]; h=2.0±0.05 [mm]; birim=MPa"
 cargo run -p rustmath-cli -- --to codegen "sin(x*y)*exp(x*y); dil=cpp"
 cargo run -p rustmath-cli -- --to integrate --check --time-limit 10 "x^2 e^x"
@@ -202,13 +205,35 @@ Definite integrals check denominator zeros before endpoint subtraction, includin
 
 **Input conventions.** `\sin^{-1}(x)`, `\cos^{-1}(x)` and `\tan^{-1}(x)` now mean inverse functions. Write `1/\sin(x)` or `(\sin(x))^{-1}` for a reciprocal in older documents. `\sin^2(x)` remains a square. Units are written only in a unit box (see below).
 
-**Units.** A unit goes in a box right after a number: `300 [mm^2]` in text, `300\,\unit{mm^2}` or `\qty{300}{mm^2}` in LaTeX, and the `[` key after a number in Studio. Every letter outside a box is a variable, so `m = 3 [kg]` never changes `5 [m]`.
+### Units
+
+Write a unit in a box right after its number. Every letter outside a box is a variable, so `m = 3 [kg]` never changes `5 [m]`.
+
+| Where | How |
+|---|---|
+| Studio | press `[` after a number, or use the `5 kN` button under Algebra; `]` or Space leaves the box |
+| Text and command line | `300 [mm^2]` |
+| LaTeX | `300\,\unit{mm^2}`, `\qty{300}{mm^2}` or `\SI{300}{mm^2}` |
+| Unit of the result | `F/A -> [MPa]`, or the `→ MPa` button in Studio |
+
+```text
+F = 12 [kN]
+A = 300 [mm^2]
+F/A -> [MPa]        40 MPa
+5 [m] + 1 [s]       error: incompatible dimensions
+```
 
 - The box belongs to its number: `F / 300 [mm^2]` divides by 300 mm². Powers go inside the box.
-- `F/A -> [MPa]` chooses the unit of the result.
-- After a variable or a closing parenthesis, `[ ]` is still an index or a matrix. Write `x * 1 [kN]` to give a plain number a unit.
-- `20 [°C]` is a temperature reading and `20 [Δ°C]` a difference. `C` is coulomb and `F` is farad.
-- `rustmath-units` holds the units and dimensions and does not depend on the math engine. The engine computes with plain SI numbers; dimensions are checked separately.
+- After a variable or a closing parenthesis, `[ ]` is still an index or a matrix. Write `x * 1 [kN]` to give a plain number a unit and `F / 1 [kN]` to remove one, for example in an empirical formula.
+- `20 [°C]` is a temperature reading and `20 [Δ°C]` a difference. `[C]` is coulomb and `[F]` is farad.
+- Without `->` a computed result is shown in SI units, for example `40000000 Pa`.
+- Equations and integrals accept units: `F/(300 [mm^2]) = 40 [MPa]` gives `F = 12000 N`. If the unit of the unknown cannot be determined, the title of the solution says so.
+- Generated code computes in SI units. Lean does not prove expressions with units; the export marks each unit with `sorry`.
+- Unit boxes are newer than the `v0.2.0` tag. `300 mm^2` without a box is no longer read as a quantity.
+
+`rustmath-units` holds the units and dimensions and does not depend on the math engine. The engine computes with plain SI numbers, and dimensions are checked separately.
+
+### Directed ODE events
 
 `solvers::solve_ode_rk45_with_directed_events` filters rising and falling crossings in integration order. It uses quartic dense output and locates at most one bracketed crossing per accepted step. Multiple crossings inside a step can be missed.
 

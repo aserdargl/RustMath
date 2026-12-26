@@ -27,5 +27,9 @@ D:\MySoftware\Datenburg\.venv\Scripts\python.exe D:\MySoftware\MathSheet\RustMat
   * `integral(expr, x, a, b)` & `integral(expr, x)`
   * `sum(expr, n, 1, 10)` & `prod(expr, i, 1, n)`
   * `**`, `sqrt(...)`, `ln(...)`, `log10(...)`, `abs(...)`, `pi`, `e`, alt indisli değişkenler (`F_max`, `sigma_x`)
+* **Birimler:** Birim yalnız kutuya yazılır: `300 [mm^2]`, `12 [kN] / 300 [mm^2]`. Kutusuz `300 mm^2` artık büyüklük olarak okunmaz.
+  * `evaluate_units("MPa")` ve çalışma sayfasındaki `target_unit` alanı birimi kutusuz alır.
+  * Formülde sonuç birimi `F/A -> [MPa]` ile seçilir.
+  * Bu davranış, eklenti bu kaynaktan yeniden derlenince gelir; Datenburg içinde henüz denenmedi.
 * **Semantik Vurgulama & Tamamlama:** `setKnownAliases(...)` ve `setFormulaCompletions(...)` doğrudan desteklenir.
 * **Şablon Uyumluluğu:** `insertTemplate(...)` içindeki `#@`, `#?`, `#0` yer tutucuları otomatik olarak düzenlenebilir `□` kutularına çevrilir.
